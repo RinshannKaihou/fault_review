@@ -1,0 +1,51 @@
+id: INF-2636
+legacy_ids: []
+slug: merge_attn_states_head_sliced_suffix_wrong_token
+aliases: []
+title: merge_attn_states 头切片后缀读错 token
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm
+    component: merge_attn_states kernel
+  behavior: 合并前缀与后缀注意力状态时按整头步长索引后缀张量，头被切片（head-sliced）后后缀视图的行步长大于 head_dim，取到相邻 token 的 value；Triton 与原生 CUDA 两套实现同错。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: cascade/分块注意力将前后缀分开计算后合并，且 KV 头被切片时，后缀位置取成相邻 token 的 value，生成内容整体偏离；请求正常返回、无异常日志、无 NaN，短 prompt 或非切片配置下看不出来，长上下文评测分数会莫名下降。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（报告 issue 未附修复 PR，截至 2026-11-28 open）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/69130
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM 的 merge_attn_states 把前缀（prefill 已算部分）与后缀（新算部分）的注意力输出按 log-sum-exp 合并。报告指出该算子（Triton 实现与原生 CUDA 实现两条路径都存在）在后缀张量是 head 切片视图时按整头步长计算 token 偏移：后缀的 head 维被 slice 后，其行跨度仍按完整 head_dim 解释，导致读取的是相邻 token 的 value 而不是当前 token 的。触发条件是 cascade attention 或分块注意力把前后缀分开计算后调用 merge，同时 KV 头被切片（例如 GQA 下按 KV 组切分或 TP 切分后的头视图）。报告在 vLLM main 上给出两套实现的对照，说明不是单一 kernel 的笔误。issue 为 2026-11-21 创建、open、2 条评论，正文给出复现配置与定位；未见修复 PR 合入（未核实）。
+  source: 来源：vLLM issue https://github.com/vllm-project/vllm/issues/69130 （2026-11-21 创建，open，2 评论）。
+  behavior: 启用 cascade/分块注意力（长 prompt 的前缀复用）并把 KV 头按 TP 或 GQA 组切片时，合并后的注意力输出会把后缀位置取成相邻 token 的 value，生成内容整体偏离；请求正常返回、无异常日志、无 NaN，短 prompt 或非切片配置下看不出来，长上下文评测分数会莫名下降。
+  trigger_surface: merge_attn_states 路径（cascade attention / chunked prefill 前后缀合并）+ KV 头切片（TP 切分或 GQA 头组视图）；Triton 与原生 CUDA 后端均受影响。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

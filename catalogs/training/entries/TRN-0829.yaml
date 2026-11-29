@@ -1,0 +1,62 @@
+id: TRN-0829
+legacy_ids: []
+slug: opstransformer_matmul_all_reduce_v3_output_stride_ignored
+aliases: []
+title: MatmulAllReduceV3 出参非连续视图静默错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MatmulAllReduceV3 出参回写
+  behavior: 出参为末维带空洞的 strided view 时，结果未按视图 stride 写入，被按连续布局写入，导致按视图回读错位。
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: 950PR 两卡两 rank，全 1 输入；output 改为 strides[62,1] 视图后两段接口 rc=0，按视图回读 33×31 仅首行 31/1023 正确，其余按连续布局错位；连续出参 1023/1023 正确。
+  visibility: 静默错误
+mitigation:
+  detect: MC2 接口用非连续出参与连续出参成对对拍，按视图 stride 回读全部元素，不能只比首行或可写区。
+  fix: 待定（issue 建议按 output 的 stride/offset 回写，或第一段对非连续出参返回 161002；截至 2026-11-29 未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-11-29'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/8957
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0755
+pattern: PAT-TRN-0058
+original:
+  mechanism: 'cann/ops-transformer issue #8957（open，2026-11-28）。aclnnMatmulAllReduceV3 在 Ascend950PR 上用两卡两 rank、全 1 输入（x1[33,31]、x2[31,31]、bias[31]，2 rank 求和应为 64）实测：对照组 output 为连续 ND（strides[31,1]、storage[33,31]），两段 rc=0、1023/1023 元素为 64；实验组只把 output 换成 strided view（strides[62,1]、storage[33,62]），两段仍 rc=0，但按视图 stride 回读只有首行 31/1023 正确，其余被按连续布局写到 i*31 位置。资料 mc2/matmul_all_reduce/docs/aclnnMatmulAllReduceV3.md 的 output 行「非连续Tensor」标 √（支持），因此不是契约外输入；同族 aclnnAllGatherMatmul #8896 的出参列标 ×、按 2026-11-17 口径已按 GIGO 拒收，本条与之不同。环境：Ascend950PR_957c、CANN 9.3.0.P009、驱动 25.7.rc1.10、ops-transformer 74668b535，HCCL_OP_EXPANSION_MODE=AI_CPU、HCCL_BUFFSIZE=200；探针为纯 aclnn C 接口、一 rank 一进程。'
+  source: GitCode issue（open，2026-11-28，含 ctypes 探针与 SELFPROOF）：https://gitcode.com/cann/ops-transformer/issues/8957
+  behavior: 在 950PR 上把 MatmulAllReduceV3 的输出接到一个末维带空洞的视图（例如切片后回读）时，调用不报错、两段接口都返回成功，但只有每行前几个元素对，其余元素整体错位；同一组输入换成连续输出就全部正确。训练侧如果把 MC2 结果写进更大的打包缓冲区或非连续输出视图，all-reduce 后的张量会静默错误，loss/梯度随之偏掉，日志里看不到异常。
+  trigger_surface: Ascend950PR/950DT + CANN 9.3.0；aclnnMatmulAllReduceV3 的 output 为非连续 strided view；2 rank 通信。
+  discovery: 2026-11-29 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-29'
+  updates:
+  - date: '2026-11-29'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail

@@ -1,0 +1,63 @@
+id: TRN-0832
+legacy_ids: []
+slug: opsnn_group_norm_grad_stage2mode2_buffer_overrun
+aliases: []
+title: GroupNormGrad Stage2Mode2 缓冲区少一行致越界写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: group_norm_grad arch35 内核
+  behavior: sumDgammaAllCacheBuffer 只申请 cacheBufferCount 行，ProcessStage2Mode2Once 却把部分和写到其后第一行并回读，UB 越界写。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: arch35上group_norm_grad Stage2Mode2路径，输入float且stage2Mode=2时，dgamma/dbeta某些通道可能偏大/偏小或随相邻数据变化；前向loss正常、无越界报错，只有与CPU对拍或多次重跑比较才能发现；源码审计未给实机误差数字。
+  visibility: 静默错误
+mitigation:
+  detect: GroupNorm 反向用 float 输入、stage2Mode=2 时与 CPU 对拍 dgamma/dbeta，并覆盖多组相邻数据/多次重跑比较是否随 UB 残留变化。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/merge_requests/16724（open，未发布）：kernel 多申请 REDUCE_SUM_TMP_ROW_NUM 一行，host tiling 预算同步 +1。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-11-29'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/10516
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/16724
+  kind: gitcode_pr
+relations:
+- kind: var
+  target: TRN-0725
+pattern: PAT-TRN-0088
+original:
+  mechanism: 'cann/ops-nn issue #10516（open，2026-11-28）。group_norm_grad 的 Stage2Mode2 路径（输入 dtype 为 float 且 stage2Mode=2 触发）中，sumDgammaAllCacheBuffer 只按 cacheBufferCount * cFactorStage2Mode2 个 float 申请；ProcessStage2Mode2Once 每轮把当前部分和 ReduceSum 到 tempIndex = cacheBufferCount * cFactorStage2Mode2（缓存槽区之后第一行）再回读，UpdateCacheStage2Mode2 将其折入对应缓存槽，写入范围比申请多一行，构成 UB 越界写。修复方向：kernel 侧 InitStage2Mode2Buffer 改为 (cacheBufferCount + REDUCE_SUM_TMP_ROW_NUM) * cFactorStage2Mode2，host 侧 Stage2Mode2Tiling 每列 UB 预算同步 +1，与仓内 sync_batch_norm_gather_stats 的同类方案一致；关联 PR !16724。issue 为源码审计，未给实机误差数字。'
+  source: GitCode issue（open，2026-11-28，含源码位置与修复方向）：https://gitcode.com/cann/ops-nn/issues/10516 ；修复 Merge Request：https://gitcode.com/cann/ops-nn/merge_requests/16724
+  behavior: GroupNorm 反向在 float 输入且 stage2Mode=2 的路径上，dgamma/dbeta 的部分和缓存区少申请一行，ReduceSum 的临时结果会写到缓冲区之外，踩坏相邻 UB；表现可能是 dgamma/dbeta 某些通道偏大/偏小或随相邻数据变化，前向 loss 正常、无越界报错，只有和 CPU 对拍或多次重跑比较才能发现。
+  trigger_surface: group_norm_grad Stage2Mode2 路径；输入 dtype=float 且 stage2Mode=2；arch35。
+  discovery: 2026-11-29 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-29'
+  updates:
+  - date: '2026-11-29'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

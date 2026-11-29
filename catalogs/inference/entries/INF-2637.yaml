@@ -1,0 +1,58 @@
+id: INF-2637
+legacy_ids: []
+slug: gdn_replayssm_one_token_chunk_lost_update
+aliases: []
+title: GDN ReplaySSM 单 token 续跑块丢状态更新
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: ReplaySSM ring flush
+  behavior: 续跑的单 token 预填充块被当作 decode：ReplaySSM 只往 ring 追加，ssm_state 要等 flush 才写；下一块走 prefill 从陈旧 ssm_state 起算并重置 ring，缓冲的这次更新被丢弃。
+effect:
+  objects:
+  - KV状态
+  - 输出分布
+  detail: max_num_batched_tokens 很小且长 prompt 与其它请求并发被切成单 token 块续跑时，ReplaySSM 开/关的 logprob 最大差 0.24（无单 token 块时 0.05，关两次跑 0.00）；token 常不变，普通评测难以发现。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 报告者在这些单 token 步骤 flush ring 可修复，并称将提交 PR（截至 2026-11-28 未见 PR 链接，未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/70064
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'vLLM main(69d3af8) 的 GDN（gated delta net）注意力在 use_replayssm=True 时用 ring 缓冲状态更新：decode 只 append，ssm_state 在下一次 flush 时写入。问题出在马尔可夫链的分类：当一个 prompt 的预填充因 token 预算紧张被切成单 token 的续跑块时，runner 把它当 decode，GDNAttentionMetadataBuilder 也认可（注释称 resumed one-token chunks can still use the decode kernels）。随后的多 token 块走 prefill 路径，它从 ssm_state（陈旧）起算并重置 ring，于是单 token 块缓冲的更新丢失。这与 #62004 有意保留的末尾单 token 块不同：末尾块之后继续 decode，从 ring 继续没问题；而 prompt 中间的单 token 块会被下一块的 prefill 重置掉。实测 Qwen3.5-0.8B、3 条短请求并发 decode、400 token prompt 在 max_num_batched_tokens=4 下，32 个贪心 token 的 max|Δlogprob|：ReplaySSM 开 vs 关 0.24；max_num_batched_tokens=512（无单 token 块）0.05；关两次跑 0.00。报告者用手工构造的 Qwen3.5 checkpoint 放大状态依赖后，输出在该单 token 块写入的记录处出错。mamba_mixer2.py 疑似同样模式但未在 GPU 上验证。'
+  source: 来源：vLLM issue https://github.com/vllm-project/vllm/issues/70064 （2026-11-26 创建，open，0 评论）。
+  behavior: 把 max_num_batched_tokens 调小、让长 prompt 与其它请求并发时，同一条 prompt 的输出 logprob 会与不分块时偏离（实测最大 0.24），普通模型上 token 往往不变，只有 logprob 比对或对状态敏感的小模型能看出来；关闭 ReplaySSM 后差异消失。用户侧无报错、无 NaN，属于难察觉的上下文状态丢失。
+  trigger_surface: GDN/线性注意力模型 + use_replayssm=True + 分块预填充把小 token 预算下的 prompt 切成单 token 续跑块（max_num_batched_tokens 很小、多请求并发）；末尾单 token 块不触发。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 运行时/执行
+        to: KV缓存
+    rewritten:
+    - detail

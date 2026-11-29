@@ -1,0 +1,59 @@
+id: TRN-0837
+legacy_ids: []
+slug: torch_npu_allreduce_avg_fp16_sum_overflow
+aliases: []
+title: FP16 AllReduce AVG 求和中间溢出返回 Inf
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: torch_npu
+    component: HCCL AllReduce AVG
+  behavior: AVG 先按 HCCL_REDUCE_SUM 在 FP16 累加、再在接收张量除 rank 数；任一路径和超过 65504 即溢出为 inf，平均值本可表示也返回 inf。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  - 模型权重
+  detail: 950DT双卡HCCL9.1.0/torch_npu2.10：两rank FP16值48128/60160（和超65504，均值54144可表示），standard/functional/inplace AVG与SUM均返回+inf；FP32 SUM后除2或输入先乘0.5再SUM均得54144。
+  visibility: 数值异常
+mitigation:
+  detect: FP16 AVG 梯度同步后检查 inf；用两 rank 输入和 >65504、平均值可表示的夹具与 FP32 对照。
+  fix: 待定（issue open；规避：先乘 1/world_size 再 SUM，或梯度同步改用 FP32/bf16）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-29'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/726
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'Ascend/op-plugin issue #726（open，2026-11-23，2026-11-28 仍有更新）。Ascend950DT 双卡、CANN/HCCL 9.1.0、torch_npu 2.10.0.post7，HCCL_OP_EXPANSION_MODE=CCU_MS。torch_npu 的 HCCL 适配把 ReduceOp.AVG 映射为 HCCL_REDUCE_SUM，再在接收张量上除以 rank 数；实测新 functional_all_reduce、标准 _functional_collectives.all_reduce、原地 dist.all_reduce 三条入口都沿用该顺序。两个 rank 在索引 9 分别放 48128 与 60160（均为有限 fp16），数学平均 54144 可精确表示，但 FP16 SUM 阶段 48128+60160=108288 超过 fp16 上限 65504，先溢出为 +inf，再除 2 仍是 +inf；FP32 SUM 后除 2、或输入先乘 0.5 再 SUM 都得到 54144，证明平均值本身可表示。ATK v2.10 的 1400 例中 4 例 FP16+AVG 因此判 inf 失败，HCCL 日志显示 fastLaunchTag 为 float16_sum。根因在 HCCL 累加/写回 FP16 的阶段（issue 称尚未确认是累加还是写回），不是 AVG 语义。'
+  source: GitCode issue（open，2026-11-23，含双卡复现脚本、四路径对照与 HCCL 日志）：https://gitcode.com/Ascend/op-plugin/issues/726
+  behavior: FP16 训练里做梯度 all-reduce AVG（或任何 AVG 归约）时，只要两个 rank 上同一位置的有限值之和超过 65504（例如 48128 与 60160，平均值 54144 完全可表示），结果就是 +inf/-inf；loss 下一步变 NaN 或梯度被裁剪器吞掉，日志里没有通信错误。换成 FP32 归约或先把输入乘 1/world_size 再 SUM 就正常。
+  trigger_surface: Ascend950DT + torch_npu 2.10/CANN-HCCL 9.1.0；FP16 张量 all_reduce(AVG)（standard/functional/inplace）或 SUM，两个 rank 同位置和 >65504。
+  discovery: 2026-11-29 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-29'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 梯度
+        to: 数值结果
+    rewritten:
+    - detail

@@ -1,0 +1,63 @@
+id: INF-2646
+legacy_ids: []
+slug: aclnn_divmods_fp64_int64_fp32_downgrade
+aliases: []
+title: aclnnDivMods 真除/截断把 fp64 降为 fp32
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnDivMods promote
+  behavior: CompatibleInferDivsModeDtype 对 mode=0/1 的 promote 只保留 FLOAT，DOUBLE/INT64 被降到 DT_FLOAT 计算后再 cast 回出参；mode=2 保留 fp64。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: A3/CANN 9.3.0 上 fp64 1e300/1e300 得 nan（应 1.0）、1e300/2 得 inf、1e-320 归 0；int64 1e19 除 1 变 -8446744093203103744，int32 2147483647/3 偏 22，两段 rc 全 0。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 报告者要求 ① 让 DOUBLE 保持 DOUBLE、INT64 不经过 fp32；② 若产品确实只支持 fp32，则在约束说明补齐 DOUBLE/INT64 精度限制；③ 补 fp64 1e300/1e-320、int64 1e19、int32 2^31-1 的 UT/ST。未见 PR（未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/5394
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-math/issues/3946
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-1690
+- kind: cross
+  target: TRN-0446
+pattern: PAT-INF-0220
+original:
+  mechanism: cann/ops-math master 63a6728b 的 math/div/op_api/aclnn_div.cpp:946（A2/A3 走 IsRegBase=False 分支）中，aclnnDivMods 在 mode=0（真除）/mode=1（trunc）下把 self 的数据类型先降到 FLOAT32 再计算，结果再 Cast 回 out dtype；CompatibleInferDivsModeDtype()（:228-256）的 promote 白名单只保留 FLOAT，DOUBLE 与 INT64 都会掉进 fp32。对 DOUBLE/INT64 输入这是静默错值（两段 rc 全 0）。实测 Atlas A3（ascend910_93，物理 NPU 2）、CANN 9.3.0.P009：fp64 [1e300]/1e300 mode=0 → nan（应 1.0）；1e300/2 mode=0/1 → inf（应 5e299）；1e-320/1 mode=0 → 0.0（应 1e-320）；1.0/3 → 0.3333333432674408（fp32 精度）；int64 [10000000000000000000]/1 mode=1 → -8446744093203103744（符号翻转）；int64 9007199254740993/1 → 9007199254740992；int32 2147483647/3 mode=1 → 715827904（应 715827882）。控制变量：同接口 mode=2（走 FloorDiv）fp64 1e300/2 → 5e299、1e300/1e300 → 1.0 均正确；兄弟接口 aclnnDiv 的 fp64 通路正确，说明偏差来自 DivMods 自身的 promote 分支而非平台 fp64 能力。资料 math/div/docs/aclnnDivMods&aclnnInplaceDivMods.md:108/:118/:138 的 dtype 支持列表包含 DOUBLE/INT64。同一机制在训练编目已按 ops-math#3946 记录为 TRN-0446。
+  source: 来源：ops-math issue https://gitcode.com/cann/ops-math/issues/5394 （2026-11-28 创建，open）。同机制旧来源见训练库 https://gitcode.com/cann/ops-math/issues/3946 。
+  behavior: 在 Atlas A3/CANN 9.3.0 上用 aclnnDivMods 做除法或截断除：fp64 大数相除得到 nan 或 inf，fp64 极小数被清成 0，fp64 普通相除只剩 fp32 的 7 位有效数字；int64 大值整除后符号翻转成负数，int32 大数结果偏几十。两段式接口都返回成功，调用方拿到的就是错值；只有和 CPU/float64 参考比对才会发现，且换 mode=2 或改用 aclnnDiv 就正常。
+  trigger_surface: Atlas A2/A3 + CANN 9.3.0 的 aclnnDivMods/aclnnInplaceDivMods + mode=0 或 mode=1 + self/other 为 DOUBLE 或 INT64（资料声明支持）；mode=2 与 aclnnDiv 不触发。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  updates:
+  - date: '2026-11-29'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

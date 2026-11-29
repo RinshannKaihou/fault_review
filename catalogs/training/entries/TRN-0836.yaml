@@ -1,0 +1,54 @@
+id: TRN-0836
+legacy_ids: []
+slug: opstransformer_moe_combine_add_rmsnorm_globalbs_zero
+aliases: []
+title: MoE CombineAddRmsNorm globalBs=0 静默错值/挂死
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MoE combine tiling
+  behavior: arch35 tiling 把 globalBs=0 直接参与 globalBs/epWorldSize 计算，0 被当作本卡 Bs 透传到窗口槽位，发送计数与接收 flag 数量失配。
+effect:
+  objects:
+  - 数值结果
+  - 可用性/进度
+  detail: 950PR 双卡 ep=2：globalBs=0 无 mask 时 yOut matched_ratio 0.8978（5860/8192 超差），加 xActiveMask 时 kernel 150s 挂死；同输入只把 globalBs 改成 16 即 PASS（1.0）。
+  visibility: 静默错误
+mitigation:
+  detect: combine 类 MC2 接口按资料合法值 globalBs=0 与 globalBs=Bs*epWorldSize 成对对拍，覆盖带/不带 xActiveMask，并设执行超时捕捉挂死。
+  fix: '待定（issue 建议 globalBs=0 统一回落 globalBs=Bs*epWorldSize，并核验 selfSendCnt 与 flag 数量；同参数面 #8683 dispatch teardown 一并修复）'
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-29'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/8993
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer issue #8993（open，2026-11-28）。aclnnMoeDistributeCombineAddRmsNormV2 在 Ascend950PR_957c 双卡、epWorldSize=2、CANN 9.3.0.P009（arch35 kernel moe_distribute_combine_add_rms_norm_apt）上：资料「globalBs：各卡 Bs 一致时 globalBs = Bs*epWorldSize 或 0」明示 0 合法，但 arch35 tiling 在 globalBs=0 时直接把它参与 globalBs/epWorldSize 计算，0 被当作本卡 Bs 透传到 kernel 的批次/窗口描述；combine 侧表现为发送侧 selfSendCnt/窗口槽位按 0 计算，接收侧等待的 flag 数量与发送不匹配。实测 bs=8、K=1、moeExpertNum=4、H=7168、expertIds 全指向专家 3、xActiveMask 前 4 token false：globalBs=16 对照组 matched_ratio=1.0；globalBs=0 无 mask 时两段 rc=0/0 但 matched_ratio=0.8978（5860/8192 元素超差，max_abs=6.4453125e-02）；globalBs=0 加 mask 时 aclrtSynchronizeStream 150s 不返回（kernel 挂死）。同族 #8683（dispatch teardown）同一参数面，建议三处 tiling 统一回落 globalBs=Bs*epWorldSize。'
+  source: GitCode issue（open，2026-11-28，含双卡 MC2 会话与 SELFPROOF 对照）：https://gitcode.com/cann/ops-transformer/issues/8993
+  behavior: MoE EP 训练里调用 combine+add+RMSNorm 融合算子时，如果按文档把 globalBs 传 0（各卡 Bs 一致时的常用写法），输出会有约 10% 元素超差（matched_ratio 0.8978），不报错、loss 也继续走；一旦同时带 xActiveMask，kernel 直接挂死、任务卡在同步点。同样的输入只把 globalBs 改成 16 就完全正确，所以问题很容易被误判为数据/路由问题。
+  trigger_surface: Ascend950PR/950DT + CANN 9.3.0；aclnnMoeDistributeCombineAddRmsNormV2，globalBs=0，epWorldSize>1；带 xActiveMask 时挂死。
+  discovery: 2026-11-29 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-29'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

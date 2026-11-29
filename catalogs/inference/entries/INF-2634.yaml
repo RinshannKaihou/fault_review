@@ -1,0 +1,61 @@
+id: INF-2634
+legacy_ids: []
+slug: ttnn_row_major_fp32_reduce_tf32_loss
+aliases: []
+title: ttnn 行主序 fp32 求和均值丢约 12 位精度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: tt-metal
+    component: reduce_op use_rm_dense_w
+  behavior: ROW_MAJOR dense W 归约路径在 tile 内仍用 FPU，float32 进 SrcA/SrcB 被截成约 2^-12/项的 tf32；TILE 路径使用 SFPU 的 float32 折叠。
+effect:
+  objects:
+  - 数值结果
+  detail: float32 ROW_MAJOR 沿最后一维 ttnn.sum/ttnn.mean：行宽64相对误差约1.6e-4（2736个2^-24单位），TILE约0.48个2^-24单位；换布局结果差三个数量级；HiFi4/fp32_dest_acc_en=True不改变，dim=0正常。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 报告者建议 float32 的 SUM/AVG over W 在 ROW_MAJOR 输入上走精确 float32 路径或先 tilize（截至 2026-11-28 未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/tenstorrent/tt-metal/issues/66781
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-0248
+pattern: PAT-INF-0009
+original:
+  mechanism: tt-metal 8c48b4e4af（Blackhole 功能模拟器实测，main 19a05e4e92 上该路径未变）中，float32 ROW_MAJOR 张量的 ttnn.sum(dim=-1) 走 ttnn/cpp/ttnn/operations/reduction/generic/device/reduce_op.cpp 的 use_rm_dense_w 分支。该分支在 tile 内仍用 FPU 归约，float32 值进入 SrcA/SrcB 时被截成 tf32（约 2^-12/项），而 TILE 路径使用 SFPU 的 float32 折叠。误差以 max|out-ref|/sum(|x|) 计（单位 2^-24，参考为 float64）：行宽 32 时 ROW_MAJOR 3860、TILE 0.78、先 to_layout(TILE) 再 sum 0.69；行宽 64 时 2736 / 0.48 / 0.40；行宽 1024 时 751 / 0.27 / 0.27。ttnn.mean 同样（长度 50 时 ROW_MAJOR 3549、TILE 0.62）。HiFi4 与 fp32_dest_acc_en=True 不改变 ROW_MAJOR 数字；ROW_MAJOR 的 dim=0 求和正常（0.4–1.1 单位），说明问题只在 dense row-major W 路径。ttnn 数值规范（tt-regen-spec ttnn/specs/numerics.yaml）对 default 模式 float32 求和的界是 |err| <= 2K×2^-24×sum(|x|)（K=32 时 64 单位、K=64 时 128 单位），ROW_MAJOR 实测 3860/2736，超标约 20–60 倍，规范未区分布局。源码级定位（reduce_op.cpp 与 row-major 归约 kernel）但未在真实模型端到端量化影响。
+  source: 来源：tt-metal issue https://github.com/tenstorrent/tt-metal/issues/66781 （2026-11-22 创建，open，0 评论）。
+  behavior: 在 Tenstorrent 设备上对 float32 张量按最后一维做 ttnn.sum 或 ttnn.mean 时，如果张量是 ROW_MAJOR 布局，结果只有约 12 位有效精度（相对误差 1.6e-4），同样数据改成 TILE 布局就精确到 float32 舍入。求和、均值、后续依赖归约的归一化/softmax 都会带着这个误差；不报错、不出现 NaN，只有和 CPU/float64 比对或换布局对照才能发现，换布局结果差三个数量级。
+  trigger_surface: tt-metal ttnn.sum/ttnn.mean 对 float32 ROW_MAJOR 张量沿最后一维归约（use_rm_dense_w 路径）；TILE 布局与 dim=0 归约不触发；HiFi4/fp32_dest_acc 配置无效。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  updates:
+  - date: '2026-11-29'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail

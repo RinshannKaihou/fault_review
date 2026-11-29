@@ -1,0 +1,58 @@
+id: INF-2645
+legacy_ids: []
+slug: moe_combine_add_rmsnorm_k1_token0_lost
+aliases: []
+title: MoE CombineAddRmsNorm topK=1 首 token 丢回寄
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MoeDistributeCombine op
+  behavior: K=1 时 combine 窗口首槽位 (token=0,topk=0) 的 expertScales×行值未被读入，token 0 输出等于 residualX 直接过 AddRmsNorm；K=2 同 fixture 全对。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend950PR 双 rank、bs=8/K=1/H=1024 下 yOut 与参考实现 matched_ratio=0.8943，3462/8192 超差、max_abs=0.125，超差全在 token 0；连跑 3 次逐位一致，K=2 为 1.0。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue 2026-11-28 创建、open，未见修复 PR；K=2 可规避）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/8994
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer master 09da7f3e46 的 aclnnMoeDistributeCombineAddRmsNormV2（arch35 kernel moe_distribute_combine_add_rms_norm_apt）在 K=1（topK=1）时丢失窗口首槽位的回寄贡献：合成 fixture 中 expertIds[t][0]=(t*5+r*3)%2、expandX 按 (dst,token,topk) 排序种植可手算值、assistInfoForCombine 为 16*128（record i=(dst,token,topk)，stride 3）、epSendCounts=[4,8] 前缀和、expertScales 非空、globalBs=Bs*ep=16，bs=8、H=1024、moeExpertNum=2。设备对 token 0 的输出恰好等于「无 combine 贡献」路径（x=residualX 直接过 AddRmsNorm），而参考实现还包含槽位 (token=0,topk=0) 的 expertScales×行值贡献，说明该首槽位的回寄数据没有被读入。实测 Ascend950PR_957c×2（l007，物理卡 6/7）、CANN 9.3.0.P009、HCCL_OP_EXPANSION_MODE=AI_CPU、HCCL_BUFFSIZE=1024、MC2_BACKEND=proc：K=1 时 yOut matched_ratio=0.8943、max_abs=0.125、3462/8192 超差，逐 token 计数 [3462,0,0,0,0,0,0,0]；只把 K 改成 2（其余不变）matched_ratio=1.0；同参数连跑 3 次逐位一致（非随机脏读）。
+  source: 来源：ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/8994 （2026-11-28 创建，open）。
+  behavior: 在 Ascend950PR 上用 topK=1 的 MoE 分布式 combine+AddRmsNorm 融合算子服务时，batch 中第一个 token 的输出会丢掉它的专家回寄贡献，数值明显低于参考（实测约 89% 元素在容差内、其余超差，最大绝对误差 0.125），其余 token 正常；同一批输入重复跑结果完全一致，不报错、不出现 NaN。改成 topK=2 后恢复正常，因此单专家/低 topK 配置下最容易踩到。
+  trigger_surface: Ascend950PR + aclnnMoeDistributeCombineAddRmsNormV2 + topK=1（K=1）+ 双 rank 以上 EP + expertScales 非空；K>=2 不触发。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: MoE路由
+        to: 算子/内核
+    rewritten:
+    - detail

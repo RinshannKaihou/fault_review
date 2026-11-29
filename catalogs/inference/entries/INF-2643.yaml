@@ -1,0 +1,54 @@
+id: INF-2643
+legacy_ids: []
+slug: kimi_linear_chunked_prefill_uninit_block_residual
+aliases: []
+title: KimiLinear 分块预填充第二块起隐状态 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 模型定义
+    stack: vllm-ascend
+    component: kimi_k3 attn_res
+  behavior: attn_res 路径为每个 chunk 分配 block_residual 缓冲时使用未初始化内存，只有该 chunk 覆盖到的层/区间被写入；多块预填充时第二块及之后的层在残差相加时读入未初始化区域，单块预填充因缓冲一次性写满不暴露。
+effect:
+  objects:
+  - 隐状态
+  - 输出内容
+  detail: Kimi-K3 w4a8、chunked prefill 且 prompt 超过 2×max_num_batched_tokens 时，第二块覆盖层起 hidden states 出现 NaN 并向后传播；每请求确定性复现、各 DP rank 一致，短 prompt 冒烟测试全通过。
+  visibility: 数值异常
+mitigation:
+  detect: 待定
+  fix: 报告者用 torch.zeros/new_zeros 初始化该缓冲后 NaN 消失（context ≤2×chunk 时干净）；修复是否合入未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/23685
+  kind: github_issue
+relations: []
+original:
+  mechanism: vllm-ascend 0.30.0（vendor 构建）与当前 main 的 vllm_ascend/models/kimi_k3.py:1355 中，KimiLinearForCausalLM 的 attn_res 路径为每个 chunk 分配 block_residual 缓冲时使用未初始化内存（torch.empty 语义），只有该 chunk 覆盖到的层/区间被写入，其余位置保持分配时的内容。单块预填充时该缓冲一次性写满，所以不暴露；chunked prefill 把同一请求切成多块后，第二块及之后的层在残差相加时读入未初始化区域，出现 NaN 并沿前向传播。受影响版本 0.30.0 与 main；0.26.0rc2 的 attn-res 是旧实现（apply_attn_res(...)，block_residual 作为函数参数传入），没有该分配点，因此不复现——0.3x 对 attn-res 的重写引入了这个分配。环境：vllm 0.30.0、CANN 9.2.1、Ascend 910 A3×4 节点、TP16/DP4/EP64、Kimi-K3 w4a8（93 层 = 69 KDA 线性注意力 + 24 全注意力，attn_res_block_size=12）、--enable-chunked-prefill --max-num-batched-tokens 8192 --max-num-seqs 1 --max-model-len 65536。用 5 行探针在解码层循环里检查 hidden_states.isnan() 定位：未修复时多块预填充从第二块的写入区起 NaN，单块干净；用 new_zeros 初始化后 context ≤2×chunk 干净。4 个 engine 结果一致、确定性（非竞争），各 DP rank 相同。
+  source: 来源：vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/23685 （2026-11-28 创建，open）。
+  behavior: 用 Kimi-K3/KimiLinear 系列模型开 chunked prefill 服务时，任何长度超过两个 chunk 的 prompt 都会在第二块覆盖的层开始出现隐状态 NaN：这一类请求的生成结果直接崩坏（乱码、空输出或后续全 NaN），而短 prompt（不超过一个 chunk）完全正常，所以上线前的短 prompt 冒烟测试发现不了。故障是确定性的，同一 prompt 每次都坏，各 DP rank/engine 表现一致，日志里不一定有显式报错。
+  trigger_surface: vllm-ascend 0.30.0/main + Kimi-K3/KimiLinear（w4a8）+ --enable-chunked-prefill 且 prompt 长度超过 max_num_batched_tokens 的两倍；单块预填充不触发，0.26.0rc2 不触发。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

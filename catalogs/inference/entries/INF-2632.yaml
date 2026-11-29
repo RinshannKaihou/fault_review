@@ -1,0 +1,61 @@
+id: INF-2632
+legacy_ids: []
+slug: hf3fs_async_save_preempted_block_kv_mismatch
+aliases: []
+title: HF3FS 异步保存在抢占后写入他人 KV
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: HF3FSKVConnector
+  behavior: HF3FS 保存异步排队，gather 前只等入队时的 CUDA event；抢占直接释放 block 且不走 request_finished，连接器未实现 handle_preemptions，被复用块内容被当成原 KV 存下。
+effect:
+  objects:
+  - KV状态
+  - 跨请求/跨样本数据
+  - 输出内容
+  detail: 48 block、两条 253-token prompt 复现：被抢占请求 15 页里 14 页存成另一请求的 KV（相对误差 0.73–1.21）；之后同前缀请求把它当缓存命中，从 prefill 起消费错上下文，静默退化。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 报告者称已备好实现 handle_preemptions（等待被抢占请求在飞保存完成）的修复与测试，将提 PR（截至 2026-11-28 未附 PR 链接，未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/69269
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-0486
+pattern: PAT-INF-0219
+original:
+  mechanism: vLLM main 17323e0b1c 的 HF3FSKVConnector 采用异步保存：wait_for_save 只把保存任务入队，真正的 gather 在线程里稍后执行，执行前仅等待入队时记录的 CUDA event（_handle_save_task）。抢占路径 Scheduler._preempt_request → _free_request_blocks 立即释放该请求的 block，且不调用 request_finished；同一步里这些 block 可以分给别的请求并被其前向写入。KVConnectorBase_V1.handle_preemptions 正是为这种异步保存场景准备的钩子（注释要求在被覆盖前处理被抢占请求），但 HF3FSKVConnector 没有实现它。于是仍在排队的保存会 gather 到另一个请求的 KV，并以被抢占请求的 block hash 存下；之后命中该前缀的请求加载到错误 KV。复现：48 个 GPU block、两条各 253 token 的 prompt、各自贪心解码 480 token，目标请求第二个到达因而被抢占；测试挂起目标的首次保存直到另一请求停止，再比较目标 hash 下存的页与目标单独运行时的页。结果：main 上 15 页中 14 页是另一请求的 KV（相对误差 1.00、1.02、1.20、1.21、1.20、1.14、1.05、0.97、0.73、0.80、0.79、0.82、0.85、0.95，页 0 未被复用为 0.0），补上等待在飞保存的 handle_preemptions 后 15 页全部 0.0。被挂起的保存覆盖 block 32–46，另一请求拿到 33–46。
+  source: 来源：vLLM issue https://github.com/vllm-project/vllm/issues/69269 （2026-11-22 创建，open，0 评论）。
+  behavior: 使用 HF3FS KV 连接器并开启前缀缓存时，一旦发生抢占（显存紧张、block 不够），被抢占请求尚未落盘的 KV 会以它的前缀 hash 存成另一个请求的内容；之后任何命中该前缀的请求都会读到不属于自己的 KV，从 prefill 开始上下文就是错的，输出静默退化或答非所问，服务端无报错、无异常指标。
+  trigger_surface: HF3FSKVConnector（kv_role=kv_both）+ 前缀缓存开 + 异步保存 + 发生抢占且 block 被同一步复用；小 block 池、长 prompt 并发时容易命中。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  updates:
+  - date: '2026-11-29'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 跨请求/跨样本数据
+        to: KV状态

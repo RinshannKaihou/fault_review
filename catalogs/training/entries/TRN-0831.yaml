@@ -1,0 +1,56 @@
+id: TRN-0831
+legacy_ids: []
+slug: opsnn_kl_div_target_loss_grad_zero_grad_nan
+aliases: []
+title: KL 目标损失反向 gradOutput=0 时输出 NaN 梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: kl_div_target_loss_grad
+  behavior: grad_output 为 -0.0（fp16）时，kl_div_target_loss_grad 未在 gradOutput==0 时将梯度置 0。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: Ascend950/CANN 9.3.0.B030：F.kl_div(self,target,reduction='none').backward(-0.0) 后 target.grad 为 NaN，CPU 为 0；mask 后零梯度 token 的梯度被污染。
+  visibility: 数值异常
+mitigation:
+  detect: 对 kl_div(reduction='none') 构造 grad_output=0 的 token 子集，比对 target.grad 与 CPU 是否为 0；训练中监控 grad_norm 首次出现 NaN 的 step。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/merge_requests/16702 已 merged（gradOutput==0 时梯度置 0，对齐 PyTorch 零梯度短路语义）；发布版本未核实。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-29'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/10490
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/16702
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'cann/ops-nn issue #10490（closed，2026-11-28）。Ascend950 / CANN 9.3.0.B030 上 F.kl_div(self, target, reduction=''none'', log_target=False) 反传时，若 grad_output 为 -0.0（fp16），NPU 的 kl_div_target_loss_grad 输出 target.grad=NaN，而 PyTorch CPU 输出 0。最小复现：self=2.16015625、target=-3.642578125（均 fp16），grad_output=torch.tensor(-0., dtype=float16)，target.requires_grad_()，kl_loss.backward(grad_output) 后打印 target.grad：NPU nan、CPU 0。修复 PR !16702（merged）在 gradOutput==0 时把梯度置 0，对齐 PyTorch 的零梯度短路语义；影响面是 masked distillation / chunked loss 中对部分 token 把上游梯度置零的常见写法。'
+  source: GitCode issue（closed，2026-11-28，含 CPU/NPU 对照脚本）：https://gitcode.com/cann/ops-nn/issues/10490 ；修复 Merge Request：https://gitcode.com/cann/ops-nn/merge_requests/16702
+  behavior: 在 NPU 上做 KL 蒸馏或分块 loss，如果某些 token 的上游梯度被 mask 成 0（grad_output=0），这些 token 的 target 梯度不是 0 而是 NaN；NaN 会随反向传播进入参数梯度，下一步权重变 NaN，但前向 loss 仍可能是有限值，日志里只看到后续 step 突然发散或 grad_norm=nan。
+  trigger_surface: Ascend950 / CANN 9.3.0；F.kl_div(reduction='none') 的反向，grad_output 恰为 0（含 -0.0）且 dtype 为 fp16。
+  discovery: 2026-11-29 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-29'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

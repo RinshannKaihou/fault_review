@@ -1,0 +1,52 @@
+id: INF-2644
+legacy_ids: []
+slug: apply_topk_top_p_ub_war_race
+aliases: []
+title: ApplyTopKTopP p-only 路径 UB 写后读竞争
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: cann
+    component: aclnnApplyTopKTopP
+  behavior: p-only 路径 FindFirstIndex 标量读扫描 cumsumLocal 后，未插 S→MTE2 同步就用 DataCopyPad 覆盖同一 UB，标量读可能晚于 MTE2 写；kernel 内 0 处 SToMTE2Sync。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: mssanitizer racecheck 在 ATKP-DT-008(bf16)/DT-005(fp16) 两例、确定性开关两腿共 4 次命中同一 WAR；竞争命中时首个保留 token 判定读到被覆盖的 cumsum，采样集合偏移，同输入不同次可能不同。
+  visibility: 不可复现
+mitigation:
+  detect: 待定
+  fix: 报告者要求在 FindFirstIndex 返回后、下一次 DataCopyPad 覆盖 cumsumLocal 之前插入 SToMTE2Sync()（SetFlag/WaitFlag<HardEvent::S_MTE2>）；未见 PR（未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/10470
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn master d882027a（编写基线 963ca4f 相同）的 apply_top_k_top_p_with_sorted kernel 中，bf16/fp16 的 p-only 路径（tilingKey=5，即 ONLY_TOP_P=2 + OPT_TOP_K_TOP_P=3）在统一缓冲区 UB 上存在写后读（WAR）竞争：ProcessCumsumAndFind 先用 FindFirstIndex 以标量读扫描 cumsumLocal，随后没有做 S→MTE2 同步就用 DataCopyPad 把下一段 cumsum 覆盖写进同一块 UB（op_kernel/apply_top_k_top_p_opt.h:433 读、:492 调用、:498 写）。该文件全文有 13 处 MTE2ToSSync()、0 处 SToMTE2Sync()。mssanitizer racecheck 在 ATKP-DT-008（B=8,V=16,bf16,k=nullptr,p=0.5）与 ATKP-DT-005（同 shape,fp16）两例、确定性关闭/开启两腿上共 4 次命中同一处；同批 50 条用例只命中这两例，ctrl 组（同算子同 shape、k 正常传入）0 条，说明工具不是见谁报谁。环境 Ascend910_93(A3)/CANN 9.3.0.P009，插桩 kernel 为 ApplyTopKTopPWithSorted_bf16/fp16_high_performance_5，instrument_kernel verify 3/3，跑完按 sha256 还原。机制与现有 INF-1682（k 未钳制）、INF-1976（双空校验只打日志）不同：本条是同步缺失导致的 UB 数据竞争。
+  source: '来源：ops-nn issue https://gitcode.com/cann/ops-nn/issues/10470 （2026-11-28 创建，open）。关联 #10401 是同接口的文档缺陷，与本条不重叠。'
+  behavior: 用 bf16/fp16 的 top-p（不传 top-k）采样时，首个被保留 token 的判定会读取一块可能已被下一段 cumsum 覆盖的 UB，采样集合因此随机偏移：同一输入同一参数多次运行可能给出不同 token，概率分布尾部被错误截断或保留。正常推理不报错、无 NaN，只有 sanitizer 或重复跑对比能发现，线上表现为采样结果不稳定、复现性差。
+  trigger_surface: aclnnApplyTopKTopP 的 bf16/fp16 输入 + p-only 路径（k=nullptr、只传 top-p）+ Ascend910_93/CANN 9.3.0.P009；top-k 与 top-p 同时传的路径不触发。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

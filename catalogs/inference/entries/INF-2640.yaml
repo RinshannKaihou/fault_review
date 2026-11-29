@@ -1,0 +1,55 @@
+id: INF-2640
+legacy_ids: []
+slug: triton_dot_scaled_amd_drops_scales_bf16_fp16
+aliases: []
+title: Triton dot_scaled 对 bf16/fp16 操作数丢弃缩放
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton
+    component: AMD scaleArg lowering
+  behavior: AMD 后端 DecomposeAMDScaledBlocked::scaleArg 对 BF16/FP16 操作数直接返回 v，不检查 scale 也不委托基类；E8M0 scale 的加载与乘法被 DCE，NVIDIA 目标正常。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: gfx942/gfx950 上 tl.dot_scaled 的 bf16/fp16（含混合格式）结果等于未缩放的普通点积，编译无 warning；同一 kernel 编译到 NVIDIA 目标时正确，量化矩阵乘静默错值。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue 2026-11-27 创建、open，0 评论；根因指向 AccelerateAMDMatmul.cpp:808-818）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/issues/12970
+  kind: github_issue
+relations: []
+original:
+  mechanism: Triton 3.9.0 与 main(458c1a25) 的 AMD 后端 third_party/amd/lib/TritonAMDGPUTransforms/AccelerateAMDMatmul.cpp:808-818 中，DecomposeAMDScaledBlocked::scaleArg 只要 elemType 是 ScaleDotElemType::BF16 或 ::FP16 就提前 return v，既没有 if (scale) 判断，也没有委托给 ttg::DecomposeScaledBlocked::scaleArg。结果是 E8M0 scale 张量的 load 与乘法在 AMD 目标（gfx942 CDNA3、gfx950 CDNA4）上被完全死代码消除，而 NVIDIA 目标正确应用缩放。报告者给出可运行的最小复现：32×32 的 bf16/fp16 dot_scaled（含 bf16×e5m2 等混合格式），编译到 AMD 目标后输出等于未缩放点积；编译器不报错。影响任何依赖 tl.dot_scaled 做 MXFP8/MXFP4 类块缩放矩阵乘的 AMD 内核——训练与推理共用同一 lowering。issue 附了 PHP/Python 复现脚本与源码行号，属源码定位级证据，未在真实模型端到端验证。
+  source: 来源：Triton issue https://github.com/triton-lang/triton/issues/12970 （2026-11-27 创建，open，0 评论）。
+  behavior: 在 AMD gfx942/gfx950 上用 Triton 的 tl.dot_scaled 做带 E8M0 块缩放的 bf16/fp16 矩阵乘时，缩放因子完全没被应用，结果等于把原始 bf16/fp16 直接点积；编译、启动、运行都不报错，输出数值量级明显偏离（缩放系数被忽略），量化模型精度整体崩塌但可以正常出 token。同一个 kernel 在 NVIDIA 卡上结果正确，容易把问题误判为模型或权重问题。
+  trigger_surface: Triton AMD 后端（gfx942/gfx950）+ tl.dot_scaled 且操作数 elemType 为 bf16 或 fp16（含混合格式）；MXFP8/MXFP4 类块缩放 GEMM。NVIDIA 目标不触发。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - title
+    - detail

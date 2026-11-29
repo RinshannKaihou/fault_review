@@ -1,0 +1,49 @@
+id: INF-2633
+legacy_ids: []
+slug: triton_int8_dot_add_satfinite_fold
+aliases: []
+title: Triton int8 dot 加法规约折叠为饱和 MMA 截断
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton
+    component: CombineDotAddIPattern
+  behavior: CombineDotAddI 把 dot 后的 int32 加法折进 int8 MMA 累加初值，MMA 以 .satfinite 发射，溢出饱和在 INT32_MAX 而非回绕；dot 另有使用者时折叠失效、加法又回绕。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 32×32 int8 点积加 2147483645：KEEP_DOT=False 时 617/1024 元素与 mod 2^32 不符、370 个等于 INT32_MAX；保留 dot 结果时 0 错。量化 GEMM 的 int32 累加溢出被静默改写而非回绕。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue 2026-11-28 创建、open，1 评论；未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/issues/12990
+  kind: github_issue
+relations: []
+original:
+  mechanism: Triton main d11dc0be（3.9.0 wheel 同）在 sm_89 上把 tl.dot(a, b) + c（a、b 为 int8，c 为 int32）优化为 tt.dot(a, b, c)：CombineDotAddIPattern 匹配 arith.addi(tt.dot(a, b, 0), c) 并折叠成带累加初值的 dot，而 int8 MMA 用 .satfinite 发射，累加初值参与累加后溢出会饱和在 INT32_MAX，而不是按 int32 的模 2^32 回绕。若 dot 结果还有第二个使用者（例如另存一份），折叠不生效，同一加法就正常回绕——同一程序内两种语义并存。复现：32×32 随机 int8 矩阵，dot 后加 2147483645，KEEP_DOT=True 时 0/1024 与 mod 2^32 不符（其中 2 个等于 INT32_MAX 是正确的，乘积为 2），KEEP_DOT=False 时 617/1024 不符、370 个等于 INT32_MAX。TTIR 在 pass 后可见 tt.dot 带累加初值，PTX 两种变体都用 satfinite。影响面为任何在 Triton 中用 int8 点积做 int32 累加并期望回绕语义的量化 kernel（int8 GEMM 的溢出检测、累加器初始化路径）。
+  source: 来源：Triton issue https://github.com/triton-lang/triton/issues/12990 （2026-11-28 创建，open，1 评论）。
+  behavior: 用 Triton 写 int8 矩阵乘并把结果加到 int32 张量上时，只要累加结果会超过 INT32_MAX，输出就被钳在 2147483647 而不是按整数回绕；同一段代码把 dot 结果另存一份就恢复正常，导致同一 kernel 在不同写法下结果不一致。编译器不报错、不告警，量化 GEMM 的溢出饱和点被静默改变。
+  trigger_surface: Triton int8 tl.dot（或等价 int8 MMA）+ int32 加法且 dot 结果只有加法一个使用者；sm_89 实测，其他架构同样走该折叠。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

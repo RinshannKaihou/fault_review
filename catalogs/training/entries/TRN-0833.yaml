@@ -1,0 +1,54 @@
+id: TRN-0833
+legacy_ids: []
+slug: opbase_reduce_setbufferlen_power_scratch_overrun
+aliases: []
+title: opbase Reduce 模板 scratch 越界踩坏 UB
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: opbase atvoss Reduce 模板
+  behavior: 调度器把 UB 字节容量折算值当张量长度传给 AscendC::Power，GetSize() 过报 2 倍，Power 写穿 scratch 并踩坏相邻 UB。
+effect:
+  objects:
+  - 梯度
+  - 训练信号
+  detail: CANN 9.3.0/950DT：cdist_grad fp16/bf16 3331 例中 1542 例失败（46.3%），fp32 1670 例中 829 例；A tile 边界后整行偏差，R 大时 ±inf/NaN，同输入 5 次逐位相同。
+  visibility: 静默错误
+mitigation:
+  detect: CANN 9.3.0 升级后用 cdist 反向与 CPU fp64 双标杆对拍，覆盖 0<p<2、p>2 的通用幂分支及 A≥6、R 变化的形状窗口。
+  fix: '修复在 https://atomgit.com/cann/opbase/issues/700：ConvertArgs 多引用分支传真实 tile 长度并 clamp 到缓冲容量；验证 9.3.0 全量 3331/3331 通过。临时规避：用 9.2.0 工具链、给 opbase 打 #700 补丁，或让 tiling 避开 R 轴全载路径。'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-29'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/5358
+  kind: gitcode_issue
+- url: https://atomgit.com/cann/opbase/issues/700
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-math issue #5358（closed，2026-11-28）。aclnnCdistBackward（math/cdist_grad，arch35/A5）在 CANN 9.3.0 上精度用例大批量失败：fp16/bf16 全量 3331 例中 1542 例（46.3%）失败，fp32 1670 例中 829 例失败，同一批用例在 CANN 9.2.0 上通过。根因不在 cdist_grad 本身：opbase 的 atvoss Reduce 模板与 asc 的 SetBufferLen 单位语义变更后，调度器把「UB 字节容量折算值」当成张量长度，CdistGradPowDftOp 调用的 AscendC::Power 由 GetSize() 推 scratch 分块时过报 2 倍，Power 写穿 scratch 并踩坏相邻 UB。失败确定性（同输入连跑 5 次逐位相同），按 A 轴 tile 边界后的整行重复；p 在 (0,2) 与 p>2 的通用幂分支都中，p=1/2/3 与 inf 不中；bf16/fp16 在 A≥6 且 R 落特定窗口触发，R 很大时升级为 ±inf/NaN。修复在 cann/opbase#700：ConvertArgs 多引用分支传真实 tile 长度并 clamp，已验证 9.3.0 与 9.2.0 双工具链 36/36、9.3.0 全量 3331/3331。临时规避：用 9.2.0 工具链、给 opbase 打 #700 补丁，或让 tiling 避开 R 轴全载路径（loopInnerARCount != 0）。'
+  source: GitCode issue（closed，2026-11-28，含 ATK 全量统计与 opbase 根因定位）：https://gitcode.com/cann/ops-math/issues/5358 ；根因修复：https://atomgit.com/cann/opbase/issues/700
+  behavior: 在 CANN 9.3.0 的 Ascend950 上对 float16/bfloat16 张量做 cdist 反向（p 为一般实数，非 1/2/3），结果不报错但按 A 轴 tile 边界整行偏掉，最大相对误差可到 263 倍，R 较大时出现 ±inf/NaN；同一输入重复跑 5 次逐位相同，看起来像确定性的算子精度问题而不是随机故障。训练里用 cdist/成对距离损失时梯度被整块污染，loss 可能仍下降但方向错误。
+  trigger_surface: CANN 9.3.0 + Ascend950DT/A5；cdist_grad 的 0<p<2 与 p>2 通用幂分支（CdistGradPowDftOp 调用 AscendC::Power）；A≥6、R 落特定窗口。
+  discovery: 2026-11-29 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-29'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

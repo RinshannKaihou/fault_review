@@ -1,0 +1,56 @@
+id: INF-2631
+legacy_ids: []
+slug: dflash2_probabilistic_draft_token0_runs
+aliases: []
+title: DFlash2概率草稿未清洗非有限分数，疑似输出连串token 0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm
+    component: DFlash2 CandidateSampler
+  behavior: 概率草稿路径的 selector walk 挑选前未清洗非有限分数，可能使写入 rejection 的实际提案分布为空或 NaN；valid 仅按首步 req_state 计算，无效槽位 other=0 产出 token 0。
+effect:
+  objects:
+  - 输出内容
+  - 输出分布
+  detail: DFlash2概率草稿、draft_sample_method=probabilistic、temperature>0采样请求与贪心混跑更易出现：生成中途整段变成数百个连续`!`（Qwen词表token 0），无报错或日志告警；贪心草稿不触发，回退后恢复。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '上游 #52816 的安全补丁 31840cf 只部分合入；需把 nonfinite 分数清洗、per-step req_state 校验与 invalid 槽位占位符移植到重构后的 CandidateSampler（是否已发布未核实）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/70538
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'vLLM 0.34.0 与当前 main 的 vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py 中，CandidateSampler 的 selector walk 缺少 @benchislett 在 #52816 上的安全补丁 31840cf3ead3632f3c99db4a24e4aba39ad54ef6 的四项保护：(1) 概率挑选前没有非有限分数清洗，NaN/全 -inf 分数会进入 gumbel_noised_argmax，写入 rejection 的实际提案分布可能为空或 NaN；(2) valid 只在行首按 step-0 的 req_state 计算一次，没有逐 step 的 req_state 校验；(3) token = tl.load(candidate_ptr + candidate_base + index, mask=valid, other=0) 使无效槽位产出 token id 0 而非显式占位符；(4) _cache_draft_logits_kernel 没有 req_state == row_req_state 检查。报告者的假设（未证明）是空/NaN 提案使拒绝采样或恢复采样退化到 index 0。环境为 vLLM 0.34.0、torch 2.14.0+cu130、triton 3.8.0、单卡 RTX PRO 6000 Blackwell(SM120)、Qwen3.8-27B + Qwen3.8-27B-DFlash2 drafter、NVFP4 KV cache、num_speculative_tokens=7、draft_sample_method=probabilistic、--long-prefill-token-threshold 4096、prefix caching 开、采样与贪心请求混跑。证据是一次抓到的发生现场（reasoning 文本完整到单词 She 后变成数百个 `!`）、与改配置时间相关的统计、以及上述源码阅读；没有最小确定性复现。只有 SAMPLE_PROBABILISTIC=True 路径暴露。建议的回归测试是 31840cf 里的 test_selector_invalid_step_emits_placeholder 与 test_selector_nonfinite_scores_fall_back_to_one_hot。'
+  source: 来源：vLLM issue https://github.com/vllm-project/vllm/issues/70538 （2026-11-28 创建，open，0 评论）。报告者给出源码行级引用与配置；未提供确定性复现。
+  behavior: 开启 DFlash2 概率草稿后，原本正常的推理文本会在生成中途突然崩成数百个连续的 `!`（Qwen 词表中 token id 0），一次请求内可复现地整段毁掉；同一构建上贪心草稿连续使用两个月未见此现象，改回贪心草稿即恢复。请求温度大于 0、与贪心请求混跑时更容易遇到。用户侧看不到任何报错、NaN 或日志告警，只有输出内容整体崩坏。
+  trigger_surface: DFlash2 drafter + draft_sample_method=probabilistic + temperature>0 的采样请求（与贪心请求混跑）；num_speculative_tokens=7、prefix caching 开、NVFP4 KV cache、SM120 单卡。贪心草稿不触发。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail
+    - title

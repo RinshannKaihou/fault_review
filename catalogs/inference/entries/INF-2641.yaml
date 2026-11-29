@@ -1,0 +1,55 @@
+id: INF-2641
+legacy_ids: []
+slug: flashinfer_nvfp4_moe_scale_row_padding
+aliases: []
+title: NvFP4 MoE hidden 128倍数非256倍数时token0外均错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: flashinfer
+    component: trtllm_fp4_moe scale 描述符
+  behavior: TMA-routed GEMM1 的 scale 描述符按行补齐到 16 个 scale factor，runner 却传紧凑 [T,H/16]，token t 读在 t*roundup(H/16,16)，H%256≠0 时错行。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: B200、NvFP4激活、Renormalize、SwiGLU、T=32、E=128、top-k8，hidden为128倍数非256倍数时除token0外输出错；31/32 token错，62–69%元素匹配，max_abs3.7–5.1；H为256倍数全对，结果确定且无非有限值。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 报告者给出三条路线：runner 侧为 TMA-routed GEMM1 补齐 scale 行、在 (H/16)%16!=0 时禁用 TMA-routed 配置、或直接拒绝 H%256!=0 并引导 pad_trtllm_moe_weights；未见 PR（未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/issues/10042
+  kind: github_issue
+relations: []
+original:
+  mechanism: FlashInfer f25a0c25 的 trtllm_fp4_block_scale_moe（NvFP4 激活）接受 hidden_size 为 128 的倍数但不是 256 的倍数（如 128、384、640），这些尺寸下除 token 0 外每个 token 输出都错，256 的倍数正常。根因链条：API 把 hidden_states_scale 文档为紧凑的 [T, hidden_size//16]（flashinfer/fused_moe/core.py L7471-7478），runner 原样传入（csrc/trtllm_fused_moe_runner.cu L701、L722-723）；TMA-routed GEMM1 用 KernelParams.h L684-687 的 numSfsInK = ceilDiv(numSfsInK, 16) * 16 构造 scale 描述符，把每行补齐到 16 个 scale factor，于是 token t 的 scale 读在 t*roundup(H/16,16) 而非 t*H/16，恰好当 H%256!=0 时错位。H=128/384 时只有 TMA-routed 配置合法（LDG 路由要求 K%tileK==0，而 routed NvFP4 的 tileK 为 256/512）。实测 B200、Renormalize 路由、SwiGLU、T=32、I=512、E=128、top-k 8：hidden 128/384 时 62–69% 元素匹配，31/32 token 错，token 0 干净，max abs error 3.7–5.1；hidden 256/768/1024 全部匹配；结果确定、无非有限值。手工把 scale 行 padding 后结果正确，紧凑行错误，验证了假设。测试缺口：RENORMALIZE_HIDDEN_SIZES 只有 [1024]，MoE fuzzer 只取 256 的倍数。
+  source: 来源：FlashInfer issue https://github.com/flashinfer-ai/flashinfer/issues/10042 （2026-11-25 创建，open，0 评论）。
+  behavior: 在 B200 上用 NvFP4 块缩放的 trtllm_fp4_block_scale_moe，当 MoE 的 hidden_size 取 128 的倍数但不是 256 的倍数（128、384、640 等）时，batch 里除第一个 token 外所有 token 的输出都与参考差得很远：约三分之二元素超差、最大绝对误差 3.7–5.1；第一个 token 完全正常，且数值确定、无 NaN/Inf，很容易被误判为个别样本问题。hidden 取 256 的倍数时全部正确。
+  trigger_surface: FlashInfer trtllm_fp4_block_scale_moe（NvFP4 激活、Renormalize 路由、SwiGLU）+ hidden_size 是 128 倍数但非 256 倍数（128/384/640…）；B200 实测，tokens>0 才错。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    - title

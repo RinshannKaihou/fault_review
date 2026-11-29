@@ -1,0 +1,56 @@
+id: TRN-0835
+legacy_ids: []
+slug: opsnn_softmax_tail_reduce_unwritten_columns
+aliases: []
+title: softmax 尾块归约读未写入列致列和污染
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: softmax ar_small_r 模板
+  behavior: 写入侧按 curTileA0Len 掩码只写有效列，ReduceSum 源形状却按整块 tileA0Len 连续寻址，尾块把未初始化/上轮残留列计入列和。
+effect:
+  objects:
+  - 数值结果
+  - 训练信号
+  detail: A 不整除 tile 的尾块上 softmax/log_softmax 及其反向的归一化分母被污染，输出/梯度偏差随残留内容波动；ar_full_load 短行另有最多约 224B 越界读。
+  visibility: 不可复现
+mitigation:
+  detect: 对变长序列/非对齐 A 轴构造尾块用例，在相同输入前填不同残留数据（0x00/0xFF/上轮值）后比较 softmax 输出与反向，和 CPU 逐元素对拍。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/merge_requests/16765（open，未发布）：尾块写入前先把规约源整块清零，并让 tiling 的 binaryTmp 覆盖一个寄存器宽度。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-29'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/merge_requests/16765
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-nn PR !16765（open，2026-11-28，无独立 issue）。softmax_v2/log_softmax_v2/softmax_grad/log_softmax_grad（3 模板）/confusion_softmax_grad 的 ar_small_r kernel 中，写入侧按实际长度 curTileA0Len 掩码只写有效列（exp(x-max) 或 dy·y），而下一步 ReduceSum 的源形状硬编码整块 tileA0Len 列、按连续行距寻址，掩码无法只读有效列，实际长度形参未使用；尾块因此读到本轮未写入、内容为未初始化或上一轮残留的列，列和可能被污染。修法是在尾块掩码写入前先把规约源整块按对齐块清零。另两条：ar_full_load 短行分支末行按整寄存器宽度 LoadAlign 读取 binaryTmp，行距小于寄存器宽度时物理越过临时区末端最多约 224 字节；confusion_softmax_grad 转置模式预取下一 tile 时误用当前 tile 的 curTileA0Len，尾块多读 (tileA0Len - tileA0Tail) * totalRLen 个元素。PR 仅做代码自审与 pre-commit（clang-format/codespell/OAT），未给真机误差。影响 A 轴不整除 tile 的 softmax/log_softmax 前向与反向。
+  source: GitCode Merge Request（open，2026-11-28，含三处缺陷的源码位置与修法）：https://gitcode.com/cann/ops-nn/merge_requests/16765
+  behavior: 序列长度或归一化轴长度不是 tile 整数倍时（常见于变长序列的最后一个 tile），softmax/log_softmax 及其反向的列和会把未写入的残留列算进去，输出概率和梯度出现随缓冲区残留内容变化的偏差；同一输入在不同前序算子/不同 batch 下可能给出不同结果，但不报错、不产生 NaN。attention 或 loss 里的 softmax 用这条路径时，训练 loss 会有小幅度不可复现的抖动。
+  trigger_surface: softmax_v2/log_softmax_v2/softmax_grad/log_softmax_grad/confusion_softmax_grad 的 ar_small_r 与 ar_full_load 模板；A 轴尾块非对齐。
+  discovery: 2026-11-29 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-29'
+  audit:
+    round: daily-audit-2026-11-29
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现
