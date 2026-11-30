@@ -1,5 +1,7 @@
 # fault-rag
 
+**在线网页版（GitHub Pages）**：<https://rinshannkaihou.github.io/fault_review/>（浏览器端检索与浏览 · [生命周期因果图](https://rinshannkaihou.github.io/fault_review/#view=map) · 说明见[网页版](#网页版)）
+
 <picture>
   <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="docs/media/daily-loop-dark.avif">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/daily-loop-dark.webp">
@@ -9,9 +11,10 @@
 
 <sub>两个编目每夜自动扫描、记录、审计与合入（`daily_scan.prompt.md` · `daily_audit.sh`），检索库的快照同步须经人工审查。动图由 [`docs/media/build_daily_loop.py`](docs/media/build_daily_loop.py) 生成配置、[`render_daily_loop.py`](docs/media/render_daily_loop.py) 按 2 倍像素渲染，节奏为示意。</sub>
 
-推理 / 训练两个故障编目的命令行检索工具，以及把这两个编目迁移成结构化 YAML 时留下的工具与记录。
+推理 / 训练两个故障编目的命令行与网页检索工具，以及把这两个编目迁移成结构化 YAML 时留下的工具与记录。
 
 - **`fault-rag`**（主体）：输入症状、机制或编号，从两个编目里找相似故障。BM25 与 `BAAI/bge-m3` 向量混合检索，再用 `BAAI/bge-reranker-v2-m3` 交叉编码器重排，中英混排都能查；输出 JSON，供人或 agent 通过 Bash 调用。
+- **`web/`**（[GitHub Pages 网页版](https://rinshannkaihou.github.io/fault_review/)）：纯前端静态检索站，在浏览器里运行 BM25 关键词与可选 `multilingual-e5-small` 语义检索，并提供[生命周期因果图](https://rinshannkaihou.github.io/fault_review/#view=map)按异常模块倒推候选根因；无交叉编码器重排，需要最高召回时用命令行版（详见 [web/README.md](web/README.md)）。
 - **`normalize/`**：2026-10 编目结构化迁移的流水线、网关模型审计、每日扫描切换手册，以及后续批量任务（如 NPU 历史存量回扫）的方案与脚本。
 
 检索结果**只供参考**，用于提出假设、寻找相似先例，不能直接当结论。引用前要打开条目原文核对（见[引用纪律](#引用纪律)）。
@@ -335,7 +338,7 @@ python3 eval/run_eval.py --cases eval/indy_cases.jsonl --check eval/baseline_ind
 
 ## 网页版
 
-`web/` 是部署到 GitHub Pages 的静态检索站：关键词检索（BM25，中文 bigram）在浏览器里运行，首屏约 2.3 MB；可选的语义档另下载约 135 MB 的 `multilingual-e5-small`（int8）。没有交叉编码器重排，召回低于命令行版（indy R@5 0.905 / 0.921 对命令行 0.952），需要最好的结果时用命令行。`main` 上快照或代码变动后，CI 构建站点、跑网页门禁（`web/eval/check_web.py`，网页自己的基线），通过才发布。设计取舍、实测数字与本地构建见 [web/README.md](web/README.md)。
+`web/` 是部署到 GitHub Pages 的静态检索站（<https://rinshannkaihou.github.io/fault_review/>）：关键词检索（BM25，中文 bigram）在浏览器里运行，首屏约 2.3 MB；可选的语义档另下载约 135 MB 的 `multilingual-e5-small`（int8）。没有交叉编码器重排，召回低于命令行版（indy R@5 0.905 / 0.921 对命令行 0.952），需要最好的结果时用命令行。`main` 上快照或代码变动后，CI 构建站点、跑网页门禁（`web/eval/check_web.py`，网页自己的基线），通过才发布。设计取舍、实测数字与本地构建见 [web/README.md](web/README.md)。
 
 ## 目录结构
 
