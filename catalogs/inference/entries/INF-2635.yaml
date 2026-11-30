@@ -1,0 +1,58 @@
+id: INF-2635
+legacy_ids: []
+slug: triton_sm89_fp32_e4m3_double_rounding
+aliases: []
+title: Triton SM89 fp32→e4m3 两次舍入使 FP8 KV 偏一档
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton
+    component: ElementwiseOpToLLVM
+  behavior: SM89 上 Triton 3.8.0 的 e4m3 转换先 cvt.rz 截到 fp16 再 cvt.rn 取偶；落在 e4m3 tie 附近的值被截到 tie 后取偶，等于两次舍入。SM90+ 走单条 fp32→e4m3 指令。
+effect:
+  objects:
+  - 数值结果
+  - KV状态
+  detail: Ada/SM89+Triton3.8.0下，fp8/fp8_per_token_head KV cache等fp32→e4m3量化点部分值较torch就近取偶偏一个可表示步长，约0.3–0.4%元素受影响；无报错或NaN，fp8+bf16默认scale=1.0不受影响，SM90+不触发。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: Triton 3.9.0 已把 e4m3 的 SM 门槛改成 >=89（报告者只读源码未运行）；vLLM 侧需升级到含该改动的 Triton 构建，未核实是否已发布
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/69199
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-0756
+pattern: PAT-INF-0090
+original:
+  mechanism: Triton 3.8.0（vLLM CUDA 构建随 torch 2.14.0 带入）在 SM89（Ada：L4、L40S、RTX 40xx）上把 fp32 转 tl.float8e4nv 时，TTGIR 请求 rtne，但实际 PTX 是 cvt.rz.f16.f32 %rs1, %r1 先截断到 fp16，再 cvt.rn.satfinite.e4m3x2.f16x2 %rs3, %r3 取偶；离 e4m3 tie 不到一个 fp16 ulp 的值被截到 tie 上，再由 tie-to-even 决定方向，等价于两次舍入。编译到 sm_90/sm_100/sm_120 时是单条 cvt.rn.satfinite.e4m3x2.f32，只有 SM89 受影响。判断条件在 ElementwiseOpToLLVM.cpp：3.8.0 为 computeCapability >= 90，3.9.0 改为 >= 89（3.9.0 源码读过但未运行）。最小复现：8192 个 randn*30 的 fp32 值转 fp8，L4 上 35/8192 与 torch 不同。vLLM main c32251b5d1 上按 64 token×8 head×128 dim 实测：fp8 + bf16 模型 0/131072 不同（bf16 除以 scale=1.0 仍精确于 fp16）；fp8 + fp32 模型 548/131072(0.42%)；fp8_per_token_head + bf16 341/131072(0.26%)；fp8_per_token_head + fp32 522/131072(0.40%)。受限面包括所有在 Ada 上把 fp32 量化到 e4m3 的 vLLM Triton kernel，特别是 TRITON_ATTN 的 FP8 KV cache 写入与 _nvfp4_quant_dequant_kernel 的块 scale。
+  source: 来源：vLLM issue https://github.com/vllm-project/vllm/issues/69199 （2026-11-22 创建，open，6 评论），问题实为 Triton 3.8.0 的 SM89 代码生成；Triton 3.9.0 已改门槛。
+  behavior: 在 Ada 架构卡（L4/L40S/RTX 40 系）上用 fp8 或 fp8_per_token_head KV cache 时，写进缓存的部分字节比参考实现（torch 的 e4m3 就近取偶）偏一个可表示步长，约 0.3–0.4% 的元素受影响；数值仍在容差附近，不报错、不出现 NaN，只有逐字节比对或长上下文精度评估才能看出来。fp8 + bf16 模型的默认 scale=1.0 路径不受影响，容易误判为已测过。
+  trigger_surface: Ada/SM89 GPU + Triton 3.8.0（vLLM 0.34.0rc1/main 预编译包）+ 任何 fp32→e4m3 的 Triton 量化点：fp8/fp8_per_token_head KV cache、NVFP4 激活模拟。SM90+ 不触发。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  updates:
+  - date: '2026-11-29'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-11-30
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

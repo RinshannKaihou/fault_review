@@ -1,0 +1,54 @@
+id: INF-2638
+legacy_ids: []
+slug: falcon_kv_cache_dtype_silently_ignored
+aliases: []
+title: Falcon rotary/ALiBi 层静默忽略 kv-cache-dtype
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: FalconAttention 构造
+  behavior: FalconAttention 构造 rotary/ALiBi 两个 Attention 层时漏传 cache_config，缺它时 kv_cache_dtype 被置回 auto，fp8 KV 静默失效且无告警。
+effect:
+  objects:
+  - 性能/资源
+  - KV状态
+  detail: falcon-rw-1b（ALiBi）传 kv_cache_dtype=fp8 后 GPU KV 容量仍是 13,312 token，与 auto 完全相同（bloom-560m 对照 24,064→48,128）；prompt logprob 与 auto 逐位相同，fp8 从未生效。
+  visibility: 性能退化
+mitigation:
+  detect: 待定
+  fix: 待定（issue 2026-11-27 创建，open，无修复 PR；报告者指出 73 处 Attention 构造中仅这两处 Falcon 调用缺 cache_config）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-28'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/70240
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM main f9d1824a7 的 vllm/model_executor/models/falcon.py 中，FalconAttention 为 rotary 分支（#L169-L176）与 ALiBi 分支（#L185-L193）构造 Attention 层时没有传 cache_config，只有第三个（无位置编码/alibi=false 的普通）分支传了。Attention.__init__ 在 cache_config 为 None 时把 kv_cache_dtype 置为 'auto'（attention.py#L304-L307），因此 --kv-cache-dtype fp8 不会到达这两个分支，也不打印任何 warning。所有 Falcon checkpoint 要么用 rotary（falcon-7b、falcon-40b）要么用 ALiBi（falcon-rw-1b），等于全系 Falcon 都不生效。实测 RTX 3060 Ti(SM86)、vLLM main、torch 2.14.0+cu132：bigscience/bloom-560m（FlashInfer）auto 24,064 token、fp8 48,128 token；tiiuae/falcon-rw-1b（FlashAttention）auto 13,312、fp8 仍 13,312。旁证：FlashAttention 在 SM86 上接受了 falcon-rw-1b 的 fp8（若真生效应拒绝），且 falcon-rw-1b 的 prompt logprob 与 auto 逐位一致。报告者扫描了 vllm/model_executor/models/ 下 73 处 Attention(...) 调用，这两处 Falcon 调用是唯一漏传 cache_config 的。
+  source: 来源：vLLM issue https://github.com/vllm-project/vllm/issues/70240 （2026-11-27 创建，open，0 评论）。
+  behavior: 给 Falcon 模型显式设置 --kv-cache-dtype fp8 后，显存里的 KV 仍然是默认精度：KV block 容量、可容纳 token 数与 auto 完全一样，量化本来能省下的显存一点没省；生成结果的 logprob 与 auto 逐位相同，说明 fp8 根本没被用上。启动日志和接口都不报错、不告警，用户会以为已经开了 FP8 KV，容量规划与精度评估都建立在错误前提上。
+  trigger_surface: vLLM 加载 Falcon 系列（rotary 的 falcon-7b/40b 或 ALiBi 的 falcon-rw-1b）+ 显式 --kv-cache-dtype fp8/fp8_e5m2；默认 auto 不受影响。
+  discovery: 2026-11-28 每日扫描
+  notes: ''
+migration:
+  method: scan
+  scanned: '2026-11-28'
+  audit:
+    round: daily-audit-2026-11-30
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility
