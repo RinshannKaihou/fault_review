@@ -1,0 +1,52 @@
+id: INF-2650
+legacy_ids: []
+slug: cann_gmm_swiglu_quant_a8w4_k_not_multiple_64
+aliases: []
+title: GroupedMatmulSwigluQuant A8W4 K 非64倍数错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: GMM SwigluQuant A8W4
+  behavior: A8W4高低4bit拆分路径在K%16==0但K%64!=0时错误按K为64倍数处理：ND入口结果错误；NZ入口K=16/32/48 matmul项不参与，K=80/96仅计算前64。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: A2/A3 K=96：V2 有 1811/2048 元素与等价 K=64 不同、max diff 243；WeightNz V2 在 K=16/32/48 时 matmul 项整段消失、K=80/96 只算前 64；两段 rc=0。
+  visibility: 静默错误
+mitigation:
+  detect: 把 K 从 64 扩到 96（新增 K 段权重全置 0），要求输出与 K=64 逐字节相同；再按位置移动 x 的非零段，观察输出是否只在 K[0,64) 有贡献。
+  fix: 'issue #8674/#8687 均 closed（2026-11-30 前）；修复 MR 与发布版本未核实；官方 ST 仅覆盖 K=64'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: 同仓 INF-1595 是 A8W4 单 token（M=1）量化 scale 错值，本条是 K 非 64 倍数的尾块/截断，触发面与路径不同。
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/8674
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/issues/8687
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer 的 aclnnGroupedMatmulSwigluQuantV2 与 aclnnGroupedMatmulSwigluQuantWeightNzV2 在 A8W4（x INT8、weight INT4、weightScale UINT64 per-channel/weightAssistMatrix 非空）路径上假定 K 为 64 的倍数，但资料只约束 x 尾轴 <20000 或 shape 表 (E,N/64,K/16,16,64)，K%16==0 即合法。ND 入口（#8674，A2 910B2，CANN 9.3.0，master 1190d88e）：把 K 从 64 扩到 96、新增 k∈[64,96) 权重全置 0（数学上不贡献），Q 仍有 1811/2048 元素与 K=64 不同，max diff 243（int8 满量程 127）；K=80/96/112/144/160/176/224 全错，K=64/128/192/256 正确，A4W4 与 A8W8 在 K=96 正确，问题在 A8W4 高低 4bit 拆分路径。NZ 入口（#8687，master 未列，A3）：K=16/32/48 时 matmul 项整段不参与、输出只剩 weightAssistMatrix 项，K=80/96 只算前 64；K=80 只改 x 非零位置，outputScale 从 4110481.25 掉到 6321.39（与 x 全零相同），A8W8 在 K=80 正确。两单均以资料公式与恒等式 16·Xh+Xl+8=x 作期望，官方 ST 只覆盖 K=64，故 K 尾块长期无参考对照。
+  source: 来源：ops-transformer issues https://gitcode.com/cann/ops-transformer/issues/8674 与 https://gitcode.com/cann/ops-transformer/issues/8687 （均 closed）。
+  behavior: MoE 的量化 grouped matmul+SwiGLU 在 K 不是 64 倍数（但仍 16 对齐）时返回成功却算错：K=16/32/48 时整段矩阵乘贡献消失，K=80/96 只算前 64 列，输出与把多余 K 置零的等价用例相差上百个 int8 码值；接口无告警，只有用等价 K=64 对拍才发现。
+  trigger_surface: Atlas A2 910B2 / A3 910_93，CANN 9.3.0；aclnnGroupedMatmulSwigluQuantV2 与 WeightNzV2 的 A8W4 路径（x INT8、weight INT4、per-channel scale），K%64!=0 且 K%16==0。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

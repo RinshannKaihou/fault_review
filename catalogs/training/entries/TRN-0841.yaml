@@ -1,0 +1,52 @@
+id: TRN-0841
+legacy_ids: []
+slug: openrlhf_zero2_resume_ema_fp32_reset
+aliases: []
+title: OpenRLHF ZeRO-2 resume 重置 EMA 与 FP32 均值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: openrlhf
+    component: actor save/load_ckpt
+  behavior: save_checkpoint 只存 actor.model；resume 用 pretrain 重建 EMA，未恢复 ema_model、ema_fp32 与 EMA 计数。
+effect:
+  objects:
+  - 模型权重
+  - 训练轨迹
+  detail: 从 step 500 的 actor ckpt 恢复后 212 个 bf16 EMA 元素与连续训练不一致（最大绝对差 0.208984），FP32 累积器为空、EMA 计数为 0；导出权重偏离。
+  visibility: 静默错误
+mitigation:
+  detect: 中断恢复演练：同一 seed 连续跑 1000 步 vs 500 步存盘重启，逐步比较 EMA 参数、ema_fp32 与 time_steps；导出 HF 权重与未中断基线比对。
+  fix: 'PR #1441（open，2026-11-30）：把 FP32 EMA 累积器存到 CPU 并在恢复时搬回 EMA 参数设备；未合入、未发布'
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/OpenRLHF/OpenRLHF/issues/1440
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'OpenRLHF/OpenRLHF #1440（open，2026-11-29，commit 83b31eca3a5cf17afb46263cb33d518f519cffb9，DeepSpeed 0.20.1，world size 1）。PolicyModelActor.init_model_from_pretrained 先用 pretrain 构造 EMA，再只对 actor engine 调 load_ckpt；save_checkpoint 只传 self.actor.model 给 strategy.save_ckpt，既不保存 #1419 引入的 running averages，也不保存 EMA update counter，导出用的 HF 权重不参与 resume。报告者用小型 BF16 MLP + AdamW + step LR + DeepspeedStrategy.moving_average（beta 0.992）做 1000 步连续训练与 500 步存盘重启对照：actor 参数、AdamW state、scheduler state 完全一致，但分叉点后 212 个 BF16 EMA 元素全部不同（最大绝对差 0.208984），FP32 accumulator 为空、EMA counter 为 0（应为 500）；恢复后第一次更新 FP32 EMA 最大差 0.208179，第 1000 步仍有 0.003782。另一评论者核对 ppo_actor.py 与 deepspeed.py 确认 ZeRO-2 路径缺 EMA/FP32 状态保存。修复 PR #1441 把 FP32 EMA 累积器存 CPU 并在恢复时搬回。'
+  source: 'OpenRLHF/OpenRLHF https://github.com/OpenRLHF/OpenRLHF/issues/1440（open，2026-11-29，含 1000 步/500 步对照与修复 PR #1441）'
+  behavior: 开 --train.enable_ema 且用 ZeRO-2 的 RL 训练从中途 actor checkpoint 重启后，actor 本身能正确续训，但用于模型导出的 EMA 权重被重置成初始 pretrain 权重、FP32 滑动平均为空、更新计数归零；不报错，loss 正常，导出模型的 EMA 平滑效果丢失或与训练轨迹不一致，评估分数在恢复后跳变。
+  trigger_surface: OpenRLHF + ZeRO-2 + --train.enable_ema；从 actor training checkpoint resume（非 ZeRO-3 路径）。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

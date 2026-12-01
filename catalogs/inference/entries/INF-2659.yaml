@@ -1,0 +1,51 @@
+id: INF-2659
+legacy_ids: []
+slug: trtllm_torchdist_recv_temp_tensor_buffer_untouched
+aliases: []
+title: TorchDist.recv 收到临时张量调用方缓冲不变
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: tensorrt-llm
+    component: TorchDist.recv
+  behavior: recv 标注 in-place，却用 torch.empty_like(torch.from_numpy(buf)) 新建临时张量接收，数据写进临时张量，调用方 buf 保持全零/旧值。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: tensorrt_llm/_torch/distributed/communicator.py:1577-1593（commit 1aa0192e）：调用方丢弃返回值并期望 buf 被原地填充时拿到全零/旧数据，无异常；isend 侧正确共享内存，收/发不对称。
+  visibility: 静默错误
+mitigation:
+  detect: 调用 recv 前把 NumPy buf 填哨兵，recv 后检查 buf 是否变化；同时检查返回值是否与 buf 共享内存。
+  fix: issue open；修复应改为 dist.recv(torch.from_numpy(buf), ...) 并返回同一视图
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/TensorRT-LLM/issues/23031
+  kind: github_issue
+relations: []
+original:
+  mechanism: TensorRT-LLM 的 tensorrt_llm/_torch/distributed/communicator.py:1577-1593（commit 1aa0192e62d219599930f125ada7067081fb44b7，HEAD 仍存在）中，TorchDist.recv 标注 `# in-place recv numpy buffer`，实现却是 `tensor = torch.empty_like(torch.from_numpy(buf)); dist.recv(tensor, src=src, tag=tag); return tensor.numpy()`。torch.empty_like 分配的新张量与调用方 buf 不共享内存，dist.recv 把收到的字节写进临时张量，调用方 buf 保持原样（全零或旧值）。同文件的 isend 用 torch.from_numpy(buf) 正确共享内存，收/发两侧不对称。任何丢弃返回值、期望 buf 被就地填充的调用方都会静默拿到未更新数据。
+  source: 来源：TensorRT-LLM issue https://github.com/NVIDIA/TensorRT-LLM/issues/23031 （open，2026-11-29）。
+  behavior: 用 TorchDist 的 recv 接收 NumPy 缓冲区时，如果调用方按注释理解为原地接收、不再使用返回值，缓冲区内容根本不会被更新，仍是调用前的全零或旧数据；通信没有报错，接收端后续计算直接用错数据，属于静默的数据通路断点。
+  trigger_surface: TensorRT-LLM commit 1aa0192e，tensorrt_llm._torch.distributed.communicator.TorchDist.recv；调用方传 NumPy buf 且忽略返回值。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

@@ -1,0 +1,58 @@
+id: INF-2654
+legacy_ids: []
+slug: msmodelslim_glm_mtp_preprocess_residual_shift_quarot
+aliases: []
+title: msmodelslim GLM MTP 校准残差与移位错误
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: msmodelslim
+    component: GLM52 mtp_preprocess
+  behavior: MTP 预处理只对主干返回的 h 做 norm、漏加 residual；remove_zero_and_shift 按首个 0 值而非首位置删 token；QuaRot 下 MTP 辅助权重未旋转。
+effect:
+  objects:
+  - 隐状态
+  - 模型权重
+  - 输出内容
+  detail: GLM-5.2/5.3 量化校准：MTP 校准激活与主干残差错位、token 移位错、QuaRot 坐标混用，可致校准激活错误或流程中止；仅加测试时 13 项失败，修复后 90 passed。
+  visibility: 质量退化
+mitigation:
+  detect: 对 mtp_preprocess 输入/输出逐层比对：主干 (h,residual) 是否合流、remove_zero_and_shift 在 [4,0,6,7] 上应得 [0,6,7,next]；再开/关 QuaRot 检查 MTP 辅助权重坐标与 lm_head dtype。
+  fix: issue open；正文给出修复要点与 90 passed 回归，PR 链接/发布未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/msmodelslim/issues/720
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: msmodelslim master abd8d88e442091eb78fbde1321a3795eced84e26 的 GLM52ModelAdapter.mtp_preprocess()（GLM-5.3 复用同一适配器）在校准前向中引入四类错误：1) 主干 Block.forward() 返回分离的 (h, residual)，MTP 入口却直接对 h 做 norm/hnorm，漏加 residual，随后把旧 residual 传给 MTP decoder，新投影输出被加上上一条残差流；2) remove_zero_and_shift() 删除首个值为 0 的 token，而不是删除第一个位置，例如 [4,0,6,7] 应移位为 [0,6,7,next]，当前得 [4,6,7,next]；3) layerwise QuaRot 中主干已旋转，但 MTP 辅助权重及最终 norm/head 未处理，直接衔接会混用两套坐标；4) 默认 BF16 激活直接送入显式 FP32 的 lm_head，触发 dtype 不匹配。问题发生在量化校准前向，可致 MTP 校准激活错误或流程中止。修复方案：先合并主干残差；QuaRot 开启时回到辅助权重坐标，投影后转回 decoder 坐标；按位置移位 token；MTP 以 residual=None 开始；输出头输入匹配权重 dtype 并只算需要追加的最后一个 token。回归覆盖 FP32/BF16、旋转开关、单 token/内部零/多个零/无零、list/dict 输入与真实 QuaRot processor；只加测试时 13 项失败，修复后与原测试合计 90 passed。
+  source: 来源：msmodelslim issue https://gitcode.com/Ascend/msmodelslim/issues/720 （open，2026-11-30）。
+  behavior: 用 msModelSlim 给 GLM-5.2/5.3 做 W4A8/W8A8 校准时，MTP 分支拿到的激活与主干残差流不一致、tokens 被按值而不是按位置左移，QuaRot 旋转后坐标系也对不上；表现为校准 loss/激活异常、量化后模型精度下降，甚至校准流程直接报 dtype 不匹配中止。
+  trigger_surface: msmodelslim master abd8d88e；GLM52ModelAdapter.mtp_preprocess（GLM-5.3 复用），MTP 校准 + QuaRot 开关、BF16 激活、显式 FP32 lm_head。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 模型权重
+        to: 隐状态
+    uncertain:
+    - visibility

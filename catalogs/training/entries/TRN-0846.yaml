@@ -1,0 +1,56 @@
+id: TRN-0846
+legacy_ids: []
+slug: msswift_grpo_response_prefix_bypass_loss_scale
+aliases: []
+title: ms-swift 模板前缀注入使自定义 loss_scale 失效
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 数据管线
+    stack: ms-swift
+    component: GRPO loss_scale 钩子
+  behavior: 模板注入 response prefix 后生成整段 response 的显式 loss_scale 字段；LossScale._inner_call 见到该字段就直接使用，跳过用户 get_loss_scale() 回调。
+effect:
+  objects:
+  - 训练信号
+  - 训练轨迹
+  detail: qwen3_5 + enable_thinking 默认前缀下四 rank 均未调用自定义 get_loss_scale，采样 token 全按权重 1 计 loss；显式 --response_prefix= 时才回调并可按 0 加权。
+  visibility: 静默错误
+mitigation:
+  detect: 自定义 loss_scale 插件打印每次回调的 rank/类型/长度；对比省略 --response_prefix 与 --response_prefix= 两步的首步回调次数与返回权重。
+  fix: 待定（issue open，2026-11-30，无维护者回复与修复 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10652
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'modelscope/ms-swift #10652（open，2026-11-30，ms-swift 4.7.0.dev0，vLLM 0.32.0，四训练 rank，colocate 模式）。qwen3_5 模板 + enable_thinking=True 时，模板给 assistant 响应注入默认 <think>\n 前缀；replace_assistant_response_with_ids() 在恢复该前缀时生成整段 response 的显式 loss_scale——前缀位置 0、采样 token 位置 1——即使 rollout 没有提供 response_loss_mask。LossScale._inner_call() 看到显式 loss_scale 字段后直接使用这些值，绕过用户注册的 get_loss_scale() 回调；因此自定义 loss scale（例如把整段 response 权重设为 0）对采样 token 不生效。报告者用会打印调用并返回 0 权重的 ZeroAllLossScale 插件对比：省略 --response_prefix 时四 rank 都没有对采样 token 的回调，completions/mean_length=3928；显式 --response_prefix= 时四 rank 都收到采样 token ID 列表并返回 0 权重。函数级对比 #9623 与其父提交显示默认 thinking 路径从一次回调变为零次；#10107 让显式空前缀生效，解释两次运行差异。issue 未给训练 loss 曲线对比。'
+  source: modelscope/ms-swift https://github.com/modelscope/ms-swift/issues/10652（open，2026-11-30，含 ZeroAllLossScale 两跑对照与代码路径）
+  behavior: GRPO 用 qwen3_5 模板开 thinking、依赖自定义 get_loss_scale 给特定 token 加权/屏蔽时，默认 response 前缀会让回调完全不执行：本应被 0 权重屏蔽的采样 token 仍按权重 1 参与 loss。训练不报错，loss 正常下降，但用户配置的 loss 加权静默失效，训练目标与预期不一致；只有显式传空的 --response_prefix 才恢复回调。
+  trigger_surface: ms-swift GRPO + qwen3_5 模板 + enable_thinking=True + 默认 response prefix + 自定义 get_loss_scale/loss_scale 插件；rollout 不提供 response_loss_mask。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: RL训练回路
+        to: 数据管线

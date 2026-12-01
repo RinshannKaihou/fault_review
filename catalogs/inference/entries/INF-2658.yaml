@@ -1,0 +1,58 @@
+id: INF-2658
+legacy_ids: []
+slug: sglang_triton_fp8_kv_decode_unscaled_q_p
+aliases: []
+title: Triton FP8 KV decode 把未缩放 Q/P 降 fp8
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sglang
+    component: _fwd_grouped_kernel
+  behavior: AMD IS_GFX1250 的 BF16/FP32 计算分支被限制在 if 内，其他平台走两条未缩放 downcast：BF16 Q 与 softmax 权重 p 直接转 float8_e4m3fn。
+effect:
+  objects:
+  - 输出分布
+  - 数值结果
+  - 输出内容
+  detail: Qwen3/Gemma-2 GQA + --kv-cache-dtype fp8_e4m3 + triton：logprob 误差 3.38–4.13 nats，贪心 token 被改变；关 radix cache/CUDA graph 仍复现；main 0a3ec430。
+  visibility: 静默错误
+mitigation:
+  detect: GQA 模型开 --kv-cache-dtype fp8_e4m3 --attention-backend triton，与 bf16 KV 基线逐请求比对 logprob 与贪心 token；关掉 radix cache 与 CUDA graph 以排除缓存干扰。
+  fix: 待定（issue open；应把 Q/P 的 BF16/FP32 计算路径移出 IS_GFX1250 条件）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: 同库 INF-2133 是 FlashInfer BF16 Q 非单位 q_scale，INF-1336 是缺 q_scale 默认取 k_scale；本条是 Triton decode 核把未缩放 Q/P 直接降 fp8，机制不同。
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/54016
+  kind: github_issue
+relations: []
+original:
+  mechanism: SGLang main 0a3ec430 的 python/sglang/kernels/ops/attention/decode_attention.py 中，_fwd_grouped_kernel_stage1 在第 701-704 行附近对 GQA（kv_group_num>=2，如 Qwen3、Gemma-2）做两组未缩放 downcast：BF16 的 query Q 和 softmax 权重 p∈[0,1] 被直接转成 float8_e4m3fn。原本为防止 AMD IS_GFX1250 精度问题而保留的 BF16/FP32 计算路径被写在 `if IS_GFX1250:` 内，所有其他平台（包括 NVIDIA GPU）都落到未缩放 downcast 分支。实测在 --kv-cache-dtype fp8_e4m3 --attention-backend triton 下，生成 token 的 logprob 误差达 3.38–4.13 nats，贪心输出被改变；关闭 radix cache 与 CUDA graphs 仍复现，说明不是缓存或图捕获问题。
+  source: 来源：sglang issue https://github.com/sgl-project/sglang/issues/54016 （open，2026-11-30，含最小复现与环境）。
+  behavior: 用 GQA 模型开 FP8 KV cache 且 attention 走 Triton 后端时，decode 出来的 logprob 会整体偏移几个 nat，贪心解码的 token 也会变；服务不报错、不崩，只有和 bf16 KV 基线对比 logprob/输出才能发现。Qwen3、Gemma-2 这类 kv_group_num>=2 的模型都会中招。
+  trigger_surface: SGLang main 0a3ec430，NVIDIA GPU，GQA 模型（kv_group_num>=2）、--kv-cache-dtype fp8_e4m3、--attention-backend triton；decode 阶段 _fwd_grouped_kernel_stage1。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 数值结果
+        to: 输出分布
+    uncertain:
+    - subsystem

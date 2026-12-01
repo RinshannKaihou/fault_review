@@ -1,0 +1,59 @@
+id: TRN-0838
+legacy_ids: []
+slug: megatron_param_offload_d2h_resize_race
+aliases: []
+title: Megatron 参数 offload D2H 未同步即释放显存
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 重计算/卸载
+    stack: megatron-lm
+    component: ParamGradBuffer offload
+  behavior: offload_to_cpu 先发 non_blocking D2H 到 pinned CPU，再立即 resize_(0) 释放源显存，无 event 同步；后续分配复用该显存，DMA 读到覆盖内容。
+effect:
+  objects:
+  - 模型权重
+  - 训练轨迹
+  detail: 参数 offload 后 CPU 快照整块变成复用值（128MB fp32 缓冲 33,554,432/33,554,432 元素变 -999.0，10/10 次），无异常；reload 把坏快照写回模型。
+  visibility: 静默错误
+mitigation:
+  detect: offload 前后逐元素比对 CPU 快照与 GPU 参数；D2H 后立刻分配并填充新张量触发显存复用，再 stream.synchronize 回读。
+  fix: 待定（issue open；维护者 2026-11-29 已在单卡隔离复现 race，建议 copy 后 record_event 并等 event 完成再 resize_(0)；stock 训练路径传 move_params=False 不经过该分支，未发布修复）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/9851
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0128
+pattern: PAT-TRN-0089
+original:
+  mechanism: 'NVIDIA/Megatron-LM #9851（open，2026-11-29，commit 9767f25ac163c3146c5e2a8acc7d3880d5c293b9）。megatron/core/distributed/param_and_grad_buffer.py:1834-1840 的 _ParamAndGradBuffer.offload_to_cpu() 先执行 self.param_data_cpu.copy_(self.param_data, non_blocking=True)，紧接着 self.param_data.untyped_storage().resize_(0)；D2H DMA 仍在流上排队时源显存已归还 PyTorch caching allocator，下一次分配复用该段显存即让 DMA 把新内容写进 pinned CPU 快照。报告者在 2×A800-SXM4-80GB、CUDA 12.9、torch 2.9.1+cu129 上用 33,554,432 元素 fp32（128MB，初值 42.0）复现：队列 GEMM 后 copy + resize_(0) + 分配填充 -999.0，10/10 次 100% 元素被污染为 -999.0，9/10 次在 DMA 完成前读 host 也坏；加 stream.synchronize() 的对照组 0/3 损坏。维护者 2026-11-29 回复已在单卡、独立 CUDA copy stream 的重复 offload 中隔离复现该 race，同时指出其检查的 stock 训练路径均传 move_params=False、不走该分支。与 TRN-0128（激活 offload inline reload 缺流排序）共享『offload 异步拷贝缺少 stream/event 同步』机制，触发点是参数缓冲释放与显存复用而非激活重载。'
+  source: NVIDIA/Megatron-LM https://github.com/NVIDIA/Megatron-LM/issues/9851（open，2026-11-29，含维护者复现评论）
+  behavior: 开启参数 offload 的训练在 offload 后不报任何错误，但 pinned CPU 里的参数快照已经是后续分配写入的垃圾值；一旦 reload/恢复把快照写回 GPU，模型权重变成 -999.0 一类的复用内容，loss 突然异常或训练从错误权重继续。问题只在 offload 后很快发生显存复用时出现，正常 step 的 loss 曲线看不出。
+  trigger_surface: Megatron 参数 offload 且 offload_to_cpu 被调用（move_params=True 或自定义 offload/reload 包装）；offload 后同流/同 allocator 很快分配新张量。A800 + CUDA 12.9 + torch 2.9.1 实测，其他版本未核实。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  updates:
+  - date: '2026-12-01'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

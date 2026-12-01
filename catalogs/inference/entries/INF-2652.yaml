@@ -1,0 +1,56 @@
+id: INF-2652
+legacy_ids: []
+slug: cann_add_layer_norm_bias_optional_oob
+aliases: []
+title: AddLayerNorm 短 bias 越界读静默污染整行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: AddLayerNorm tiling
+  behavior: tiling 只按 bias 元素数分型、不校验其是否等于 numCol；kernel 按 numColAligned 读 biasBuf，短 bias 末尾越界读入显存残留。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: A2 910B2 x1/x2=[4,8]、gamma/beta=[8]、bias=[7]：两段 rc=0，kernel 越界读 4B，行均值/方差被残留污染，输出随显存内容变化；bias=[8] 对照正确。
+  visibility: 静默错误
+mitigation:
+  detect: 传 biasOptional 长度比 numCol 少 1（如 hidden=8 传 [7]），与 bias=[8] 的合法对照逐元素比对；再跑 mssanitizer memcheck 看 AddLayerNorm kernel 的 illegal read。
+  fix: 待定（issue open；WIP MR https://gitcode.com/cann/ops-nn/merge_requests/16776 补 shape/dtype 校验，合入未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: 训练库 TRN-0421 是「可选输入只校验非空不校验长度/值域」静默越界族；本条是该族在 AddLayerNorm biasOptional 上的实例，按推理面单独记录。
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/9885
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-0421
+original:
+  mechanism: cann/ops-nn master 955fa5c92 的 aclnnAddLayerNorm（CANN 9.3.0 发布件 libopapi.so，Atlas A2 910B2）在 biasOptional 元素数小于归一化长度时不做形状校验：op_host/add_layer_norm_tiling.cpp:607-619 只按 bias 元素数分型，op_kernel/add_layer_norm_kernel.h:196 的 biasBufSize = dtSize*biasNum*numColAligned，kernel 按 numCol=8 读 bias；传入 fp32[7]（gamma/beta=[8]、x1/x2=[4,8]）时末尾 1 个元素读到 bias 缓冲区之外，越界字节来自显存残留，进入 x=x1+x2+bias 后污染整行均值/方差，输出随内存残留变化。两段返回 0/0；合法对照 bias=[8] 输出全 0（常数行 LN 正确）。资料 aclnnAddLayerNorm.md 的 §参数说明允许 biasOptional 与 gamma/beta 或 x1/x2 同形，§返回码 561002 已对形状不一致给出报错口径。mssanitizer memcheck 可见 AddLayerNorm_normal_input_all_fp32_high_performance_142 的 illegal read of size 4。
+  source: 来源：ops-nn issue https://gitcode.com/cann/ops-nn/issues/9885 （open；修复 MR !16776 为 WIP）。
+  behavior: 把 bias 传短一维（例如配置里写成 [7] 而 hidden 是 8）时，AddLayerNorm 不报错，kernel 从 bias 缓冲外读 4 字节脏数据参与 x1+x2+bias，再算均值/方差，整行输出被污染且每次/每卡可能不同；只有 mssanitizer 或与合法 bias 对拍才能发现。
+  trigger_surface: Atlas A2 910B2，CANN 9.3.0 发布件；aclnnAddLayerNorm，biasOptional 元素数小于 numCol（既非 gamma/beta 也非 x1/x2 形状）。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility
+    - behavior

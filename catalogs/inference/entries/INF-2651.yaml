@@ -1,0 +1,50 @@
+id: INF-2651
+legacy_ids: []
+slug: cann_gemm_beta_epsilon_zero_drop
+aliases: []
+title: aclnnGemm 丢弃小于 FLT_EPSILON 的 beta*C
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnGemm host op_api
+  behavior: aclnn_gemm.cpp 以 |beta|<=FLT_EPSILON 判零并跳过 beta*C 分支，合法小 beta 被当成 0；PyTorch 只在 beta==0 时跳过。
+effect:
+  objects:
+  - 数值结果
+  detail: A2 910B2 fp32 4×4、A=B=I、C=1e30、alpha=0、beta=1e-8：两段 rc=0 输出 0，应 1e22；beta=1.19e-7 仍 0、1.20e-7 得 1.2e23，分界正是 FLT_EPSILON。
+  visibility: 静默错误
+mitigation:
+  detect: 取 alpha=0、C=1e30、beta 在 FLT_EPSILON 两侧扫描（1.19e-7/1.20e-7），与 torch.addmm 对拍；输出从 0 跳到 1.2e23 的分界点即为本条。
+  fix: 待定（issue open；origin/master 6946537f 的 aclnn_gemm.cpp:289 仍为 epsilon 判零）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/10783
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn master 的 aclnnGemm 在 host 侧 matmul/gemm/op_host/op_api/aclnn_gemm.cpp:289 用 `|beta| <= FLT_EPSILON` 判断是否跳过 beta*C：beta=1e-8 落入该分支后，beta≠0 时应执行的 Contiguous(C)→Muls(C,beta)→Add/Axpy 路径完全不执行，beta*C 整项被丢弃；origin/master 6946537f 仍是这一行。实测 Atlas A2 910B2、CANN 9.3.0、4×4 FP32、A=B=I、C 全 1e30、alpha=0（只剩 βC）：beta=1.0 正对照输出 1e30；beta=1e-8 两段 rc=0 输出 0，期望 1e22；beta=1.19e-7（≤FLT_EPSILON）输出 0，beta=1.20e-7 输出 1.2e23，分界正好是 FLT_EPSILON。资料 aclnnGemm.md:31 的公式 out=α(A@B)+βC 没有判零阈值；torch.addmm 同输入在 beta=1e-8 时输出 1e22（只在 beta==0 时跳过）。
+  source: 来源：ops-nn issue https://gitcode.com/cann/ops-nn/issues/10783 （open，2026-11-30 提出）。
+  behavior: 调用 GEMM 做带小系数的残差/缩放累加（beta 取 1e-8 这类合法值）时，输出里 beta*C 整项消失，结果可能从 1e22 直接变成 0；接口返回成功、无日志，只有和 torch.addmm 或手算对拍才发现。
+  trigger_surface: Atlas A2 910B2，CANN 9.3.0；aclnnGemm，beta 非零但 |beta|<=FLT_EPSILON（1.1920929e-7），C 为非零/大数；fp32。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

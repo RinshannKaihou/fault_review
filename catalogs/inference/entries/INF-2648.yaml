@@ -1,0 +1,55 @@
+id: INF-2648
+legacy_ids: []
+slug: torch_npu_clamp_int8_scalar_wrap
+aliases: []
+title: torch_npu clamp int8 越界标量环绕错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: opapi 标量转换/clamp
+  behavior: opapi 把 float 标量转 int8 时未做 checked_convert，-200 按补码截断成 56；clamp 按该值执行，输出被静默改写。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: torch_npu 2.5.1+CANN 9.0.0+910B3，int8 Tensor 的 clamp/min/max 标量超出[-128,127]时，NPU 返回成功，边界按 256 取模，如 min=-200 输出按 56 截断而非 CPU 饱和/报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对 int8 张量用超出 [-128,127] 的 min/max 标量调用 clamp，与 CPU 结果逐元素比对；同时用 profiler 确认落到 ClipByValueV2。
+  fix: issue closed；修复方案为 opapi 标量转换层增加 checked_convert 并补单测（issue 正文），PR 与发布未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: 训练库 TRN-0394 记录 aclnnClampMax 标量按位环绕；本条是 torch_npu opapi 标量转换层，同一可观测机制、不同层与入口。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6392
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-0394
+original:
+  mechanism: 'torch_npu 2.5.1 + CANN 9.0.0 + Ascend910B3：对 int8 Tensor 执行 x.clamp(min=-200)，NPU 返回成功，但输出被按 -200 mod 256 = 56 截断，而不是 CPU 侧对越界标量的饱和处理/报错（参考 PyTorch 上游 PR #193169 的口径）。根因定位在 torch_npu opapi 标量转换层：float 标量转 int8 未做边界检查（checked_convert），发生溢出环绕；底层 AiCPU ClipByValueV2 本身功能正常（ops-nn 关联 issue #9523）。profiler trace 与 op summary 确认由 AICPU ClipByValueV2 承接，-200→56 截断实锤。修复方向为在 opapi 标量转换层增加 checked_convert，越界抛异常，与 CPU 语义对齐，并补单测。'
+  source: 来源：Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6392 （closed；关联 cann/ops-nn#9523）。
+  behavior: 对量化后的 int8 张量做 clamp 且边界标量超出 int8 范围时（例如统一用 -200/300 这类浮点边界），NPU 返回成功但把边界按 256 取模变成 56/-24 一类值，输出整表被错误截断；CPU 会饱和或直接报错，所以同一段量化后处理在 NPU 上静默产出不同结果。
+  trigger_surface: torch_npu 2.5.1 + CANN 9.0.0 + Ascend910B3，int8 Tensor 的 clamp/min/max 标量超出 [-128,127]；走 opapi→AiCPU ClipByValueV2。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

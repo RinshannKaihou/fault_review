@@ -1,0 +1,54 @@
+id: INF-2649
+legacy_ids: []
+slug: cann_fused_quant_matmul_weightnz_missing_nz_binary
+aliases: []
+title: FusedQuantMatmulWeightNz 缺 NZ 二进制错读
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: FusedQuantMatmulWeightNz
+  behavior: 发布件 binary.json 只列 6 个 ND_ND 变体、未打包 ND_NZ；NZ 入口回落到 ND_ND 二进制，把 NZ 亲和排布缓冲按 ND 行主序读。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: A2/A3 n≠32 两段 rc=0 但输出错：x2=[32,64] 全 1、仅首列 2，资料应 gelu(64)=64，实测 48；n=32 时 NZ 与 ND 展平重合结果正确，故长期漏检。
+  visibility: 静默错误
+mitigation:
+  detect: 用 n≠32（n1≠1 或 n0 补零）的 NZ 权重同时走 WeightNz 与 ND 两个入口，逐元素对拍；再用 numpy 按 ND 行主序解释 NZ 缓冲复算，能逐元素复现设备输出即为本条。
+  fix: 待定（issue open；应补齐 ND_NZ 变体二进制或在首段拒绝 n≠32 的 NZ 入口，未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/10759
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn 的 aclnnFusedQuantMatmulWeightNz（A2/A3）在 x2 的 n≠32 时静默错值。根因已定位到发布件构成：op_kernel/fused_quant_mat_mul.cpp 用编译期宏 `#if defined(FORMAT_X2) && FORMAT_X2 == FORMAT_FRACTAL_NZ` 选择权重格式，而 op_host/config/ascend910_93|ascend910b/fused_quant_mat_mul_binary.json 只列了 6 个 ND_ND 变体，CANN 9.3.0 发布件的 opp/.../kernel/<soc>/ops_nn/fused_quant_mat_mul/ 下也只有这 6 个 .o；于是 NZ 通路没有对应二进制，运行时落到 ND_ND 二进制，把 NZ 亲和排布 [n1][k1][k0=16][n0=32] 的缓冲当 ND 行主序读。n=32 时 NZ 展平顺序与 ND 完全重合，错值不可见（资料示例恰是 x2=[32,32]）；n≠32 起列块错位。实测 x1=int8[32,32] 全 1、x2=int8[32,64] 全 1 仅第 0 列全 2、两级 scale 全 1、gelu_tanh：资料语义 out[*,0]=gelu(64)=64，设备 NZ 入口得 48.0，ND 入口同数据 64.0；按 ND 读 NZ 缓冲的 numpy 模拟同样得 48.0，与设备逐元素一致。同仓 QuantBatchMatmulV3/V4 都带 ND_NZ_* 二进制可作对照，仅 FusedQuantMatMul 缺失。
+  source: 来源：ops-nn issue https://gitcode.com/cann/ops-nn/issues/10759 （open，2026-11-30 提出）。
+  behavior: 用 NZ 权重跑量化融合矩阵乘（n 不是 32 的倍数）时，接口两段都返回 0，输出却像把权重按行主序重排后算出来的另一个结果，数值偏差可达数十；n=32 的资料示例完全正常，所以只在真实模型的非 32 对齐形状上暴露，靠对拍或换 ND 入口才能发现。
+  trigger_surface: Atlas A2 910B2 / A3 910_93，CANN 9.3.0(.P009)；aclnnFusedQuantMatmulWeightNz，x2 为 FRACTAL_NZ 且 n≠32（n1≠1 或 n0 补零），gelu_tanh 融合。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem
+    - detail

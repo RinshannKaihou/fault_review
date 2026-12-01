@@ -1,0 +1,48 @@
+id: INF-2661
+legacy_ids: []
+slug: vllm_stateless_pg_all_reduce_ignores_op
+aliases: []
+title: StatelessProcessGroup 忽略 AVG 等 ReduceOp
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: vllm
+    component: StatelessPG.all_reduce
+  behavior: all_reduce 只实现 SUM/PRODUCT/MAX/MIN 四个分支且无 else：AVG/PREMUL_SUM/BAND/BOR/BXOR 全部原样返回首 rank 张量。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 调用 all_reduce(t, op=ReduceOp.AVG) 返回 rank0 的值而非跨 rank 平均；无异常、无日志；分布式统计/健康检查等路径静默读到单 rank 数据。
+  visibility: 静默错误
+mitigation:
+  detect: 各 rank 放不同常数张量，调用 all_reduce(op=ReduceOp.AVG)，检查结果是否为平均值而非 rank0 值；对 BAND/BOR 等同样探测。
+  fix: issue open；应补 else 抛 NotImplementedError 或实现 AVG
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: 同库 INF-2137 是 CANN MatmulReduceScatterV2 忽略 reduceOp 属性，本条是 vLLM Python 侧 StatelessProcessGroup，栈与实现不同。
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/70625
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM 的 vllm/distributed/utils.py:404-419（commit 1687c2e0aa82f1aa384c2ca47212918486380906，HEAD 仍存在）中，StatelessProcessGroup.all_reduce 先用 all_gather_obj 收集各 rank 张量，取 tensors[0].clone() 作为 result，然后循环只处理 torch.distributed.ReduceOp.SUM/PRODUCT/MAX/MIN 四个分支；没有 else 分支。传入 ReduceOp.AVG、PREMUL_SUM、BAND、BOR、BXOR 等时循环体全部跳过，函数原样返回 rank0 的张量，既不报错也不告警。调用方以为完成了跨 rank 归约（例如求平均），实际只拿到 rank0 的数据。
+  source: 来源：vllm issue https://github.com/vllm-project/vllm/issues/70625 （open，2026-11-29）。
+  behavior: 在 vLLM 内部用 StatelessProcessGroup 做跨 rank 归约时，如果传 ReduceOp.AVG 或其他非常见 op，返回的是 rank0 的原始张量而不是归约结果：比如各 rank 的统计量不同，调用方却拿到 rank0 的值继续算；接口成功、无日志，分布式指标/健康检查会静默偏成单卡视角。
+  trigger_surface: vLLM commit 1687c2e0，vllm.distributed.utils.StatelessProcessGroup.all_reduce；op 为 AVG/PREMUL_SUM/BAND/BOR/BXOR 等非 SUM/PRODUCT/MAX/MIN 值。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

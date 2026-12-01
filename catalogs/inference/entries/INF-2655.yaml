@@ -1,0 +1,53 @@
+id: INF-2655
+legacy_ids: []
+slug: cann_embedding_renorm_neg_inf_as_pos_inf
+aliases: []
+title: EmbeddingRenorm 把 normType=-inf 当 +inf
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnEmbeddingRenorm
+  behavior: normType=-inf 时实现按 max|x| 计算并缩放，而公式与 torch 的 p→-inf 极限是 min|x|；同仓 Renorm 对 p<0 直接返回 161002。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  - 输出内容
+  detail: A2 910B2 selfRef 4×3 第 2 行 [0,3,4]、indices=[2]、maxNorm=1：normType=2 缩放为 [0,0.6,0.8] 正确；-inf 被缩成 [0,0.75,1.0]（scale=1/4），按公式应保持不变；两段不报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对同一 embedding 行分别用 normType=2 与 -inf 调用，和 torch.embedding_renorm_ 对拍；-inf 下若发生 1/max|x| 缩放且行实际变化，即为本条。
+  fix: issue closed；修复 MR/发布未核实；建议对 p<0 拒绝（与 aclnnRenorm 一致）或按 min 实现
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: 同仓 aclnnRenorm 对 p<0 返回 161002，EmbeddingRenorm 未对齐；本条与 Renorm 的 maxNorm=0/p=inf 缺陷根因不同。
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/10019
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn master fbfec251af9c（norm/renorm 源码在 955fa5c92 未变更）的 aclnnEmbeddingRenorm 在 normType=-inf 时按 +inf（max|x_i|）计算范数，而资料公式 ||X||_p=(Σ|x_i|^p)^(1/p) 在 p→-inf 的极限是 min|x_i|，torch.embedding_renorm_ 同输入也按 min 处理。实测 Atlas A2 910B2、CANN 9.3.0、selfRef=[4,3] 第 2 行 [0,3,4]、indices=[2]、maxNorm=1：normType=2（对照）该行缩放为 [0,0.6,0.8]，与公式一致；normType=-inf 被缩放成 [0,0.75,1.0]（scale=0.25=1/max|x|），按公式/torch 应保持 [0,3,4] 不变（min|x|=0，不大于 maxNorm）。同仓 aclnnRenorm 对 p<0 直接返回 161002（norm/renorm/op_api/aclnn_renorm.cpp:92-126），aclnnEmbeddingRenorm 却接受 -inf 并给出与公式相反的语义，两条路径都不报错。
+  source: '来源：ops-nn issue https://gitcode.com/cann/ops-nn/issues/10019 （closed；同接口资料问题见 #10016）。'
+  behavior: 对 embedding 表做 renorm 且 normType 传 -inf（想按最小范数判断是否需要缩放）时，NPU 实际按最大绝对值缩放，整行 embedding 被改成另一组数；返回成功、无日志，训练/推理里表现为该 token 的表示被无声改变。
+  trigger_surface: Atlas A2 910B2，CANN 9.3.0；aclnnEmbeddingRenorm，normType=-inf、maxNorm>0、indices 非空；原地修改 selfRef。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 模型权重
+        to: 数值结果

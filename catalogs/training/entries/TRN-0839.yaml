@@ -1,0 +1,58 @@
+id: TRN-0839
+legacy_ids: []
+slug: msswift_grpo_sampler_transform_false_is_mismatch
+aliases: []
+title: ms-swift GRPO 采样截断被误判为训推不一致
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: ms-swift
+    component: rollout IS 修正
+  behavior: use_vllm 的 rollout 存 processed_logprobs（已截断重归一化），trainer 只用 temperature 在全词表重算；IS 修正与 off-policy mask 直接消费差值。
+effect:
+  objects:
+  - 训练信号
+  - 训练轨迹
+  detail: 权重一致时，top_p=0.9 下 2367/5009 token 差值超 1e-3、1460 个 IS 权重低于 0.99、KL 0.0148，delta=0.005 时 32/32 序列被 mask；repetition_penalty=1.1 时权重 0.035–8.29。
+  visibility: 静默错误
+mitigation:
+  detect: 固定模型、纯 CPU 下对比 rollout processed_logprobs 与 trainer 全词表重算；开 top_p/top_k/min_p/repetition_penalty 时检查 rollout_correction/kl 是否脱离 0、token IS 权重是否系统性偏离 1。
+  fix: 维护者 2026-11-30 回复：将拒绝 rollout_importance_sampling_mode/off_policy_sequence_mask_delta 与 top_k/top_p/min_p/repetition_penalty/structured_outputs 的组合（仅 metrics 时告警）并补文档；issue 仍 open，未发布
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10649
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0229
+pattern: PAT-TRN-0041
+original:
+  mechanism: 'modelscope/ms-swift #10649（open，2026-11-30，main e7119a6b，vLLM 0.11.0 CPU build，torch 2.8.0，transformers 4.57.6）。use_vllm 时 GRPO 把 vLLM 的 processed_logprobs 当作 rollout logprob（rollout_mixin.py、swift rollout、Megatron rollout mixin、Ray rollout engine），该值已经过 repetition_penalty/temperature/min_p/top_k/top_p/structured outputs 并只在保留集上重归一化；trainer 的 grpo_trainer.py 只做 logits.div_(temperature) 后 selective_log_softmax 在全词表重算 old logprob。rollout_importance_sampling_mode 与 off_policy_sequence_mask_delta 直接消费 old - rollout，因此采样变换本身被当成训推不一致。报告者在 Qwen2.5-0.5B-Instruct fp32/CPU、32 序列（8 prompt×4）、temperature=1.0 下实测：无截断 0/5031 token 超 1e-3、KL 8.2e-7；top_p=0.9 时 2367/5009 token 超差、1460 个 IS 权重低于 0.99、KL 0.0148、delta=0.005 时 32/32 序列被 mask；top_p=0.9+top_k=50 时 2349/4915、delta=0.01 时 32/32；top_k=80 时 137/5004；repetition_penalty=1.1 时 3093/5045、权重 0.035–8.29、delta=0.05 时 23/32。重放 vLLM sampler 后与存储 logprob 差 <3.5e-5，证明差异来自采样变换而非真实 TIM。TRL 在 GRPOConfig.__post_init__ 拒绝同类组合，ms-swift 的 GRPOConfig 未拒绝。维护者 2026-11-30 确认该口径并将拒绝组合、补文档。与 TRN-0229 共享『截断采样 logprob 口径不一致致 IS ratio 偏置』机制，本例是 ms-swift 的 rollout 侧处理变体。'
+  source: modelscope/ms-swift https://github.com/modelscope/ms-swift/issues/10649（open，2026-11-30，含五组实测与维护者确认）
+  behavior: GRPO 开着 top_p/top_k/min_p/repetition_penalty 同时又开 rollout 重要性采样或 off-policy 序列 mask 时，即使 rollout 与 trainer 权重完全相同，修正项也会把采样截断当成训推差异：token IS 权重被系统性压到 1 以下、序列被大量误 mask。训练不报错，rollout_correction/kl 指标却显示 0.01~0.09 的『不一致』；策略更新被错误加权或丢弃样本，reward 曲线仍可能正常。
+  trigger_surface: ms-swift GRPO + use_vllm；rollout_importance_sampling_mode 或 off_policy_sequence_mask_delta 非空；同时设置 top_p<1、top_k>0、min_p>0、repetition_penalty!=1 或 structured_outputs。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  updates:
+  - date: '2026-12-01'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

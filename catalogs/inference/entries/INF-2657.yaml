@@ -1,0 +1,48 @@
+id: INF-2657
+legacy_ids: []
+slug: vllm_mistral_round_bf16_nan_to_neg_zero
+aliases: []
+title: Mistral Large 4 融合核把 NaN 洗成 -0.0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm
+    component: _round_bf16 / ssmax
+  behavior: _round_bf16 用整数化舍入实现 fp32→bf16，NaN 的 0x7FFFFFFF 位型被搬进符号位得到 -0.0；复用该 helper 的融合 kernel 全部丢失 NaN。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: H200 NVL sm90、vLLM 97dfd078：融合 indexer layer_norm 对含 1 个 NaN/+inf 的 6144 维行返回全 -0.0，未融合 F.layer_norm 返回 6144 NaN；异常值被洗成有限数。
+  visibility: 静默错误
+mitigation:
+  detect: 在单行 6144 维输入里放 1 个 NaN 或 +inf，分别走融合 indexer layer_norm 与 F.layer_norm，比较整行输出；融合路径给全 -0.0 即为本条。
+  fix: issue closed；修复/发布未核实；应先判 NaN/Inf 再走整数舍入
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: 同症状 INF-0280 是 tt-metal 设备侧 fp32→bf16 硬件转换，本条是 vLLM Mistral 模型内 Triton 整数舍入 helper，栈与代码不同。
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/70418
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM main 97dfd0787930b4ec17f7fa0ad745f346e13da174 的 vllm/models/mistral/nvidia/ops/ssmax.py#L16-L25 中，_round_bf16 用整数域加偏移再截断的方式实现 fp32→bf16 舍入；GPU fp32 算术产生的 NaN 位型是 0x7FFFFFFF，该位型经过这套整数化舍入后被搬进符号位，函数返回 -0.0。所有复用该 helper 的 Mistral Large 4 融合 kernel 因此把 NaN（以及先变 NaN 的 inf 行）变成 -0.0，而不是像未融合路径那样继续传播 NaN：实测融合 indexer layer_norm 对含 1 个 NaN 或 1 个 +inf 的 6144 维行返回 6144 个 -0.0，F.layer_norm（LayerNorm.forward_native 未融合路径）返回 6144 个 NaN。环境 H200 NVL sm90、驱动 610.57.04、torch 2.14.1+cu130、Triton 3.9.0；复现脚本直接复制 helper 与 ops/layernorm.py，不依赖安装 vLLM。
+  source: 来源：vllm issue https://github.com/vllm-project/vllm/issues/70418 （closed，2026-11-27）。
+  behavior: 用 Mistral Large 4 的融合算子跑推理时，只要某行激活里出现 1 个 NaN 或 +inf，融合 layernorm 会把整行 6144 个值都写成 -0.0，看起来是有限数；未融合路径则会保留整行 NaN。结果是数值异常被静默洗掉，后续层和监控都看不到 NaN，输出悄悄劣化。
+  trigger_surface: vLLM main 97dfd078，NVIDIA H200 NVL sm90，Triton 3.9.0；Mistral Large 4 融合 indexer/layernorm 等使用 _round_bf16 的 kernel，输入行含 NaN 或 +inf。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

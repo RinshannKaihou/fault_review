@@ -1,0 +1,47 @@
+id: INF-2660
+legacy_ids: []
+slug: triton_gluon_translator_allow_tf32_forced_true
+aliases: []
+title: Gluon 翻译器把 allow_tf32=False 强制为 True
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton
+    component: hopper_helpers.py
+  behavior: hopper_helpers.py:52 写 allow_tf32 = allow_tf32 or True，False 被 Python 短路求值成 True，FP32 tl.dot 被翻成 tf32 WGMMA 而非 IEEE FMA。
+effect:
+  objects:
+  - 数值结果
+  detail: triton 3.9.0/main 458c1a25、sm90：对 allow_tf32=False 的 FP32 dot 生成 wgmma...tf32.tf32，尾数从 23 位降到 10 位，无告警；默认 allow_tf32=True 时行为不变。
+  visibility: 静默错误
+mitigation:
+  detect: 用 convert_triton_to_gluon(..., sm90) 翻译 FP32 tl.dot(allow_tf32=False)，检查生成 PTX 是 fma.rn.f32 还是 wgmma...tf32；或对比数值尾数。
+  fix: issue closed；修复/发布未核实；应改为 allow_tf32 if allow_tf32 is not None else True
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-11-30'
+remarks: 同库 INF-0318 是 Ampere+ GEMM 默认走 TF32，本条是 Triton→Gluon 翻译器显式覆盖 allow_tf32=False，属编译器代码生成缺陷。
+evidence:
+- url: https://github.com/triton-lang/triton/issues/12972
+  kind: github_issue
+relations: []
+original:
+  mechanism: triton 3.9.0 与 main 458c1a25 的 python/triton/tools/triton_to_gluon_translator/hopper_helpers.py:52（_get_default_input_precision）写成 `allow_tf32 = allow_tf32 or True`，随后 `return "tf32" if allow_tf32 else "ieee"`。Python 里 False or True 恒为 True，因此调用方显式传 allow_tf32=False 也被无条件覆盖成 True；FP32 tl.dot(a,b,acc=acc,allow_tf32=False) 经 convert_triton_to_gluon(..., sm90) 翻译后生成 wgmma...f32.tf32.tf32（10 位尾数 TF32），而不是 IEEE fma.rn.f32（23 位尾数）。默认 allow_tf32=True 时行为不变，所以只有显式要求 IEEE 精度的用户会踩到，且编译器不告警。
+  source: 来源：triton issue https://github.com/triton-lang/triton/issues/12972 （closed，2026-11-27，含最小复现与 PTX 对照）。
+  behavior: 在 Hopper（sm90）上把 Triton 代码翻译成 Gluon 时，即使显式写了 allow_tf32=False 要求 IEEE FP32 精度，生成的 kernel 仍用 TF32 计算，结果尾数只有约 10 位；数值偏差在 1e-3 量级但接口/编译都不报错，只有看 PTX 或做高精度对拍才发现。
+  trigger_surface: triton 3.9.0 / main 458c1a25，Gluon Hopper sm_90；convert_triton_to_gluon(..., sm90) 翻译 FP32 tl.dot 且 allow_tf32=False。
+  discovery: 2026-11-30 每日扫描
+migration:
+  method: scan
+  scanned: '2026-11-30'
+  audit:
+    round: daily-audit-2026-12-01
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
