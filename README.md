@@ -6,10 +6,10 @@
   <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="docs/media/daily-loop-dark.avif">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/daily-loop-dark.webp">
   <source type="image/avif" srcset="docs/media/daily-loop-light.avif">
-  <img src="docs/media/daily-loop-light.webp" alt="故障模式库每日自主增长 Loop：推理 / 训练两库每夜扫描 → 记录 → 审计 → 合入，经门禁同步发布" width="900">
+  <img src="docs/media/daily-loop-light.webp" alt="故障模式库每日自主增长 Loop：推理 / 训练两库每夜扫描 → 02:00 盲审定稿 → 03:30 隔离门禁同步与分级返工闭环" width="900">
 </picture>
 
-<sub>推理与训练两个编目每夜自动扫描、记录与审计，定稿条目经质量门禁同步至本仓库快照。</sub>
+<sub>推理与训练两个编目每夜自动扫描、02:00 UTC 盲审定稿，03:30 UTC 经四道质量门禁隔离同步与 Tier-1 返工闭环自动发布。</sub>
 
 推理与训练两个静默故障编目的检索工具：
 
@@ -105,7 +105,7 @@ scripts/         rag_auto_sync.py（自动门禁同步）、sync_catalogs.sh、d
 eval/            评测集、基线、run_eval.py 与验收记录（见 eval/README.md）
 tests/           单元测试与 CLI 冒烟测试
 normalize/       2026-10 编目 YAML 结构化迁移脚本与溯源报告（见 normalize/README.md）
-docs/            后端性能报告与 README 顶部每日 Loop 动图生成脚本
+docs/            后端性能报告与 README 顶部每日 Loop 动图及生成脚本（docs/media/）
 .github/         pages.yml：构建网页版、运行网页门禁并部署 GitHub Pages
 AGENTS.md        面向 agent 的完整调用约定、门禁细则与异步工单处理规范
 data/  models/   本机索引与模型缓存（已被 gitignore）
