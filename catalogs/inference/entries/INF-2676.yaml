@@ -1,0 +1,50 @@
+id: INF-2676
+legacy_ids: []
+slug: triton_flatten_nested_loop_i32_overflow_zero_trip
+aliases: []
+title: Triton flatten 嵌套循环 i32 溢出静默执行 0 次
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton
+    component: FuseNestedLoops flatten
+  behavior: flatten=True 时 FuseNestedLoops 用 signed i32 计算 ub-lb，跨度超 INT32_MAX 回绕为负，扁平化 trip count 变为 0。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Triton 3.9/main、RTX 3090与H100：lb=-1.5e9、ub=1.5e9、step=1e9，边界、步长与归纳变量在int32内，仅ub-lb超INT32_MAX；flatten=False得96.0，flatten=True无告警得0.0。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue open；建议在计算 trip count 前把 lb/ub/step 扩到 i64，合入未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/issues/12956
+  kind: github_issue
+relations: []
+original:
+  mechanism: Triton 3.9.0 与 main（458c1a25）的 lib/Dialect/TritonGPU/Transforms/FuseNestedLoops.cpp:286-293,558-574 在用 flatten=True 把嵌套循环扁平化时，于 signed i32 中计算 ub-lb 得到扁平 trip count，没有扩宽到 i64。示例 lb=-1,500,000,000、ub=1,500,000,000、step=1,000,000,000 时 ub-lb=3,000,000,000 超过 INT32_MAX，回绕成负数后 trip count 被算成 0；每次迭代的归纳变量本身（-1.5e9→-0.5e9→0.5e9→1.5e9）都严格在 int32 内。结果 flatten=True 的 3 次外层×2 次内层×16 累加应得 96.0，实际 0.0，无任何告警；flatten=False 精确得到 96.0。RTX 3090（sm_86）与 H100（sm_90）均复现，属所有 GPU 后端。
+  source: https://github.com/triton-lang/triton/issues/12956（open，2026-11-26；Triton 3.9.0 与 main 458c1a25；含最小复现、源码行号与 i32 溢出根因）
+  behavior: 在使用 Triton flatten=True 编译带大范围嵌套循环的 kernel 时，编译和启动都正常、没有 warning 或错误，但整段循环被静默跳过：应累加 96.0 的 16×16 点积输出 0.0。循环边界与步长本身都在 int32 范围内，只有 ub-lb 超过 INT32_MAX；flatten=False 结果正确。任何依赖 flatten 优化的大 trip-count kernel 都可能整段输出零，靠数值对比才能发现。
+  trigger_surface: Triton 3.9.0/main，所有 GPU 后端（RTX 3090 sm_86、H100 sm_90 已复现）；tl.range(..., flatten=True) 的嵌套循环，ub-lb>INT32_MAX，而单个归纳变量在 int32 内。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

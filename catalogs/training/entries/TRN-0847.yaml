@@ -1,0 +1,60 @@
+id: TRN-0847
+legacy_ids: []
+slug: packed_sft_ple_cross_sample_leak
+aliases: []
+title: packed SFT 下 PLE 层跨样本读取前序 token
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 模型定义
+    stack: transformers
+    component: Qwen3.8-Flash-Next PLE 层
+  behavior: Packing 后 PLE 的 n-gram 上下文只在 eos_token_id 重置（聊天样本以 im_end 结尾），短卷积不读 cu_seqlens，首 token 吃到上一样本
+effect:
+  objects:
+  - 跨请求/跨样本数据
+  - 训练信号
+  detail: padding_free/packing 的 SFT 训练 Qwen3.8-Flash-Next 时，除每行第一条外，每条样本开头几个 token 的隐状态与 logprob 掺入上一条样本末尾内容；同文档换前缀首位置 logprob 差0.0209，去 PLE 层为0，无报错
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（需 transformers 在 PLE n-gram/短卷积中按 packed 边界重置；截至 issue 提交未见修复）
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8712
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0736
+pattern: PAT-TRN-0090
+original:
+  mechanism: 'TRL #8712（2026-12-01 open，transformers main 5.25.0.dev0 同样复现）：SFTTrainer 用 padding_free=True 或 packing=True 把多条样本拼进同一序列后，Qwen3.8-Flash-Next 的 PLE 层（n-gram embedding + PLE 短卷积）忽略 packed 边界。n-gram shift 的上下文只在 eos_token_id（<|endoftext|>）重置，而聊天样本以 <|im_end|> 结尾，故每条样本的首几个 token 读取前一条样本末尾的 token；PLE 短卷积同样不看 cu_seqlens。最小复现把同一 24-token 文档分别接在两个不同的 20-token 前缀后，模型对该文档首位置的 logprob 差 0.0209（后续位置 0.0123/0.0078/0.0105/0.0054/0.0037）；去掉 PLE 层（ple_layer_ids=[]）后差值精确为 0，说明 attention 与 gated DeltaNet 能隔离 packed 样本，泄漏来自 PLE。issue 结论：每行除第一条外，所有 packed 样本的首几个 token 都在用前一条样本的特征做 SFT 监督。'
+  source: https://github.com/huggingface/trl/issues/8712
+  behavior: SFT 用 padding_free 或 packing 训练 Qwen3.8-Flash-Next 时，除每行第一条外，每条样本开头几个 token 的隐状态与 logprob 会掺入上一条样本末尾的内容；同一条文档换一个前序样本，首 token logprob 可差 0.02 左右。训练不报错、loss 正常下降，但首 token 的监督信号被前序样本污染，等效于跨样本特征泄漏。
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  updates:
+  - date: '2026-12-02'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

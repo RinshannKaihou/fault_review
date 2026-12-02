@@ -1,0 +1,51 @@
+id: INF-2669
+legacy_ids: []
+slug: npu_copy_view_rebinds_storage_lost_write
+aliases: []
+title: NPU copy_ 将视图目标换绑存储致基张量未写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: copy_ 视图写路径
+  behavior: copy_ 的目标为 slice/view 且源为转置切片时，实现给目标重新分配存储并把张量换绑，原基张量的存储从未被写入。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Atlas 300I Duo/310P3、CANN 9.3.0、torch_npu 2.10：对 buf.select(0,0) copy_ 后视图读 0.5、buf 仍全 0（应首块 0.5），data_ptr 改变且 _base 变 None；独立张量也被换绑。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue open；修复 MR/发布未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6581
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: NPU 的 copy_ 在目标是非连续源写入 view 时，没有把数据写进 view 指向的原存储，而是为目标重新分配一块存储并把目标张量换绑过去（data_ptr 改变、_base 由非 None 变 None）。issue 在 Atlas 300I Duo（Ascend 310P3）、CANN 9.3.0、torch 2.10.0+cpu / torch_npu 2.10.0.post7 复现：src=(128,900) full 0.5 permute(1,0).split([100]*9)[0]，buf=(9,100,128) 全零，dst=buf.select(0,0)，dst.copy_(src) 后 dst 读到 0.5、buf 整体仍 0.0；期望 buf 首块 0.5、整体 abs_mean≈0.0556。即使 dst 是独立张量，copy_ 后 data_ptr 也会变化，说明换绑不是 view 专属。触发边界是源为 permute 后带 stride(1,N) 的切片；同形非切片源不换绑。
+  source: https://gitcode.com/Ascend/pytorch/issues/6581（open，2026-12-01；Atlas 300I Duo/310P3、CANN 9.3.0、torch_npu 2.10.0.post7；含最小复现、data_ptr/_base 记录与 stride 触发边界表）
+  behavior: 在有 NPU 常驻缓冲区的服务里，对 buf.select(...) 得到的视图执行 copy_ 后，通过视图回读能看到新值，但通过原始缓冲区回读仍是写入前的旧值（示例整体 abs_mean 0.0，应 0.0556）；目标的 data_ptr 已改变且不再是 view。没有任何报错，模型里依赖「写视图即写底层 buffer」的原地更新会静默丢失，数值保持旧值；独立张量目标虽然数值正确，存储也已被替换，可能破坏后续别名假设。
+  trigger_surface: Atlas 300I Duo/310P3 + CANN 9.3.0 + torch_npu 2.10；copy_ 的目标是 slice/view，源是 permute 等产生的转置切片（如 stride=(1,900)），目标为全零/常驻缓冲区。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

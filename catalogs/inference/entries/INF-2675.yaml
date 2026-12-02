@@ -1,0 +1,53 @@
+id: INF-2675
+legacy_ids: []
+slug: mm_fp4_sm107_alpha_rounded_to_output_dtype
+aliases: []
+title: SM107 mm_fp4 把 alpha 先舍入到输出 dtype
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: flashinfer
+    component: sm107 block-scaled GEMM
+  behavior: SM107 cute-dsl 的 mm_fp4 在 epilogue 前把 alpha 舍入到 fp16/bf16 输出 dtype，再与 FP32 累加器相乘。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: SM107（CC 10.7）、fp16 输出：alpha<2^-25 时全元素 0，alpha<2^-14 丢精度，alpha≥65520 时 inf；bf16 输出相对偏差可达 2^-9；SM100/103/120 保留 FP32 alpha 无此问题。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue open；建议 alpha[0].to(cutlass.Float32)，合入未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/issues/10041
+  kind: github_issue
+relations: []
+original:
+  mechanism: FlashInfer 的 mm_fp4(backend='cute-dsl') 在计算能力 10.7（SM107）上走 dense_blockscaled_gemm_sm107.py 的两个 kernel 类；它们在 epilogue 之前执行 alpha_value = alpha[0].to(self.c_dtype)，把每元素缩放因子先舍入到 fp16/bf16 输出 dtype，再传给 epilogue 与 FP32 累加器相乘（epilogue_tma_store_with_alpha 接收 cutlass.Float32）。alpha = 1/(global_sf_a*global_sf_b) 常常远小于 1：fp16 输出下 alpha<2^-14 丢精度、<2^-25 变成 0、≥65520 变成 inf；bf16 输出只剩 8 位有效。SM100/103/120 的块缩放 kernel 都用 alpha[0].to(cutlass.Float32) 保留 FP32，唯独 SM107 例外；测试里的 cos_sim>0.97 对整体缩放不敏感，看不出问题。
+  source: https://github.com/flashinfer-ai/flashinfer/issues/10041（open，2026-11-25；含 sm107 源码行号、SM100/103/120 对照与 alpha 阈值分析）
+  behavior: 在 SM107（compute capability 10.7）上用 mm_fp4(backend='cute-dsl') 做 FP4 GEMM 时，输出每个元素都被同一个错误缩放因子乘过：fp16 输出在 alpha<2^-25 时整张量全 0、alpha<2^-14 时精度明显下降、alpha≥65520 时全 inf；bf16 输出相对偏差可达 2^-9。调用无报错，cosine 相似度检查也常通过，只有按比例或绝对误差对比 FP32 参考才能发现整块缩放错误。
+  trigger_surface: SM107（CC 10.7）GPU + FlashInfer mm_fp4(backend='cute-dsl')，CANN 无关；输出 dtype 为 fp16/bf16 且 alpha=1/(global_sf_a*global_sf_b) 很小或很大时。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

@@ -30,6 +30,8 @@ remarks: fail-loud（首步报错）为主，但底层是梯度张量 storage �
 evidence:
 - url: https://gitcode.com/Ascend/pytorch/issues/5501
   kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/issues/6594
+  kind: gitcode_issue
 relations: []
 original:
   mechanism: 'TorchNPU 2.14.0 / CANN 9.2.0，Ascend 910B2 单卡。模型 Conv2d(3→8)→BatchNorm2d(8)→SiLU→Pool→Linear，原版 NpuFusedAdamW + FP16 autocast + 默认 GradScaler + jit_compile=False + allow_internal_format=True。首个反向后 BN.weight.grad/BN.bias.grad（shape [8]、format 2）出现 storage().size()=16 而 torch_npu.get_storage_size()=8；其余梯度两种长度一致。全模型累计：storage().size() 合计 266（216+16+16+16+2），get_storage_size 合计 250（216+8+8+16+2），16 元素差恰为两个 BN 梯度各差 8。首次 scaler.unscale_(optimizer) 即 RuntimeError: (index + size) (266) > torch_npu.get_storage_size(combined_tensor) (250)。issue 提供 repro.py（含 --bn-format3 对照：强制 BN 参数 format 3 时 storage 两种口径一致、不触发）。复现不依赖业务框架/数据集/分布式。根因是 allow_internal_format 的 NPU 内部格式下梯度张量 storage 实际容量与 NPU 描述符长度两套口径不一致，而 NpuFusedAdamW unscale_ 拼接按 storage().size() 计算。截至 2026-10-18 issue open 无修复。来源 https://gitcode.com/Ascend/pytorch/issues/5501'
@@ -40,6 +42,7 @@ original:
   notes:
   - '2026-10-19 回访：op-plugin #5501（本条来源）与同日新报 #593（fp32 conv 全族 HF32 降精度、TRN-0314）同出自 A3 精度矩阵扫描，属不同缺陷（BN 梯度 storage 长度失配 vs conv 出口精度模式）；无状态更新。'
   - '2026-10-20 回访：op-plugin #593 状态 open 无变化（updated 2026-10-19T06:07Z，同扫描者批次内新引用）；修复动向持续跟进。'
+  - 2026-12-02 同组件另一实例：torch.cat 使两个参数的反向梯度成为共享 24 元素存储的连续视图，NpuFusedAdamW 按底层 storage 容量合并、两次计入同一块存储，master/动量缓冲长度 12 而梯度缓冲 48，首个 step 的 aclnnInplaceAdd 报 161002；修复方向是按梯度视图（numel/offset）而非 storage 容量合并。
 migration:
   method: scan
   scanned: '2026-10-18'
@@ -68,4 +71,8 @@ migration:
     - original.notes
   - date: '2026-11-17'
     fields:
+    - original.notes
+  - date: '2026-12-02'
+    fields:
+    - evidence
     - original.notes

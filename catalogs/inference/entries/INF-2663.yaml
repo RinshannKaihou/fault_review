@@ -1,0 +1,69 @@
+id: INF-2663
+legacy_ids: []
+slug: vllm_ascend_piecewise_python_op_not_dispatched
+aliases: []
+title: PIECEWISE 图内 Python 自定义算子未执行输出恒零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 运行时/执行
+    stack: vllm-ascend
+    component: PIECEWISE 图捕获
+  behavior: direct_register_custom_op 注册且已从 splitting_ops 移除的 Python-only 自定义算子被完整捕获进 PIECEWISE 图段，重放不调用 op_func。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 输出内容
+  detail: A5 910B4、默认 VLLM_USE_BREAKABLE_CUDAGRAPH=0、VLLM_COMPILE+PIECEWISE、混合 GDN/线性注意力模型：自定义 GDN 核原地输出重放保持零，embedding 与置零 eager 逐位相同；无报错且 prefill 快约 2.9 倍。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue open；临时规避 VLLM_USE_BREAKABLE_CUDAGRAPH=1 可恢复正确数值（issue 实测），根治 PR 未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/23792
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-1811
+pattern: PAT-INF-0222
+original:
+  mechanism: vLLM-Ascend 在 VLLM_COMPILE（mode=3）+ cudagraph_mode=PIECEWISE 下，把用 direct_register_custom_op 注册、且已从 splitting_ops 移除的 Python-only 自定义算子完整捕获进图段。AOT inductor 生成的输出里每层都保留该 op 的调用行，说明不是 DCE；但图重放路径不派发 Python op_func——eager 下每次请求可从 op 内打印 36 行日志，重放路径为 0 行。算子原地输出 core_attn_out 保持零初始化，GDN 层贡献整体消失，后续 norm/MoE/attention 都在缺少该层残差的流上计算。作者还发现平台提供的 @eager_break_during_capture 守卫在 VLLM_USE_BREAKABLE_CUDAGRAPH=0（默认）时是 no-op，因此该算子类仍被完整捕获；置 1 断图后数值恢复正确。
+  source: https://github.com/vllm-project/vllm-ascend/issues/23792（open，2026-12-01；环境 A5 910B4、CANN 9.2.1、torch_npu 2.10.0.post7、vLLM 0.30.0 + vLLM-Ascend dev、VLLM_COMPILE + PIECEWISE；含 eager 探针、等价置零对照与 36 行日志证据）
+  behavior: 在 PIECEWISE 图模式下服务能正常启动、无 warning/error，T=1024 prefill 47.4 ms、T=8192 275.9 ms，比把算子留在 splitting_ops 时快约 2.9 倍，但模型输出确定性错误：受影响模型的 embedding 输出与「同一模型 GDN 输出置零」的 eager 结果逐位相同（head 0.24680、absmax 6.15341、l2 30.93596；正确为 0.16461 / 0.32514 / -0.55924 / -0.04362、absmax 7.74106、l2 31.46741）。下游 norm/MoE/attention 继续在缺层的残差流上运算，结果是干净、稳定但语义错误的数字，只有与 eager 或可断图捕获逐位对照才能发现。
+  trigger_surface: vLLM-Ascend + VLLM_COMPILE 编译模式、cudagraph_mode=PIECEWISE；自定义算子以 direct_register_custom_op 注册且从 splitting_ops 移除、因而进入 PIECEWISE 图段；默认 VLLM_USE_BREAKABLE_CUDAGRAPH=0；混合 GDN/线性注意力模型。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  updates:
+  - date: '2026-12-02'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 编译器
+        to: 运行时/执行
+      effect:
+        from: 隐状态
+        to: 数值结果
+    rewritten:
+    - behavior
+    - detail

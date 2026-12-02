@@ -1,0 +1,55 @@
+id: INF-2673
+legacy_ids: []
+slug: c10d_functional_out_consumed_before_wait
+aliases: []
+title: TE 后端 c10d *_out 未等异步通信完成即被消费
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: triton_experimental c10d
+  behavior: TE 将 _c10d_functional collective 留在 fallback 黑名单，*_out 被包成 auto_functionalized_v2，下游在 HCCL 完成前读取输出，缺少 wait_tensor。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend NPU、TE 后端、2 rank：all_gather_into_tensor_out 编译后下游读到 2.00390625，正确值 12.0；错误依赖时序，无报错。
+  visibility: 不可复现
+mitigation:
+  detect: 待定
+  fix: issue open；修复方案为 post-grad pass 解包 auto_functionalized_v2 并在 collective 后插入 wait_tensor，合入未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6579
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'torch_npu 的 triton_experimental（TE）后端把 _c10d_functional collective 留在 lowering 的 make_fallback 黑名单里；*_out 变体（如 all_gather_into_tensor_out）被 AOTAutograd 包成 auto_functionalized_v2 HigherOrderOperator 后，下游 compute 在异步 HCCL 尚未完成时就读取输出，图上没有 _c10d_functional.wait_tensor。issue 在 2-rank NPU 上实测 compiled=2.00390625、正确值 12.0，错误取决于时序。修复方案是在 post-grad pass 解包 auto_functionalized_v2，并在 collective 后插入 _c10d_functional.wait_tensor（NPU 上映射到 c10d::wait_tensor→work->wait() 真等待）。同一竞态族另有 #6580 的普通 *_out 形式，本条是 TE 后端 lowering 层。'
+  source: https://gitcode.com/Ascend/pytorch/issues/6579（open，2026-12-01；Ascend NPU、TE 后端、2 rank；含 2.00390625 vs 12.0 实测与 auto_functionalized_v2 机制说明）
+  behavior: 在 Ascend NPU 上用 triton_experimental 后端编译含 c10d 集合通信 *_out 变体的模型时，编译和启动都正常、没有报错或 NaN，但下游算子会在异步 all_gather 完成前读到输出：2 rank 实测 compiled=2.00390625，正确值应为 12.0。错误随执行时序变化，短测或单卡可能完全看不到，推理结果会间歇性错值。
+  trigger_surface: Ascend NPU + torch_npu triton_experimental（torch.compile）后端；使用 _c10d_functional 的 *_out 变体（如 all_gather_into_tensor_out）、分布式 rank≥2，异步 HCCL 与下游 compute 重叠。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现

@@ -65,3 +65,14 @@
 `Ascend/mssanitizer #272`（open，2026-11，910B2 / CANN 9.3.0）：memcheck 的 GM per-core 归属影子在 kernel 结束后未归还，下一个 kernel 复用同一段 GM 时把合法写报成 `out of bounds`。最小场景单次 `aclrtMalloc` 4096B：kernel1 由 8 个 block 各写 512B，kernel2 由 1 个 block 重写整段，主机侧 1024 个 float 全为 1.0（VERIFY_OK），kernel2 仍报 `out of bounds of size 3584`（=4096−512，即 kernel1 其它 7 个切片）；PyTorch 内存池复用场景第 17 次分配报 16 条（2×3584 + 14×3072），数值全部正确。`PYTORCH_NO_NPU_MEMORY_CACHING=1` 仅规避复用，`--log-level=error` 会关掉整个越界检查，都不是修复。修复 MR [!498](https://gitcode.com/Ascend/mssanitizer/merge_requests/498) / [!499](https://gitcode.com/Ascend/mssanitizer/merge_requests/499)（open，2026-11）针对影子归属残留。
 
 `#273`（open，2026-11，A3 910_93 / CANN 9.3.0.P009 / mssanitizer 26.3.0）：单个 kernel、单次 `aclrtMemcpy` 分配、无内存池复用，kernel 以每 36B 一跳做分步单元素写（合法索引 [0,tokensNum)）时，8 条报错地址全部落在 256B 输出张量内部（0x15000–0x150fc），前后各 4KB 守卫逐字节零改写；同进程 InplaceIndexAdd 再报 8 条 size 68。真越界阳性对照仍能报出，属地址归属判定误报。两类都是检测工具假阳性：告警会侵蚀越界检查可信度，按口径记盲区，不转述为模型计算已损坏。
+
+## B.14 msprobe 采集链静默丢层/覆盖/错位（CORE 过滤、热更新覆盖、异常不回滚、反向错位）
+
+`Ascend/msprobe` 2026-12-01 一批 open issue，均 CPU 可复现、dump 流程无告警：
+
+- [#734](https://gitcode.com/Ascend/msprobe/issues/734)：`api_risk_level.py` 的 `CORE_API_SET` 中 `"chain_matmul"` 与 `'linear'` 之间缺逗号，Python 隐式拼接成不存在的 `"chain_matmullinear"`；`linear` 不在 CORE 集合，`risk_level=CORE` + L1/mix 时 `_should_collect_by_risk_level` 把**所有 Linear 层数据静默过滤**（`get_api_risk_level('linear')` 返回 FOCUS）。
+- [#735](https://gitcode.com/Ascend/msprobe/issues/735)：配置热更新（改 level/scope/rank 或 false→true 重开）直接重建 `DataCollector`、不 flush 旧缓存；旧 collector 构造时注册的 `atexit` 回调不注销，进程退出按 LIFO 依次写回同一 `dump.json`，**最早一轮旧数据覆盖后续所有正确数据**。
+- [#736](https://gitcode.com/Ascend/msprobe/issues/736)：API forward pre-hook 在采集抛异常时不回滚 `inner_api_count`/`inner_switch`/GC 状态，`forward_hook` 的递减不会执行；此后该线程所有 API hook 在 `_should_execute_hook` 被直接跳过，**API 级 dump 全部静默失效**。
+- [#737](https://gitcode.com/Ascend/msprobe/issues/737)：eager 场景 `F.linear` 反向把 `dx/dW/db` 按 `db、dx、dWᵀ` 错序保存（Qwen3 单步训练 `lm_head` 的 `[320,128]` 权重梯度被存成 `[128,320]` 转置），`torch.broadcast_tensors` 反向只记第一支，异步 `all_reduce` 在两个 rank 都缺输出。
+
+这些是精度对拍工具自身的漏采/错采：dump 缺层、缺梯度或张量错位会让「NPU vs CPU 对拍通过/失败」的结论失真，按口径记盲区不占故障条目。

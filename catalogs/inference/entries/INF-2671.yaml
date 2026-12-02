@@ -1,0 +1,59 @@
+id: INF-2671
+legacy_ids: []
+slug: online_fp8_tp_multithread_layer_order_scale
+aliases: []
+title: 在线 FP8 TP 多线程加载致层间 amax 串扰
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: vllm
+    component: online FP8 权重加载
+  behavior: 多线程 safetensors 加载按完成顺序产出 shard，TP 各 rank 处理层顺序不同；逐层 all_reduce(MAX) 在 collective 中把不同层的 amax 合并，得到错误 weight_scale。
+effect:
+  objects:
+  - 模型权重
+  - 数值结果
+  - 输出内容
+  detail: ROCm gfx1201、TP=2、online fp8、MiniMax-H3-Image：173/208 层在不同 rank 的处理位置不一致；weight_scale 随运行变化（如 0.00809/0.00420/0.01423），常等于另一层真实 scale，输出逐次变化且无报错。
+  visibility: 不可复现
+mitigation:
+  detect: 待定
+  fix: issue open；修复 PR 改为按文件顺序产出 shard，合入未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/69781
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM 的 multi_thread_safetensors_weights_iterator 用 concurrent.futures.as_completed 按 shard 完成顺序 yield，TP 各 rank 收到的权重顺序可能不同。online per-tensor FP8 在 process_weights_after_loading 里对每层执行 amax_for_tp_weight_quant→all_reduce(MAX)；当 rank0 处理某一层、rank1 同时处理另一层时，集合通信把两个无关层的 amax 合并，两层都得到错误 weight_scale，FP8 权重随之错误。issue 在 2×Radeon AI PRO R9600D（gfx1201）、ROCm 10.1、TP=2、online fp8、MiniMax-H3-Image 上复现：173/208 个量化层在两 rank 的处理位置不同；CPU 侧 amax/448=0.001944 与 checkpoint 一致，但最终 weight_scale 在多次运行中变成 0.00809/0.00420/0.01423 等，常等于另一层的真实 scale（如 0.007743 是 blocks.8.mlp.fc1 的 scale）。按文件顺序加载后所有 scale 正确、输出逐位一致。
+  source: https://github.com/vllm-project/vllm/issues/69781（open，2026-11-25；2×gfx1201、ROCm 10.1、vLLM main 1c9b6529e、TP=2、online fp8；含 173/208 层顺序统计与 scale 对照）
+  behavior: 在 TP>1 的在线 FP8 服务里开启多线程 safetensors 加载后，模型能正常启动、无报错，但部分层拿到的是另一层的 weight_scale，FP8 权重整体缩放错误。表现为同一请求的输出在不同进程/不同次加载之间变化，答案可能仍连贯但数值偏移；实测 173/208 个量化层的 rank 处理顺序不同，weight_scale 在多次运行中漂移，只有按文件顺序加载或关掉多线程才恢复逐位一致。
+  trigger_surface: vLLM + online per-tensor FP8、TP>1、enable_multithread_load=true（或 shuffle_safetensors_files）；权重按 dim 分片且 amax 需要跨 TP all_reduce 的 per-layer 量化方案。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 量化
+        to: 权重/检查点
+      visibility:
+        from: 静默错误
+        to: 不可复现

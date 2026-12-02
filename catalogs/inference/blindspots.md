@@ -14,3 +14,13 @@
 ## IB.2 运行时守护进程假活与后台线程死锁
 
 - [cann/runtime #1357](https://gitcode.com/cann/runtime/issues/1357)（原 `INF-2496`）：`aicpu_sched` 工作线程初始化异常退出后进程状态仍存活，主机侧同步等待永久挂起（与附录 C.6 健康检查假阳性同属活性盲区）。
+
+## IB.3 监控/精度工具与测试判定盲区（2026-12-01 批次）
+
+- [Ascend/msprobe #736](https://gitcode.com/Ascend/msprobe/issues/736)：一次被捕获的算子异常后 `inner_api_count`/`inner_switch` 异常路径未回滚，当前线程后续 API 级 dump 静默失效；属监控工具盲区，不能据此认为模型计算已损坏。
+- [Ascend/msprobe #735](https://gitcode.com/Ascend/msprobe/issues/735)：配置热更新后 dump 数据丢失，进程退出时退役 `DataCollector` 通过 atexit 用旧缓存覆盖最终 `dump.json`。
+- [Ascend/msprobe #734](https://gitcode.com/Ascend/msprobe/issues/734)：`risk_level=CORE` 时 Linear/GEMM 算子数据被静默丢弃（`CORE_API_SET` 隐式字符串拼接），属采集覆盖缺口。
+- [cann/ops-transformer #18039](https://gitcode.com/cann/ops-transformer/merge_requests/18039)：`masked_causal_conv1d` 前后向样例按 8 位读取半精度输出，样例跑通不代表 kernel 正确。
+- [cann/ops-transformer #6060](https://gitcode.com/cann/ops-transformer/issues/6060)：精度汇总工具把未产生有效结果的 CSV 记为通过。
+- [cann/ops-nn #9358](https://gitcode.com/cann/ops-nn/issues/9358)：AddLayerNorm 内核测试把参考结果与自身比较；[#10720](https://gitcode.com/cann/ops-nn/issues/10720)/[#10722](https://gitcode.com/cann/ops-nn/issues/10722)/[#10761](https://gitcode.com/cann/ops-nn/issues/10761)/[#10719](https://gitcode.com/cann/ops-nn/issues/10719) 的比较脚本会忽略错误长度、截断输出或超阈值结果。
+- [tenstorrent/tt-metal #67969](https://github.com/tenstorrent/tt-metal/issues/67969)：32-rank all-gather 与 ring indexer 精度测试默认只在模拟器运行，真机覆盖缺失。

@@ -1,0 +1,50 @@
+id: INF-2668
+legacy_ids: []
+slug: aten_ldexp_libdevice_semantics_wrong
+aliases: []
+title: TE 后端 aten.ldexp 下沉 libdevice 全元素算错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: triton_experimental ldexp
+  behavior: aten.ldexp 的 TE lowering 直接调用 CANN triton 的 libdevice.ldexp，该实现的指数/参数语义与标准不符，整段结果错误。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend950DT、torch 2.15/ triton-ascend 3.6、TE 后端：8192 元素 8192 错、max_abs 483.7（N=16384 时 16384/16384 错）；NPU eager 0 错，m*exp2(e) 等价写法 0 错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: PR !50127 open：在 NPUTritonKernelOverrides 用两段 exp2 替代 libdevice.ldexp，实测 N=16384 由 16384 错降为 0；极端指数仍有 ULP 偏差，合入/发布未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6328
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/merge_requests/50127
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: torch_npu 的 triton_experimental（TE）后端在 lowering aten.ldexp 时直接调用 libdevice.ldexp；CANN triton 的该实现与标准语义不符（参数顺序或把 int 指数按位模式解释），导致所有元素错误。issue 在 Ascend950DT、torch 2.15.0+cpu / torch_npu 2.15.0+git7abfe3c / triton-ascend 3.6.0 复现：8192 元素全部错、max_abs 483.7，NPU eager 0 错；m*2.0**e、m*exp2(e) 等价写法改前改后均 0 错，且与指数 dtype 无关，证明只有 libdevice.ldexp 路径错。修复 PR !50127 在 NPUTritonKernelOverrides 增加 ldexp 覆盖，用 b1=b//2、b2=b-b1 两段 libdevice.exp2 缩放，避免单段 exp2 的 fp32 中间量溢出；实测 N=16384 由 16384/16384 错、max_abs 483.7 降为 0/16384、0。PR 仍保留极端指数 |b|=127 的 17 ULP 偏差用例为 documented skip，triton-ascend 侧根因未修。
+  source: https://gitcode.com/Ascend/pytorch/issues/6328（open）与 https://gitcode.com/Ascend/pytorch/merge_requests/50127（open；含改前/改后 16384 元素对照、两段 exp2 实现与极端指数已知边界）
+  behavior: 在 Ascend950DT 上使用 triton_experimental 后端编译含 torch.ldexp 的模型时，编译能成功、kernel 能启动、无任何报错或 NaN，但 ldexp 的输出 100% 元素错误：8192 元素全部错、max_abs 483.7，而同一输入走 NPU eager 完全正确。错误与输入范围、指数 dtype 无关，只有改用 m*2.0**e 或 m*exp2(e) 才恢复，因此常被误判为普通精度偏差；frexp/混合精度缩放/量化反量化等依赖该路径的算子会整段算错。
+  trigger_surface: Ascend950DT + torch_npu 2.15 + triton-ascend 3.6.0，TORCHINDUCTOR_NPU_BACKEND=triton_experimental；aten.ldexp 经 TE lowering 下沉到 libdevice.ldexp，黑名单无法挡住。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
