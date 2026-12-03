@@ -1,0 +1,58 @@
+id: INF-2684
+legacy_ids: []
+slug: vllm_ascend_mooncake_layerwise_send_failure_closes_get
+aliases: []
+title: Mooncake layerwise 发送失败关掉在途 GET
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: Mooncake layerwise
+  behavior: 当前层 save fence 检测到发送异常就调用 batch_get_end，接收端 batch_copy_get 仍在进行；GET 会话被提前关闭，恢复后的 copy 被二次拒绝，队列中的读取也看到中止
+effect:
+  objects:
+  - KV状态
+  - 可用性/进度
+  detail: CPU fixture 复现：前缀命中后在 batch_copy_get 阻塞预取层，注入 sender 异常后生产 worker 提前 batch_get_end，在途读被双重拒绝；真实设备损坏范围未实测
+  visibility: 静默错误
+mitigation:
+  detect: 在 CPU fixture 里阻塞某一预取层并注入 sender 异常，检查 save fence 是否等待在途读完成、GET 会话是否在 batch_get_end 前释放；对队列后续 range copy 观察 abort
+  fix: 待定（issue 2026-12-02 open；期望 save fence 在在途读完成并释放 GET 会话后再传播异常）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/24377
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-1920
+pattern: PAT-INF-0226
+original:
+  mechanism: vLLM-Ascend 的 Mooncake block-key hybrid layerwise KV pool 在 prefetch 开启时存在会话生命周期与发送失败传播的竞争。复现环境：vLLM-Ascend main 235cbb71af8b235a80798494d118dafb88253ac6、pinned vLLM c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15。用 test_mooncake_hybrid.py 的 CPU fixture：先制造 prefix hit，在 batch_copy_get 中阻塞某个预取层，再在当前层 save fence 检查发送队列时注入 sender 异常；生产 worker 随即调用 batch_get_end，而接收端的 copy 仍在进行，GET 会话被关闭后恢复的 copy 被 CPU store 二次拒绝。期望行为是 save fence 等在途读完成、GET 会话释放后再传播 sender 异常，且排队中的读在提交新 range copy 前先观察到 abort。报告者指出该问题会让正在读取的层收到不完整/被中止的 KV，属于传输失败边界未正确串行化；目前只有 CPU fixture 证据，真实设备上的损坏范围与频率未实测。来源 https://github.com/vllm-project/vllm-ascend/issues/24377（open，2026-12-02）。与 INF-1920（Mooncake layerwise 失败不外传致 D 端读残缺 KV）同属 layerwise 传输失败边界，本条是发送失败提前关闭在途 GET 会话的具体形态。
+  source: 2026-12-02 每日扫描（NPU 批次 batch-20261202T230012802448-eom5xqfc）。https://github.com/vllm-project/vllm-ascend/issues/24377
+  behavior: 开启 Mooncake layerwise KV pool 的 prefix 命中与 prefetch 后，如果某一层的发送端报错（网络抖动、对端异常或存储拒绝），接收端正在进行的批量读会被提前中止：worker 还没等这一层读完就结束 GET 会话，恢复后的 copy 被存储端再次拒绝，排队中的读也一起失败。上层可能只看到某个请求的输出异常或挂起，而不是清晰的传输错误；由于失败发生在逐层传输的中间态，已经读入的部分 KV 可能不完整。目前只在 CPU fixture 中稳定复现，真实 NPU 集群的触发概率与影响面尚未实测。
+  trigger_surface: vLLM-Ascend Mooncake block-key hybrid layerwise KV pool + prefetch；某层 sender 异常且接收端 batch_copy_get 在途；CPU fixture 复现，真实设备未测
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  updates:
+  - date: '2026-12-03'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

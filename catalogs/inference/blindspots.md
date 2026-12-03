@@ -24,3 +24,11 @@
 - [cann/ops-transformer #6060](https://gitcode.com/cann/ops-transformer/issues/6060)：精度汇总工具把未产生有效结果的 CSV 记为通过。
 - [cann/ops-nn #9358](https://gitcode.com/cann/ops-nn/issues/9358)：AddLayerNorm 内核测试把参考结果与自身比较；[#10720](https://gitcode.com/cann/ops-nn/issues/10720)/[#10722](https://gitcode.com/cann/ops-nn/issues/10722)/[#10761](https://gitcode.com/cann/ops-nn/issues/10761)/[#10719](https://gitcode.com/cann/ops-nn/issues/10719) 的比较脚本会忽略错误长度、截断输出或超阈值结果。
 - [tenstorrent/tt-metal #67969](https://github.com/tenstorrent/tt-metal/issues/67969)：32-rank all-gather 与 ring indexer 精度测试默认只在模拟器运行，真机覆盖缺失。
+- 2026-12-02 修复进展：IB.3 首条 [msprobe #736](https://gitcode.com/Ascend/msprobe/issues/736) 的 dump 静默失效由 [!1233](https://gitcode.com/Ascend/msprobe/merge_requests/1233) / [!1234](https://gitcode.com/Ascend/msprobe/merge_requests/1234)（merged）修复；[#735](https://gitcode.com/Ascend/msprobe/issues/735) 的 `dump.json` 丢失由 [!1239](https://gitcode.com/Ascend/msprobe/merge_requests/1239)（open）修复；[#734](https://gitcode.com/Ascend/msprobe/issues/734) 的 CORE 档丢 linear/chain_matmul 由 [!1230](https://gitcode.com/Ascend/msprobe/merge_requests/1230) / [!1232](https://gitcode.com/Ascend/msprobe/merge_requests/1232)（merged）修复。合入不等于发布版本已携带，发布状态未核实。
+
+## IB.4 2026-12-02 批次新增的参考/判定侧缺陷
+
+- [cann/ops-nn #11794](https://gitcode.com/cann/ops-nn/issues/11794)：`aclnnRmsNorm` 的 TTK 执行器 cpu/gpu 参考在 fp16 大值输入下先做平方而溢出，与 golden 不一致；是测试参考实现缺陷，不代表算子数值错。[#18339](https://gitcode.com/cann/ops-nn/merge_requests/18339) 把参考提升到 float64 计算。
+- [cann/ops-nn #11699](https://gitcode.com/cann/ops-nn/issues/11699)：`BatchNormGradExt2` 的 golden dx 参照精度不足，dx 逐元素链多一次舍入；按该 golden 对拍会把正确实现判错。
+- [cann/ops-nn #11757](https://gitcode.com/cann/ops-nn/issues/11757)：`aclnnConvolutionBackward` 部分用例运行失败，属用例/环境问题，未见算子静默错误证据。
+- [cann/ops-math #5635](https://gitcode.com/cann/ops-math/issues/5635)：`ConcatV2` 融合测试在 NDEBUG 下跳过图操作，测试跑通不代表图路径被验证；[#8468](https://gitcode.com/cann/ops-math/merge_requests/8468) 修复该测试。

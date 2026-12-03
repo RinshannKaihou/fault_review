@@ -1,0 +1,52 @@
+id: INF-2688
+legacy_ids: []
+slug: tt_metal_open_device_l1_residue_stale_first_compute
+aliases: []
+title: tt-metal 重开设备继承 L1 残留致首算错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 运行时/执行
+    stack: tt-metal
+    component: close_device/open_device
+  behavior: close_device 只断言 RISC reset，不清用户 L1；clear_l1 默认 false，下次 open_device 重载固件后首个 kernel 链在生产者覆盖前读到上一进程残留字节
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Blackhole p150 4 板：GDN 计算链 RUN1 max_abs 2.5e-3 PASS，RUN2-5 max_abs 11、pcc=-1 FAIL；TT_METAL_CLEAR_L1=1 时 5/5 PASS 且首行逐位一致
+  visibility: 静默错误
+mitigation:
+  detect: 同一测试进程反复 close_device→open_device 或在上一进程退出后重开，比较首行输出与逐位 golden；设置 TT_METAL_CLEAR_L1=1 作对照
+  fix: 待定（issue open；建议把 rtoptions::clear_l1 默认改为 true，保留 TT_METAL_CLEAR_L1=0 opt-out）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://github.com/tenstorrent/tt-metal/issues/67887
+  kind: github_issue
+relations: []
+original:
+  mechanism: tt-metal 的 close_device 只断言 RISC 已 reset，从不清零非 mailbox 的 L1 区域（用户 CB backing memory、LLK 私有 band、pack/unpack ping-pong 区）；RiscFirmwareInitializer::teardown（risc_firmware_initializer.cpp:268-301）直接返回。open_device 重载固件并重跑 brisc::device_setup 时只清零 DST 和初始化 Tensix semaphore，不清用户 L1；clear_l1 选项默认 false（run_async_build_phase，同文件 158-166 行仅在 rtoptions.clear_l1 开启时调用 clear_l1_state）。于是下一个进程或同一进程 close/open 循环会继承上一进程写入的 L1 字节，首个 kernel 链在生产者路径覆盖之前就读到这些残留，多级 compute 会把小残留放大成明显错误输出。复现：Blackhole p150、4 块板，GDN 计算链（M3 agent、Qwen3.6 topology），TT_PK_ITERS=48，连续 5 次运行；修复前 RUN1 max_abs=2.5e-3 PASS、RUN2-5 max_abs=11、pcc=-1 FAIL；TT_METAL_CLEAR_L1=1 时 5/5 PASS 且 first_row 逐位一致。同一进程 close_device→open_device 也复现。下游 tt-pk-compiler 已在测试入口设置该环境变量规避。来源 https://github.com/tenstorrent/tt-metal/issues/67887（open，2026-12-02）。
+  source: 2026-12-02 每日扫描（GitHub 7 日窗口）。https://github.com/tenstorrent/tt-metal/issues/67887
+  behavior: 在 tenstorrent 设备上先关闭再打开（或上一个进程异常退出后重开）时，第一轮计算会读到上一进程留在 L1 里的字节：同一测试第一次跑可能 PASS，第二到第五次稳定 FAIL，max_abs 从 2.5e-3 跳到 11、PCC 从 +1 变成 -1，输出肉眼可见地错。设置 TT_METAL_CLEAR_L1=1 后五次全部 PASS 且首行逐位一致。没有报错、没有 NaN，只有重启设备或换一块板才恢复，长稳测试和多次 fork 的服务最容易命中。
+  trigger_surface: tt-metal close_device/open_device 或进程异常退出后重开；clear_l1 默认 false；Blackhole p150 等设备；多级 GDN/LLK compute 链
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      visibility:
+        from: 不可复现
+        to: 静默错误

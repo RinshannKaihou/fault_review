@@ -1,0 +1,59 @@
+id: INF-2681
+legacy_ids: []
+slug: cann_dynamic_mx_quant_e8m0_zero_byte_zeroes_y
+aliases: []
+title: DynamicMxQuant 把最小 E8M0 scale 当零丢 Y
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: dynamic_mx_quant arch35
+  behavior: BF16/FP32 极小非零输入产生 E8M0 字节 0x00（数值 2^-127），kernel 按共享指数把该编码当成零 scale，将生成 Y 的逆 scale 置 0，对应非零输入被量化为 0
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950PR、CANN 9.3.0，arch35、scale_alg=0、block_size=32、dst_type=E4M3FN：BF16 2^-119 输入块 Y_npu=0x00、golden=0x78，64 个 Y 编码不同、scale 字节相同
+  visibility: 静默错误
+mitigation:
+  detect: 构造每 32 元素分块为 2^-119/2^-118/1/0 的 BF16 输入，scale_alg=0、block_size=32、dst_type=E4M3FN，逐字节比对 Y 逻辑编码与 mxscale；与 golden.py 对照
+  fix: 待定（上游 master 2a8de1c8 仍含 Compare/Select；报告者本地修复产物验证 Y 恢复 0x78，未见合并 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/11702
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-0778
+pattern: PAT-INF-0224
+original:
+  mechanism: cann/ops-nn 的 quant/dynamic_mx_quant 在 Ascend950 arch35 kernel、scale_alg=0 路径把最小 E8M0 scale 编码误当零。MXFP8 的 E8M0 scale 字节 0x00 表示有限非零值 2^-127，不是数值零；但 ComputeScaleOcp 中 Reg::Compare/CMPMODE::NE 与后续 Select 基于共享指数判断，生成的倒数被设成数值零，导致该块内本可精确表示的非零 BF16 输入在 Y 中被量化为 0，而输出的 mxscale 字节本身与 golden 一致，所以只比对 scale 不会发现。报告者读上游 master 2a8de1c8ce87dd1de5affeeb3946dd07d3971287（2026-12-02）确认相关 Compare/Select 仍在；成批 NPU 结果来自 2026-11-28 日包（timestamp 20261128_060451633）与本地修复产物。代表性 BF16 case (2,128)、axis=-1、block_size=32、scale_alg=0、round_mode=rint、dst_type=E4M3FN、dst_type_max=0、max_low_bound=0，每行四块依次填 2^-119、2^-118、1、0；首块输入位模式 0x0400 并非已变零。旧包实测 Y_npu=0x00、Y_golden=0x78，scale 两边均为 0x00，该 case 64 个 Y 编码不同、0 个 scale 字节不同；修复产物上 Y_npu=Y_golden=0x78。2^-119/2^-127=256，可独立核算非零结果。环境 Ascend950PR_957c、CANN 9.3.0、torch 2.15.0+cpu、torch_npu 2.15.0.dev20261128。来源 https://gitcode.com/cann/ops-nn/issues/11702（open，2026-12-02）。与 INF-0778（flashinfer CuTe-DSL MXFP8 同一 E8M0 编码误判）同机制、不同实现。
+  source: 2026-12-02 每日扫描（NPU 批次 batch-20261202T230012802448-eom5xqfc）。https://gitcode.com/cann/ops-nn/issues/11702
+  behavior: 在做 MXFP8 动态量化时，如果某个 32 元素块里的激活或权重很小但并非零（例如 2^-119 量级），输出的量化结果 Y 会整块变成 0，而 mxscale 字节看起来完全正常、与参考一致。接口不报错、shape 与 dtype 都对，只有逐字节比对 Y 的逻辑编码才会发现：本应得到 0x78 的非零码值变成了 0x00。校准数据尾部、低幅值通道或极稀疏权重最容易命中；下游矩阵乘会把这一块当作真零，模型输出出现局部缺失。
+  trigger_surface: quant/dynamic_mx_quant arch35、scale_alg=0、block_size=32、dst_type=E4M3FN；BF16/FP32 输入含 2^-119 量级非零值；Ascend950PR、CANN 9.3.0
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  updates:
+  - date: '2026-12-03'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

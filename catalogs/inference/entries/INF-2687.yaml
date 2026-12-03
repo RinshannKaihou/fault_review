@@ -1,0 +1,51 @@
+id: INF-2687
+legacy_ids: []
+slug: vllm_moe_topk_bias_sentinel_routes_expert_zero
+aliases: []
+title: vLLM moeTopK 负 bias 时静默路由到 0 号专家
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: vllm
+    component: moeTopK topk_softmax
+  behavior: argmax 累加器初值固定为 {key=0, value=-1.f}，假设输入概率非负；带 correction bias 后 prob+bias 可低于 -1，候选不足 k 个时哨兵胜出，剩余槽位落到 expert 0
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: vLLM 0.34.0/L40：num_experts=10 的非 2 幂路径，bias 使 4 号专家 -1.177、0 号 -2.499 时输出 [0,0] 而非 [4,…]；topk_softmax 与 topk_sigmoid 共用该 kernel
+  visibility: 静默错误
+mitigation:
+  detect: 构造 num_experts 非 2 幂或 >256、带负 correction bias 且不足 k 个专家得分 >-1 的输入，检查 top-k indices 是否出现 0 号专家重复；与无 bias / 正 bias 对照
+  fix: 待定（issue 2026-12-02 open；建议把哨兵 value 改为 -inf 或按实际最小 float 初始化）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/71370
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM csrc/moe/topk_softmax_kernels.cu 的 moeTopK 在 num_experts 不是 2 的幂、num_experts>256 或 gating_output 行 stride != num_experts 时被 topk_softmax/topk_sigmoid 共用。其每个线程的 argmax 累加器初始化为 {key=0, value=-1.f}，源码注释假设“inputs are probabilities”，即取值在 [0,1]；但传入 correction bias 后 inp_kvp.value = inputs_after_softmax[idx] + bias[expert] 不再有下界。只要少于 k 个专家的 prob+bias > -1.0f，哨兵 {key=0, value=-1.f} 就会赢 cub::ArgMax，把剩余 top-k 槽位静默路由到 expert 0；当所有剩余专家都 <= -1.0f 时甚至输出重复的 [0,0,…]。报告者在 main 05cf66df290f、vLLM 0.34.0、L40 上给最小复现：num_experts=10、expert 4 的 biased score 约 0.223-1.4=-1.177，expert 0 约 0.00055-2.5=-2.499，期望选中 expert 4，实际输出 expert 0。受影响的是带 aux-loss-free bias 的 MoE 推理，尤其专家数非 2 幂或 sigmoid gating。来源 https://github.com/vllm-project/vllm/issues/71370（open，2026-12-02）。
+  source: 2026-12-02 每日扫描（GitHub 7 日窗口）。https://github.com/vllm-project/vllm/issues/71370
+  behavior: 用 vLLM 跑带负载均衡 correction bias 的 MoE 模型时，如果某些专家的 prob+bias 被压到 -1 以下（负 bias 较大或专家得分很低），top-k 路由会把剩下的槽位全部塞给 0 号专家，甚至输出 [0,0] 这种重复路由。接口不报错、shape 正常，但 token 被送到错误的专家，模型输出质量下降或答非所问；num_experts 为 2 的幂且 bias 不极端时不会触发，所以常规对齐用例和默认配置很难发现。
+  trigger_surface: vLLM moeTopK（topk_softmax/topk_sigmoid）；num_experts 非 2 的幂或 >256，或 gating_output 行 stride≠num_experts；带负 correction bias 且不足 k 个专家得分 >-1.0f；CUDA
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

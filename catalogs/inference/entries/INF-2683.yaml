@@ -1,0 +1,50 @@
+id: INF-2683
+legacy_ids: []
+slug: vllm_ascend_k_only_lora_eager_graph_logprob_divergence
+aliases: []
+title: K-only LoRA eager 与 ACLGraph logprob 分歧
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: packed QKV LoRA Triton
+  behavior: packed QKV LoRA 的 Triton 分支先把 FP32 expand 累加器加到 BF16 base 再 cast，fallback 先物化 BF16 delta 再加到 BF16 base，舍入顺序不同。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: 910B2、CANN 9.2.1、vLLM-Ascend 0.30.0：8 条公开前缀第 2 位置 max|Δraw_logprob|=0.052887；历史 trained adapter 达 0.432461；同权重三次重复稳定
+  visibility: 静默错误
+mitigation:
+  detect: 同一权重、同一 token 前缀分别跑 eager / 默认 graph / 绕开 QKV Triton 的 graph 三臂，比较 raw_logprobs；投影级逐元素对照并检查 BF16 base addend
+  fix: 待定（issue 2026-12-02 提问，维护者尚未确认是否属预期舍入差异）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/24371
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM-Ascend 在 Ascend 910B2 上对未量化 Qwen3-1.7B BF16 + rank-16 K-only LoRA（TP1、单个 adapter）比较 eager 与默认 ACLGraph 的 raw logprobs。环境：CANN 9.2.1、aarch64、Python 3.12、torch 2.10.0+cpu、torch-npu 2.10.0.post7、vLLM 0.30.0+empty、vLLM-Ascend 0.30.0；两个公开权重分片 SHA-256 分别为 169ad53e… 与 912becff…。测试强制同一 next token 两次并读取掩码前 raw_logprobs，每臂重复三次一致：第 1 位置各臂相同，第 2 位置 8 条公开输入在 eager 与默认 graph 间全部不同，max|Δ|=0.052887；把 packed QKV Triton 分支绕开后 graph 与 eager 完全一致；只在 eager 第 2 位置强制走 Triton 又精确复现 graph 分数（每次 28 次 QKV 调用）。投影级隔离：8 行连续 packed BF16 QKV、仅 K 因子非零、零 base addend 时两路径 K 输出逐位相同；固定非零 BF16 base addend 时 8192 个 K 元素中 640 个不同、max|Δ|=0.015625。Triton 先把 FP32 expand 累加器加到 BF16 base 再 cast 回 BF16，fallback 先把 LoRA delta 物化成 BF16 再加到 BF16 base，两者均与各自算术参考一致，差异来自舍入顺序。历史 trained-adapter fixture 在 0.30.0 上最大 eager/graph 差 0.432461，且本轮独立重复一致。来源 https://github.com/vllm-project/vllm-ascend/issues/24371（open，2026-12-02）。
+  source: 2026-12-02 每日扫描（NPU 批次 batch-20261202T230012802448-eom5xqfc）。https://github.com/vllm-project/vllm-ascend/issues/24371
+  behavior: 在 Ascend 910B2 上挂载 K-only LoRA 后，同一个 prompt、同一份权重，eager 模式与默认 ACLGraph 图模式给出的 raw logprob 不一样：公开小 fixture 第二位差 0.0529，训练过的 adapter 实测差 0.4325，足以让贪心 token 或 RL 重要性采样比改变。两次运行各自稳定、没有报错、也没有 NaN，只有把两种执行模式的结果并排比较才看得到。因为 vLLM 默认开图模式，离线用 eager 校验过的 logprob 到线上会漂移；绕开 packed QKV 的 Triton 分支后差异消失。
+  trigger_surface: vLLM-Ascend 0.30.0 + ACLGraph；BF16 未量化模型 + K-only LoRA（TP1、packed QKV Triton 分支可走）；Ascend 910B2、CANN 9.2.1
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

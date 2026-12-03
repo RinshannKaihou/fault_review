@@ -1,0 +1,68 @@
+id: INF-2680
+legacy_ids: []
+slug: cann_add_rms_norm_dynamic_quant_v2_empty_scale_uninit
+aliases: []
+title: AddRmsNormDynamicQuantV2 空输入不写 scale
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: AddRmsNormDynamicQuantV2
+  behavior: x1=[B,0] 时走整体早退（workspaceSize=0），只按空形状处理 y/xOut，未写形状为 [B] 的非空 scale1Out/scale2Out，也不返回错误
+effect:
+  objects:
+  - 数值结果
+  detail: A3 910_93、CANN 9.3.0.P009：0x5A 哨兵预填的 scale1Out 8 字节全部保持原值（dirty=0），两段 ret=0/ws=0；x1=[2,4] 非空对照正常写出
+  visibility: 静默错误
+mitigation:
+  detect: 空 batch（x1=[B,0]）调用前用 0x5A/0x3C 两种哨兵预填 scale1Out/scale2Out 并回读 dirty 字节数；同 shape 非空输入作对照
+  fix: 待定（issue 2026-12-02 open；建议早退前按全零行写 0 或返回非 0）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/11793
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-1794
+- kind: cross
+  target: TRN-0824
+pattern: PAT-INF-0225
+original:
+  mechanism: cann/ops-nn 的 aclnnAddRmsNormDynamicQuantV2 在输入为空 tensor（x1=[B,0]）时整体早退：workspaceSize=0、y1Out/y2Out/xOut 形状为空尚属合理，但 scale1Out/scale2Out 的形状是 x1 去掉最后一维后的 [B]，属于非空有效输出，实现却一个字节都不写。报告者在 master 6c89960f94f8003c32291fa02206c0fdc275d8bd（2026-12-02 fetch）复读 norm/add_rms_norm_dynamic_quant/op_host/op_api/aclnn_add_rms_norm_dynamic_quant_v2.cpp 的空输入早退路径，缺陷仍在。C++ 探针用 x1=[2,0] fp16、gamma=[0]、scale1Out=[2] fp32，调用前把 8 字节输出缓冲预填 0x5A（另用 0x3C 复核），实测 ret1=0、ws=0、ret2=0、dirty=0；非空对照 x1=[2,4] 时 scale1Out 正常写出且与 golden 一致。资料写明 outputMask 为空时 scale1Out 始终有效、全零行的 scale 与量化值均为 0，故此处应写 0 或返回非 0，而不是成功且保留未初始化内存。环境 Atlas A3 910_93、CANN 9.3.0.P009、driver 26.1.1。来源 https://gitcode.com/cann/ops-nn/issues/11793（open，2026-12-02）。与 INF-1794（pad 反向/UnfoldGrad 空输入早退不写非空出参）同机制，本条是 AddRmsNormDynamicQuantV2 的空 batch 触发形态。
+  source: 2026-12-02 每日扫描（NPU 批次 batch-20261202T230012802448-eom5xqfc）。https://gitcode.com/cann/ops-nn/issues/11793
+  behavior: 调用融合 Add+RmsNorm+动态量化算子时，如果这一批没有 token（x1 形状 [B,0]，比如动态 batching 里某条请求被裁空），接口返回成功、也不报任何错，但 scale1Out/scale2Out 这一组仍然有效的输出完全没有被写，调用方读回的是缓冲区里原有的字节——可能是上一轮的 scale、也可能是未初始化显存。因为返回码是 0，上层不会重试或丢弃，后续反量化会拿这组脏 scale 去缩放，输出数值随显存历史变化、不可复现。全零行本应得到 scale=0，只有把空 batch 与非空 batch 的结果对照才会发现。
+  trigger_surface: aclnnAddRmsNormDynamicQuantV2；x1=[B,0] 空 batch（y/xOut 为空但 scale1Out/scale2Out 形状 [B] 非空）；Atlas A3 910_93、CANN 9.3.0.P009
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  updates:
+  - date: '2026-12-03'
+    fields:
+    - relations
+  - date: '2026-12-03'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 量化
+    uncertain:
+    - visibility

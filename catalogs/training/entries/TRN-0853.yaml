@@ -1,0 +1,53 @@
+id: TRN-0853
+legacy_ids: []
+slug: opsnn_embeddingdensegrad_pad255_max_index_grad_loss
+aliases: []
+title: EmbeddingDenseGradV2 最大索引 255 梯度丢失
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: EmbeddingDenseGradV2
+  behavior: 仅ACLNN通路多核split且归一化后max(indices)恰为255时，padding值写成static_cast<uint8_t>(-1)得255，尾索引与padding误判同组致计数/偏移错位。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: 仅ACLNN通路多核split且归一化后max(indices)恰为255时，索引255对应行出现m次丢min(m,9)个梯度贡献，m≤8整行全丢；接口返回成功、无日志，需与golden逐行对拍梯度或发现该行长期不更新才可见。
+  visibility: 静默错误
+mitigation:
+  detect: 对 max(indices)=255 与 254/300/511 的对照输入跑 aclnnEmbeddingDenseBackward，逐行比对输出与 golden；覆盖 uint8/int32 indices、大 numWeights/小 dim 的多核 split 配置。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/pull/18227 （open，2026-12-02）把 3 处 DataCopyPad padding 改回 (IDX_T)-1 / (int32_t)-1；打补丁后 M255 与原始 L1_081/L1_160/L1_254/L1_256 全部 PASS，未合入、未发布。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/11687
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/pull/18227
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'cann/ops-nn #11687（open，2026-12-02；Ascend950PR_958b，CANN 9.3.0）：EmbeddingDenseGradV2 的 arch35 kernel 在 op_kernel/v35/embedding_dense_grad_v2_regbase.h 构造 indices 的 DataCopyPadExtParams 时，把 padding 值写成 static_cast<uint8_t>(-1)，实际得到 +255，而正确哨兵应为 (IDX_T)-1（同文件 :237 的 Duplicate 用法正确）。DataCopyPadExtParams<T> 第 4 个构造参数类型是 T padValue，因此 uint8 的 255 转成 int32 后仍是 +255。多核 SplitEltwiseAxis 分支中，CopyIndicesFromWs 会多拷 1 个边界邻居（:943-944），末 block 的 +1 元素落在 padding 区；CheckHasSameIndices 用 Compare(EQ) 比较本 block 尾索引与邻居（:956-969）。当归一化后真实最大索引恰为 255 时，尾索引 255 与 padding 255 被误判为同一组，计数/偏移错位，丢掉 min(m,9) 个梯度贡献。只有 ACLNN 通路 + 多核 split 触发；GEIR、独立 Sort 算子、op-plugin E2E 均正常。补丁验证：仅重编 kernel 后 M255 row255=30240 与 golden 一致，M254/M300/M511/M1023 保持 PASS，原始 L1_081/L1_160/L1_254/L1_256 全部转为 PASS。修复 PR !18227（open，2026-12-02）改 3 处 padding 值；未合入。'
+  source: 'cann/ops-nn #11687（open，2026-12-02；含 root cause、补丁与逐用例实测）https://gitcode.com/cann/ops-nn/issues/11687 ；修复 PR https://gitcode.com/cann/ops-nn/pull/18227 （open，未合入）'
+  behavior: 做 embedding 反向（例如训练词表 embedding）时，如果当前 batch 的 indices 最大值恰好是 255，且走 ACLNN 多核 split 通路，索引 255 对应的那一行梯度会少掉一部分贡献：出现 m 次时丢 min(m,9) 个，m≤8 时整行全丢。接口返回成功、没有日志；只有和 golden 逐行对拍梯度，或发现该 embedding 行长期不更新时才注意到。
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior
+    - detail

@@ -1,0 +1,55 @@
+id: TRN-0854
+legacy_ids: []
+slug: opsmath_sortv2_nonsquare_slice_count_oob
+aliases: []
+title: SortV2 非方阵分核把切片长度当切片总数
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: SortV2 tiling 分核
+  behavior: CalculateCoreNum 计算 smallCoreNum、bigCoreNum、smallCoreDataNum、bigCoreDataNum 时，把除数/被除数写成单条切片长度 sliceLen 而非切片总数。
+effect:
+  objects:
+  - 数值结果
+  - 可用性/进度
+  detail: 对非方阵二维张量执行 SortV2 且 axis=1 时：shape=[100,16] 所有核合计只排前 16 行，其余 84 行未排序；shape=[16,100] kernel 尝试排 100 行，输出 GM 越界写约 6 倍。
+  visibility: 静默错误
+mitigation:
+  detect: 用 [100,16] 与 [16,100] 非方阵、axis=1 的 SortV2 输入，与 numpy/torch sort 逐行比对，并用 mssanitizer memcheck 查输出越界写。
+  fix: 待定（issue 给出 sliceCount=max(1,(axis==0)?dimW:dimH) 替换分核公式的修复方向，截至 2026-12-03 未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/5634
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-math #5634（open，2026-12-02；源码级定位，未附上板实测）：experimental/math/sort_v2/op_host/sort_v2_tiling.cpp 的 CalculateCoreNum（L120-135）中，设备侧 sort_v2.h 把 bigCoreDataNum/smallCoreDataNum 当作每核负责的切片条数（用于推算 startSlice）。Tiling 层计算 workCoreNum 时正确使用了切片总数 (axis==0)?dimW:dimH，但计算 smallCoreNum、bigCoreNum、smallCoreDataNum、bigCoreDataNum 时却把除数/被除数写成了单条切片自身的长度 sliceLen=dims[axis]。只有方阵下 sliceLen 与切片总数相等，缺陷被掩盖。于是 shape=[100,16]、axis=1 时所有核合计只排前 16 行，其余 84 行保持未排序；shape=[16,100]、axis=1 时 kernel 尝试排 100 行，输出 GM 越界写约 6 倍。另 SortV2TilingFunc（L171 附近）的空输入早退分支漏调 SetDataSize(sizeof(SortV2TilingData))，正常路径 GetInputDesc(0)/GetRawTilingData() 未判空。issue 给出的修复是提出 sliceCount=max(1U,(axis==0)?dimW:dimH) 替换分核公式中的 sliceLen，并补齐 SetDataSize 与空指针检查；截至 2026-12-03 未见修复 PR。'
+  source: 'cann/ops-math #5634（open，2026-12-02；含 sort_v2_tiling.cpp L120-171 源码定位与非方阵推演）https://gitcode.com/cann/ops-math/issues/5634'
+  behavior: 对非方阵二维张量做 SortV2 且按 axis=1 排序时，结果会不对：例如 [100,16] 只有前 16 行被排序，其余 84 行保持原序；反过来 [16,100] 会按 100 行去分核，输出缓冲区被越界写，可能踩坏相邻内存。方阵输入碰巧正常，接口不报错；只有和 numpy/torch 的 sort 结果逐行对拍或看到内存异常时才会发现。
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  updates:
+  - date: '2026-12-03'
+    fields:
+    - effect.detail
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior
+    - detail

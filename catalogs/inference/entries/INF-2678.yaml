@@ -1,0 +1,52 @@
+id: INF-2678
+legacy_ids: []
+slug: cann_wqbmmv3_per_group_transposed_view_scale_misread
+aliases: []
+title: WQBMMV3 per-group 转置权重视图读错 scale
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: WeightQuantBatchMatmulV3
+  behavior: per_group 伪量化下实现按 (n, group_count) 读取 antiquantScale，而资料规定形状为 (ceil(k,group_size), n)；weight 转置视图时列分组与 scale 行错配。
+effect:
+  objects:
+  - 数值结果
+  detail: A2/A3 双机实测：x/weight 全 1、两段 rc=0，ND 输出恒 192，ND_T 转置视图输出 128/128/256/256（按 n/gc=32 列分界）；per_channel 对照正确
+  visibility: 静默错误
+mitigation:
+  detect: 同一权重分别以 ND 连续与 ND_T 转置视图下发，与 fp64 手算 64*scale0+64*scale1 对比；groupSize=0 的 per_channel 作对照
+  fix: 待定（issue 2026-12-02 open，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/11752
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn 的 aclnnWeightQuantBatchMatmulV3（底层 WeightQuantBatchMatmulV2 kernel）在 per_group 伪量化叠加 weight 转置视图时静默算错。报告者在 master b69817ac8184c997dd47f09780a0be7eaff20fbf（2026-12-02）复读：资料 matmul/weight_quant_batch_matmul_v2/docs/aclnnWeightQuantBatchMatmulV3.md 规定 antiquantScale 形状为 (ceil(k,group_size), n)，但实现按 (n, group_count) 连续读取，即 scale_flat[2*j+g]；weight 的 view 为 [K,N]、strides {1,K}、storage {64,128} 时列方向分组与 scale 行错配。手算用例 x 全 1、weight 全 1 码点、scale 行 0=1.0/行 1=2.0、k=128、groupSize=64，期望 y[0][j] 恒为 192：ND 连续输出 192，ND_T 输出 128/128/256/256，分界正好在 n/gc=32 列。int8 与 int4 均复现，per_channel（groupSize=0）ND/ND_T 逐元素一致作对照。Atlas A3 910_93 与 A2 910B2 双机同二进制同输出，CANN 9.3.0（A3 为 9.3.0.P009），Linux aarch64。两段接口 ret1=0、ret2=0，无告警；探针含 ND 与 ND_T 两腿、同一份数值只改 strides/storageDim。来源 https://gitcode.com/cann/ops-nn/issues/11752（open，2026-12-02）。
+  source: 2026-12-02 每日扫描（NPU 批次 batch-20261202T230012802448-eom5xqfc）。https://gitcode.com/cann/ops-nn/issues/11752
+  behavior: 在 Ascend A2/A3 上把 per_group 伪量化的 weight 以转置视图传入（模型里权重来自不同布局的 checkpoint 或预处理时很常见），接口两段都返回成功、没有任何告警，但矩阵乘输出整批偏小或偏大：全 1 输入下正确应恒为 192，实际前半列 128、后半列 256，误差远超量化容差。per_channel 调用同一份数据却完全正确，所以单测若只覆盖连续权重或 per_channel 不会发现；只有与 fp64 参考逐元素对比才能看出。
+  trigger_surface: aclnnWeightQuantBatchMatmulV3；per_group（groupSize=64/128 等）+ weight 转置视图（view [K,N]、strides {1,K}、storage {N,K}）；int8/int4 权重、fp16 激活；A3 910_93 与 A2 910B2、CANN 9.3.0
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

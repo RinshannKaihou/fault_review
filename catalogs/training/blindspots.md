@@ -76,3 +76,7 @@
 - [#737](https://gitcode.com/Ascend/msprobe/issues/737)：eager 场景 `F.linear` 反向把 `dx/dW/db` 按 `db、dx、dWᵀ` 错序保存（Qwen3 单步训练 `lm_head` 的 `[320,128]` 权重梯度被存成 `[128,320]` 转置），`torch.broadcast_tensors` 反向只记第一支，异步 `all_reduce` 在两个 rank 都缺输出。
 
 这些是精度对拍工具自身的漏采/错采：dump 缺层、缺梯度或张量错位会让「NPU vs CPU 对拍通过/失败」的结论失真，按口径记盲区不占故障条目。
+
+## B.15 torchtitan SDCReplayer 不覆盖模块自管反向状态，重放梯度乘 (k+1) 且签名不报
+
+`pytorch/torchtitan #6411`（open，2026-11-26）：`torchtitan/observability/sdc_replayer.py` 的 `SDCReplayer` 只快照/恢复/哈希 RNG 状态、已注册 `module._buffers` 和标准 `parameter.grad`。对 host-offload 的稀疏 embedding、外部 FP32 梯度缓冲或自定义 backward 累加器，模块自管状态（如 `self._pending_sparse_grad`）既不重置也不计入 `_signature()`。设 `num_replays=k`：参考执行累加 G，每次重放又累加一份 G，`optimizer.step()` 前变成 `(k+1)G`；`_signature()` 看不到这份状态，`SDCReplayMismatch` 不会触发。CPU 最小复现（`CustomGradModule`，`num_replays=2`）期望 `[2,2,2,2]`，实际 `[6,6,6,6]`，无异常。SparseAdam/Adam 等尺度不变优化器会把 `(k+1)x` 梯度吸收成短跑中约 1e-4 的 loss 漂移，常规测试很难发现。属可靠性工具对自定义反向状态的漏检面，按口径记盲区，不占故障条目。

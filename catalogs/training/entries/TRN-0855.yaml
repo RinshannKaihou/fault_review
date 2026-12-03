@@ -1,0 +1,50 @@
+id: TRN-0855
+legacy_ids: []
+slug: opsnn_embeddingdensegrad_scalefreq_sum_then_scale_inf
+aliases: []
+title: EmbeddingDenseGradV2 频率缩放先求和致梯度 Inf
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: EmbeddingDenseGradV2
+  behavior: scale_grad_by_freq=True 时先在 fp32 累加 count 个 grad 再乘 1/count；grad 接近 dtype 上限且 count>1 时求和先溢出为 Inf，真值本可表示
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: scale_grad_by_freq=True，fp32/bf16 梯度接近上限且同一行累积多次时，反向输出该行 ±Inf；CPU/PyTorch 为有限值。接口不报错，Inf 进入优化器和权重，仅极值输入或逐元素对拍发现。
+  visibility: 数值异常
+mitigation:
+  detect: 用 fp32/bf16 dtype 上限的 grad、count>1、scale_grad_by_freq=True 跑 aclnnEmbeddingDenseBackward，逐行对照 CPU aten；检查 kernel 是否先乘 1/count 再累加。
+  fix: 待定（issue 给出把 1/count 并入每次 Add 的修复方向，截至 2026-12-03 未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/11755
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn #11755（open，2026-12-02；Ascend 950 arch35，CANN 9.3.0）：op_kernel/v35/embedding_dense_grad_v2_regbase.h 的 AddGradPerIndiceVf（约 :405-431）在 scale_grad_by_freq=True 路径中，先用 Add 在 RegTensor<float> 内累加同一索引的 count 个 grad，最后才 Muls(gradResult, gradResult, 1/count)。kernel 累加确为 fp32（CAST_T=float），问题不在精度不足，而在求和与缩放的先后顺序：grad≈dtype 上限、count≥2 时，count×grad 在 fp32 内先溢出为 ±Inf，再乘 1/count 仍是 Inf。torch/aten 的语义是先按 1/count 缩放每个元素再累加，故同样输入得到有限值。8 条 dump 用例覆盖 fp32/bf16 的 ±max grad、count 512/734/786/12~286/约 15 万，ACLNN/GEIR/E2E 均复现；fp16 有一条 -66850 的结果超出 fp16 范围、CPU aten 同为 -Inf，属正常范围差异，不算本缺陷。修复方向：把 Muls(1/count) 前移到每次 Add 之前，或用 fp64 累加；截至 2026-12-03 未见修复 PR。'
+  source: 'cann/ops-nn #11755（open，2026-12-02；含 8 条 dump 用例、fp32/bf16 实测与 aten 对照）https://gitcode.com/cann/ops-nn/issues/11755'
+  behavior: 训练 embedding 时打开 scale_grad_by_freq，如果某些 token 的梯度已经接近 fp32/bf16 的上限、且同一行被累积多次，反向输出的该行会变成 ±Inf；例如 fp32 梯度为 ±3.4028e38、count=512，NPU 返回整行 Inf，而 CPU/PyTorch 返回仍是有限值。接口不报错，Inf 会继续进入优化器和权重；只有在极值输入或逐元素对拍时才发现。
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

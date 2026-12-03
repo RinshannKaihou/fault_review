@@ -1,0 +1,53 @@
+id: INF-2689
+legacy_ids: []
+slug: transformers_flash_attention_ignores_mask_overlays
+aliases: []
+title: Flash Attention 静默丢弃 mask overlay
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 模型定义
+    stack: transformers
+    component: flash_attention_mask
+  behavior: flash_attention_mask 在 FA 路径只返回 padding mask，create_*_mask 的 or/and_mask_function、block_sequence_ids overlay 被直接丢弃，且不报错
+effect:
+  objects:
+  - 隐状态
+  - 输出内容
+  detail: Gemma3 双向图像 mask（#50710）与 MoonshineStreaming 编码器滑窗（#51560）已因此静默错输出，均靠与 SDPA 对拍才发现；当时只能逐模型关 _supports_flash_attn 规避
+  visibility: 静默错误
+mitigation:
+  detect: 同一输入分别走 Flash Attention 与 SDPA/eager，比较 logits 与生成结果；构造需要 overlay 的多模态双向 mask 或滑窗 mask，确认 FA 路径是否抛错
+  fix: PR !51564 open（mask utils 在 FA 下遇 overlay 直接 raise）；#50710/#51560 已按模型单独规避，发布版本未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-02'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/issues/51561
+  kind: github_issue
+relations: []
+original:
+  mechanism: transformers 的 mask 工具在 Flash Attention 路径下只返回 padding mask：create_causal_mask、create_bidirectional_mask、create_sliding_window_causal_mask、create_bidirectional_sliding_window_mask、create_chunked_causal_mask 都接受 or_mask_function、and_mask_function、block_sequence_ids 等 overlay，但 flash_attention_mask 不会把它们合入，也不报错。报告者指出这已经造成两次静默错输出：Gemma3 及其他多模态模型的双向图像 mask（#50710），以及 MoonshineStreaming 的编码器滑窗（#51560）；两次都是靠与 SDPA 输出对拍才发现，修复方式都是逐模型关掉 _supports_flash_attn。当前 EmbeddingGemma（use_bidirectional_attention，FA 已是非因果且窗口对称）与 UnlimitedOcr（prefill overlay，缓存只保留 prefill 和最后窗口）仍在 FA 下传 overlay 但结果碰巧不变。报告者建议在 mask utils 层直接 raise，像 create_chunked_causal_mask 无法满足 chunked pattern 时那样，这样新模型和 remote-code 模型也能被覆盖。来源 https://github.com/huggingface/transformers/issues/51561（open，2026-12-02）；关联 https://github.com/huggingface/transformers/issues/50710、https://github.com/huggingface/transformers/issues/51560；修复 PR https://github.com/huggingface/transformers/pull/51564。
+  source: 2026-12-02 每日扫描（GitHub 7 日窗口；该 issue 于 2026-12-01 首次出现在候选摘要）。https://github.com/huggingface/transformers/issues/51561
+  behavior: 用 transformers 的 Flash Attention 后端跑带 mask overlay 的模型时，overlay 被静默忽略：多模态模型的双向图像 mask 没有生效，图像 patch 可以互看；流式语音模型的编码器滑窗没有生效，attention 跨过窗口。接口不报错、shape 正常，输出仍然通顺，只有和 SDPA 逐元素对拍或看生成质量才会发现图像被当成噪声、长上下文行为异常。已确认 Gemma3 与 MoonshineStreaming 两次实际错输出，其他传 overlay 的新模型和 remote-code 模型同样暴露。
+  trigger_surface: transformers Flash Attention 后端 + create_*_mask 的 or_mask_function/and_mask_function/block_sequence_ids overlay；多模态双向图像 mask、编码器滑窗；Gemma3、MoonshineStreaming 等
+  discovery: 2026-12-02 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-02'
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - effect

@@ -1,0 +1,71 @@
+id: INF-2674
+legacy_ids: []
+slug: custom_kernels_ignore_strided_inputs
+aliases: []
+title: 自定义 kernel 忽略非连续 stride 致错值与越界写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cuda
+    component: 多框架自定义 kernel
+  behavior: 这些 CUDA/Triton kernel 直接用 data_ptr 和打包偏移，不检查 is_contiguous 也不读取真实 stride/offset；非连续切片被按连续布局读写。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: vLLM/sglang/TRT-LLM/FlashInfer 多个 kernel 对 base[:, :128] 等列切片返回错值（max_abs_diff 102–9802），部分越界覆盖切片外内存；部分偏移视图直接 misaligned address。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '多个 issue open（vllm #70375/#70377/#70382/#70758、sglang #53582/#53583、TensorRT-LLM #22992、FlashInfer #10092/#10176/#10177）；统一方向为按 stride 索引或 TORCH_CHECK 拒绝，合入未核实'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-01'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/70375
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/issues/70377
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/issues/70382
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/issues/70758
+  kind: github_issue
+- url: https://github.com/sgl-project/sglang/issues/53582
+  kind: github_issue
+- url: https://github.com/sgl-project/sglang/issues/53583
+  kind: github_issue
+- url: https://github.com/NVIDIA/TensorRT-LLM/issues/22992
+  kind: github_issue
+- url: https://github.com/flashinfer-ai/flashinfer/issues/10092
+  kind: github_issue
+- url: https://github.com/flashinfer-ai/flashinfer/issues/10176
+  kind: github_issue
+- url: https://github.com/flashinfer-ai/flashinfer/issues/10177
+  kind: github_issue
+relations: []
+original:
+  mechanism: 同一轮审计在四个推理栈的多个自定义 CUDA/Triton kernel 中发现同一类缺陷：kernel 启动时直接取 input.data_ptr()/output.data_ptr() 并按「连续、打包」的偏移公式读写，既不检查 is_contiguous()，也不读取 tensor.stride()/storage_offset()。当调用方传入 base[:, :128]、base[::2, :] 这类列/行切片或带非零 offset 的视图时，kernel 会把切片前的 padding 或相邻列当成数据读入，并把结果写到切片边界之外。涉及 vLLM 的 reshape_and_cache(_flash)（忽略 head stride、污染 KV cache）、top_k_per_row_prefill（写切片外并返回错索引）、convert_fp8、fused_pre_fc_norms；sglang 的 ggml_mul_mat_a8/ggml_mul_mat_vec_a8、moe_sum（写出 strided 输出切片之外）；TensorRT-LLM 的 flashinfer_silu/gelu_tanh_and_mul 包装；FlashInfer 的 silu/gelu_and_mul、BatchDecodeWithPagedKVCacheWrapper/BatchPrefill、apply_llama31_rope。修复方向一致：要么按真实 stride 索引，要么在入口 TORCH_CHECK 拒绝非连续/未对齐输入。
+  source: https://github.com/vllm-project/vllm/issues/70375；https://github.com/vllm-project/vllm/issues/70377；https://github.com/vllm-project/vllm/issues/70382；https://github.com/vllm-project/vllm/issues/70758；https://github.com/sgl-project/sglang/issues/53582；https://github.com/sgl-project/sglang/issues/53583；https://github.com/NVIDIA/TensorRT-LLM/issues/22992；https://github.com/flashinfer-ai/flashinfer/issues/10092；https://github.com/flashinfer-ai/flashinfer/issues/10176；https://github.com/flashinfer-ai/flashinfer/issues/10177（均 open；2026-11-27 至 2026-11-30 提交，含最小复现、canary 越界检测与 max_abs_diff）
+  behavior: 把非连续的列切片（如 base[:, :128]）或带 offset 的视图直接传给这些自定义 kernel 时，调用成功、无报错，但输出与连续拷贝的结果差得很远：vLLM convert_fp8/top_k_per_row_prefill 等在错值之外还会覆盖切片外的内存，sglang moe_sum 的 canary 检测到输出切片外被改写（max_abs_diff 102.188），TRT-LLM 的 silu/gelu 包装在 bf16/fp16 下 max_abs_diff 149.9–203.7，FlashInfer 的 gated activation 最高 9802.8；部分非 16B 对齐的 offset 视图直接触发 CUDA misaligned address 并污染 context。连续拷贝后同一调用全部正确。
+  trigger_surface: vLLM/sglang/TensorRT-LLM/FlashInfer 的对应自定义 kernel；输入或输出是列切片、行切片、带 storage_offset 的视图，或非 16B 对齐的 offset 视图；连续张量不触发。
+  discovery: 2026-12-01 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-01'
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

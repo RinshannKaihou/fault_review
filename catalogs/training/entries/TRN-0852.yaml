@@ -1,0 +1,59 @@
+id: TRN-0852
+legacy_ids: []
+slug: opsnn_rmsnormgrad_arch35_small_rows_dgamma_oob
+aliases: []
+title: RmsNormGrad arch35 小行数 dgamma 折叠窗口越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: RmsNormGrad dgamma 队列
+  behavior: arch35 全量加载路径用固定 8 行折叠窗口，dgamma 队列却只按 rowsPerUB+1 行分配；rows=3/5/6 时窗口越界读写同一 TQue 另一 slot 的未分配 UB
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: rows=3/5/6 时 dgamma 折叠窗口分别越界 256/128/64 个 float（最高 1KB），写入落到另一 slot 的未分配 UB；属静默越界读写，dgamma 与参考不符，只有逐元素对拍梯度或训练收敛异常时才暴露。
+  visibility: 静默错误
+mitigation:
+  detect: 用 rows=3/5/6 等非 2 的幂小行数跑 RmsNormGrad arch35，dump dgamma 与 FP64/CPU 参考逐元素比对，并用 mssanitizer memcheck 查 UB 越界读写。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/pull/18344 （open，2026-12-02）把 dgamma 队列缓冲补齐到 max(rowsPerUB+1, 8) 行；修复后上板 kernel ST 48/48 PASS，未合入、未发布。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/11795
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/pull/18344
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'cann/ops-nn #11795（open，2026-12-02；Ascend 950PR/950DT，arch35，CANN 9.3.0）：RmsNormGrad 的 dgamma 全量加载+补零尾块路径（tiling key 7000/7010）中，reduceSumCompressedBy8WithPad 使用固定 8 行折叠窗口（8×vlFp32=512 个 float），而 dgammaQueue_/dgammaQueue1_ 只按 (rowsPerUB_+1) 行分配。行数为 3/5/6（非 2 的幂且小于 8）时，折叠窗口读写 [256,512)、[384,512)、[448,512)，而对应 Tensor 分别只有 256/384/448 个 float，越界 256/128/64 个 float；写入落到同一 TQue 另一 slot 的未分配 UB，属静默越界读写。正常 rows≥8 路径不受影响。修复 PR !18344（open，2026-12-02）将缓冲补齐到 max(rowsPerUB_+1,8) 行，修复后上板 kernel ST 48/48 PASS、本地 CI 双平台通过；尚未合入或发布。'
+  source: 'cann/ops-nn #11795（open，2026-12-02；含 rows=3/5/6 越界大小与 tiling key 7000/7010 源码定位）https://gitcode.com/cann/ops-nn/issues/11795 ；修复 PR https://gitcode.com/cann/ops-nn/pull/18344 （open，未合入）'
+  behavior: 在 Ascend 950（arch35）上用 RmsNormGrad 对 rows=3/5/6 的小行数输入做反向时，dgamma 结果与参考不符，作业不报错、两段接口都返回成功；mssanitizer 可见 dgamma 队列折叠窗口越界读写 64–256 个 float（最高 1KB）。正常行数≥8 不触发，只有逐元素对拍 gamma 梯度或观察到训练异常时才会发现。
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  updates:
+  - date: '2026-12-03'
+    fields:
+    - effect.detail
+  audit:
+    round: daily-audit-2026-12-03
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail
