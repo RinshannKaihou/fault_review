@@ -1,0 +1,61 @@
+id: TRN-0861
+legacy_ids: []
+slug: openrlhf_dpo_preprocess_collapses_pair_to_identical
+aliases: []
+title: OpenRLHF DPO 预处理按字符切分抹掉偏好差异
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 数据管线
+    stack: openrlhf
+    component: RewardDataset.preprocess
+  behavior: RewardDataset.preprocess_data 按 generation prompt 的字符长度切分完整对话再拼 token；Qwen3.5 模板注入空 thinking 块使 prompt 提前分叉，响应差异被覆盖。
+effect:
+  objects:
+  - 训练样本流
+  - 训练信号
+  detail: 在 Qwen3.5 模板启用 apply_chat_template 的非截断场景，chosen/rejected 仅推理内容不同，预处理后 chosen_ids 与 rejected_ids 相同，响应差异被字符长度切分覆盖，偏好对静默退化成相同输入；训练不报错、loss 照常下降。
+  visibility: 静默错误
+mitigation:
+  detect: 比较 RewardDataset 产出的 chosen_ids 与 rejected_ids 是否完全相同；渲染完整对话保留 6*7/6+7 作对照
+  fix: 待定（issue 评论指出 sft_dataset.py 的 [len(prompt):] 切片有同样假设；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/OpenRLHF/OpenRLHF/issues/1464
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0181
+pattern: PAT-TRN-0015
+original:
+  mechanism: 'OpenRLHF/OpenRLHF #1464（2026-11-30，open，main 83b31ec、Transformers 5.22.2、Qwen3.5-0.8B tokenizer revision 2fc06364715b967f1860aea9cf38778875588b17）。RewardDataset.preprocess_data 先 apply_chat_template(add_generation_prompt=True) 得到 prompt 字符串，再用它的字符长度去切分同样渲染出的 chosen/rejected 完整对话，最后按 token 重组。Qwen3.5 的模板会在 generation prompt 中插入一个空的 thinking 块，使 prompt 与完整对话在 reasoning 之前就分叉；切分点落到错误位置，重组时把响应的一部分覆盖掉。复现中 chosen 的 reasoning 是 6*7、rejected 是 6+7，长度都远小于 max_len，预处理后 chosen_ids.equal(rejected_ids) 打印 True，解码响应只剩 ''>\n\n42<|im_end|>''；直接渲染两条完整对话仍保留 6*7 与 6+7。另用独立 prompt 列、每条响应一条 assistant message 也能复现。评论指出 sft_dataset.py 使用同样的 apply_chat_template + [len(prompt):] 切片，可能存在同源假设。与 TRN-0183（独立截断造相同偏好对）、TRN-0186（extract_prompt 切分差一位）同属偏好对构造缺失边界校验，但本条是 prompt 字符长度与 token 渲染分叉导致的覆盖。'
+  source: https://github.com/OpenRLHF/OpenRLHF/issues/1464 （open，2026-11-30，含 Qwen3.5 tokenizer 最小复现；2026-12-01 评论补充 sft_dataset.py 同源切片）
+  behavior: DPO 数据里明明 chosen/rejected 的推理过程不同，训练却不报错、loss 也照常下降；把 RewardDataset 产出的 chosen_ids 与 rejected_ids 打出来会发现两者完全相同（打印 True），响应差异在模板注入空 thinking 块后被字符长度切分覆盖，偏好对静默退化成相同输入。
+  trigger_surface: OpenRLHF main 83b31ec + --data.apply_chat_template + Qwen3.5 模板（generation prompt 注入空 thinking 块）；max_len 足够、非截断场景
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  updates:
+  - date: '2026-12-04'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

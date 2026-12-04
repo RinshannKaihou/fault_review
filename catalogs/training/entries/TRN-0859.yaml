@@ -1,0 +1,61 @@
+id: TRN-0859
+legacy_ids: []
+slug: megatron_expert_bias_counted_after_token_drop
+aliases: []
+title: MoE 容量限制或填充下 expert bias 更新异常
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: megatron-lm
+    component: TopKRouter expert_bias
+  behavior: TopKRouter 在 token 丢弃后才统计每专家 token 数；drop-and-pad 下每专家计数都等于 capacity，expert bias 更新恒为 0。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  - 训练轨迹
+  detail: 开 --moe-expert-capacity-factor 与 --moe-pad-expert-input-to-capacity 时 expert bias 更新恒 0、负载均衡失效；不 pad 时计数被截到 capacity，冷专家 bias 被错误压低。loss 正常、无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 打印 local_tokens_per_expert 与 get_updated_expert_bias 的更新量；drop-and-pad 下更新量不应全 0
+  fix: 待定（issue open，未见修复 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/9962
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'NVIDIA/Megatron-LM #9962（2026-12-01，open，main 3061c957a）。TopKRouter.routing() 在 apply_router_token_dropping() 之后才统计 local_tokens_per_expert，而 aux-loss-free 的 get_updated_expert_bias() 用该计数与均值比较来更新 expert_bias。开启 --moe-expert-capacity-factor 与 --moe-pad-expert-input-to-capacity（drop-and-pad，per-layer MoE CUDA graph 需要）时，每个专家都被补到 capacity，计数变成 [capacity]*E，bias 更新量恒 0；只开 capacity、不 pad 时计数被 clip 到 capacity，原本高负载专家与低负载专家无法区分，冷专家 bias 会被错误压低。issue 用 16 token、4 专家、topk=2、capacity factor=1.0 的单元复现：capacity=None/pad=False 时 counts [14,10,7,1]、更新 [-1,-1,1,1]；capacity=1.0/pad=False 时 [8,8,7,1]、更新 [-1,-1,-1,1]；capacity=1.0/pad=True 时 [8,8,8,8]、更新 [0,0,0,0]，期望三种情况都按自然 top-k 选择计数。aux loss 已在 #1513 之后改为统计自己的 top-k map，expert bias 这条计数路径被漏掉。'
+  source: https://github.com/NVIDIA/Megatron-LM/issues/9962 （open，2026-12-01，含 1×H100 复现脚本与输出）
+  behavior: 用 drop-and-pad（per-layer MoE CUDA graph 需要）训练时，expert bias 从第一步起就不再变化，负载均衡完全停摆；路由继续把 token 集中到少数专家，吞吐/显存看似稳定、loss 不报错，只有打印 local_tokens_per_expert 才能看到每个专家都恰好 capacity。只开 capacity 不 pad 时 bias 朝错误方向走，冷专家被进一步压低。
+  trigger_surface: Megatron-LM main 3061c957a；moe_router_enable_expert_bias=True + moe_expert_capacity_factor + moe_pad_expert_input_to_capacity（drop-and-pad）
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 模型权重
+        to: 数值结果
+    rewritten:
+    - title
+    uncertain:
+    - detail

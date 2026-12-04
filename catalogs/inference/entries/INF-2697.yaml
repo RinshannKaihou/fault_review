@@ -1,0 +1,50 @@
+id: INF-2697
+legacy_ids: []
+slug: qfa_max_seqlen_no_shape_check
+aliases: []
+title: QFA/QFMLA max_seqlen 与 shape 不符致漏算或越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: QFA/QFMLA tiling
+  behavior: 非 TND 且未传 seqused_q/kv 时，tiling 不校验 max_seqlen_q/kv 与张量 S 维一致；metadata 按 max_seqlen 分核、kernel 按 shape 计算，两者错配。
+effect:
+  objects:
+  - 数值结果
+  - 可用性/进度
+  detail: 非 TND 且未传 seqused_q/kv 时，max_seqlen_q/kv 与张量 S 维不一致：偏大可能越界访存、aicore timeout 或偶发 hang；偏小正常返回但部分 S 行不计算，结果静默缺失；接口不报参数错误。
+  visibility: 静默错误
+mitigation:
+  detect: BSND 非 TND、不传 seqused_q，构造 max_seqlen_q 大于/小于 q.shape[S] 的用例，比较输出行覆盖与参考；同时监控 aicore timeout 和越界访存。
+  fix: issue open；建议仅在 seqused_* 未提供时于 tiling seq-len checker 增加 Q/KV 一致性校验（未核实修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9291
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: ops-transformer 的 quant_flash_attn（qfa）/ quant_flash_mla（qfmla）在非 TND 布局且未传入 seqused_q（qfmla 的 KV 侧未传 seqused_kv）时，tiling 对 max_seqlen_q/max_seqlen_kv 与实际张量 shape 的 S 维没有任何一致性校验。这两个值在两个环节被不同地使用：metadata（AICPU 分核，SectionStreamK / IFA split）用 max_seqlen_q/kv；主 kernel 的 qSeqUsedParser_/kvSeqUsedParser_ 在没有 tensor 时回退 defaultVal，用 constInfo_.s1Size/s2Size（张量 shape 的 S/S2 维）。当 max_seqlen_q > shape S 时，metadata 切出 kernel 并不存在的 M 块，kernel 收到越界 gS1Cur 后执行 info.actMSize = gS1Size - gS1Cur*mBaseSize，uint64 无符号下溢到约 43 亿，随后按此计算 stride 和循环次数，导致越界访存或 aicore timeout，表现为偶发 hang；当 max_seqlen_q < shape S 时，metadata 切分过少，部分 S 行永远不会被计算，结果静默缺失且无报错。qfa 用 BSND、q shape [1,128,1,128]、max_seqlen_q=256（未传 seqused_q）复现；qfmla 用 q shape [1,8,8,576]、max_seqlen_q 传 8/16/7 均静默接受并返回相同形状。修复建议在 tiling 的 seq-len checker 中、仅在 seqused_* 未提供时增加校验。来源 https://gitcode.com/cann/ops-transformer/issues/9291（open，2026-12-03）。
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/cann/ops-transformer/issues/9291
+  behavior: 使用者在 Ascend 上调用 qfa/qfmla 做量化 FlashAttention，传入 BSND 布局、不传 seqused_q/kv，却把 max_seqlen_q 或 max_seqlen_kv 填成与张量 S 维不一致的值（推理框架里从配置或上界推导时很常见）。当上界偏大，算子可能偶发卡死或越界访存，日志里只有 aicore timeout，极难定位；当上界偏小，算子正常返回，但一部分 query 行根本没被计算，输出里出现整段未更新的值或结果缺失。两种情况下接口都不报参数错误，只有逐行与参考比对或覆盖不同 max_seqlen 才能发现。
+  trigger_surface: aclnnQuantFlashAttn/aclnnQuantFlashMla；非 TND 布局；未提供 seqused_q/seqused_kv；max_seqlen_q/kv 与张量 S 维不一致；Atlas A2/A3/950 等支持 qfa/qfmla 的产品
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

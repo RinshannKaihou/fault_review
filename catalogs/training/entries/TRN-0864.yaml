@@ -1,0 +1,54 @@
+id: TRN-0864
+legacy_ids: []
+slug: ops_transformer_moonep_combine_bwd_premultiply_grad
+aliases: []
+title: MoonEP 反向 combine 预乘致 grad×grad
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MoonEP combine buffer
+  behavior: EP≥16 的 combine 预乘分支把 hidden_nvsh 与 route_weights_nvs 相乘后再求和；反向传入的 route_weights_nvs 是梯度 gather 副车，kernel 契约应为纯 K-sum。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  - 训练轨迹
+  detail: EP≥16（16P/32P）反向 combine 时 g_x 被写成 Σ g_h·g_w 而非 Σ g_h；g≡1 时输出从 K 变成权重行和，量级级错值，污染该 MoE 层以下所有权重梯度。
+  visibility: 静默错误
+mitigation:
+  detect: 反向输入 g≡1 时检查 combine 输出是否等于 K（纯 K-sum）；跨 R=15/16 边界对拍同一调用
+  fix: 建议删除公开 combine 与 _combine_cached 两处 EP≥16 预乘分支（issue 内建议，未见 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9290
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer #9290（2026-12-03，open）。mc2/moonep/op_dsl/moonep_buffer.py 的 _combine_cached 在 route_weights_nvs 非空且 rank_size>=16 时执行 combine_input = hidden_nvsh.float() * route_weights_nvs.unsqueeze(1)；该分支在 EP>=16（16P/32P）训练的反向 combine（dispatch 反向）中被命中：hidden_nvsh 装 hidden 梯度、route_weights_nvs 装 router 权重梯度（gather 副车），于是产出 Σ_k g_h·g_w 而不是契约要求的纯 K-sum Σ_k g_h，量级级错值。moe_ep combine 全历史/全变体均为纯搬运+weights gather 副车（moe_ep_combine_epilogue.h 纯 Add；test_moonep_plan.py 注释明确“算子内不乘 router weight”），moonep-kimi-gpu 的 api.py 也写明 combine fwd/bwd 均为 K-sum、route_weights_nvs 与方向无关。引入链：cannbot-dsl 593aa8b77（2026-11-20）把 16P 前向的“未加权和”误归因为 kernel 缺陷，加预乘并门控 rank_size>=16；e564ac263（!501）复制进 _combine_cached 时无方向判定，反向静默命中。torchtitan-npu 的 ascendc/moonep.py 反向 dispatch 传 grad_weights（gather-only 意图），EP>=16 下每个 MoE 层的 g_x 被污染并毒化其下所有层权重梯度；8P（<门控）未暴露。测试盲区：A15 只断言 shape，test_precision.py:289 的 docstring 声称验证 Σ(recv_y×w) 但断言体只有 shape/finite/值域。'
+  source: https://gitcode.com/cann/ops-transformer/issues/9290 （open，2026-12-03，含 EP16 反向 combine 复现脚本与判别式）
+  behavior: EP≥16 的 MoonEP 训练不报错，loss 也继续走；但每个 MoE 层反传的 hidden 梯度被乘上了 router 权重梯度再求和，正确值应是纯 K-sum，量级完全对不上。8P 以下不触发，升级到 16P/32P 后整网权重梯度被污染，只能靠“g≡1 时输出应等于 K”的探针发现。
+  trigger_surface: cann/ops-transformer master + MoonEP EP>=16（16P/32P）+ 反向 combine 传 route_weights_nvs；torchtitan-npu ascendc/moonep.py 集成路径
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: 并行切分
+        to: 算子/内核

@@ -1,0 +1,56 @@
+id: INF-2705
+legacy_ids: []
+slug: flashinfer_onlinesoftmax_isinf_positive_inf_skip
+aliases: []
+title: OnlineSoftmax 判 isinf 致 +inf 分块被跳过
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: flashinfer
+    component: sampling.cuh softmax
+  behavior: 归约时检查 isinf(block_max) 而非 block_max == -inf，把 +inf 当成空块跳过；含 +inf logit 的 chunk 不参与归一化。
+effect:
+  objects:
+  - 输出分布
+  detail: FlashInfer 0.7.6/L40：logits 含 +inf 时返回 +inf 或未归一化概率，而非将含 +inf logit 的 token 概率置 1、其余置 0；调用方拿到非法分布后可能采样到错误 token、抛异常或产生 NaN。
+  visibility: 数值异常
+mitigation:
+  detect: 构造若干 logit 为 +inf、其余有限的采样输入，检查输出是否为合法概率分布（该 token=1、其余=0），与 CPU softmax 对拍，并覆盖 +inf 落在不同 chunk。
+  fix: issue open，未给 PR/发布版本
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/issues/10324
+  kind: github_issue
+relations: []
+original:
+  mechanism: FlashInfer 0.7.6（commit ebf047a43bf84a2d0a635d25c697b51f4addded9，L40/SM89，CUDA 12.8）的 sampling.cuh 中 OnlineSoftmax 在分块归约时用 isinf(block_max) 判断是否跳过该块，而正确的空块判据应是 block_max == -inf。这样任何 block_max 为 +inf 的 chunk 都会被当成空块跳过，不参与 max/sum 归一化；最终概率返回 +inf 或未归一化值，而不是把含 +inf logit 的 token 概率置 1、其余置 0。问题只影响含 +inf logit 的采样路径，普通有限 logits 正常。来源 https://github.com/flashinfer-ai/flashinfer/issues/10324（open，2026-12-03）。
+  source: 2026-12-03 每日扫描（GitHub 已认证检索）。https://github.com/flashinfer-ai/flashinfer/issues/10324
+  behavior: 使用者在 FlashInfer 的采样路径里遇到含 +inf 的 logits（例如 mask 后未初始化、除零或自定义 logits processor 产生无穷），OnlineSoftmax 会把 +inf 分块当空块跳过，返回 +inf 或没有归一化的概率。调用方拿到非法分布后可能采样到错误 token、抛异常或产生 NaN；有限 logits 的常规请求完全正常，所以只有特殊输入或边界用例才会暴露，排查时容易怀疑上游 logits 而不是采样 kernel。
+  trigger_surface: FlashInfer sampling.cuh OnlineSoftmax；logits 含 +inf；FlashInfer 0.7.6/L40，其他版本未核实
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 解码/采样
+    rewritten:
+    - detail

@@ -1,0 +1,50 @@
+id: INF-2695
+legacy_ids: []
+slug: viewcopy_int4_packed_offset_int4_index
+aliases: []
+title: ViewCopy 连续直写把 INT32 偏移当 INT4 元素致错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: l0op::ViewCopy 连续分支
+  behavior: 连续分支省掉拷贝，保存目标整块首地址并把视图偏移 8 原样下发；框架按原始结果的 INT4 类型解释该偏移，算成 4 字节而非 32 字节，写入起点前移。
+effect:
+  objects:
+  - 数值结果
+  detail: 950DT/CANN 9.2.0：RmsNormQuantV3 的 INT32[4,16] 输出视图 offset=8 应写 8~71，实际完整序列写在 1~64，视图外 1~7 被改写；非连续 stride=[24,1] 对照 64/64 正确。
+  visibility: 静默错误
+mitigation:
+  detect: 给打包 INT32 输出建 offset>0 的连续视图与带行间隙的非连续视图，回读整块存储核对写入起点、目标值和视图外 canary；同时覆盖 V1/V3。
+  fix: '报告中建议连续直写与显式拷贝绑定同一首元素地址，执行器复用时按当次目标重绑；关联 PR #16680（合入状态未核实）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/5699
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'Ascend950DT（Ascend950DT_9592）、CANN 9.2.0。aclnnRmsNormQuantV3 请求打包 INT32 输出时，kernel 内部按 INT4 量化、每 8 个 INT4 占 1 个 INT32，调用方给内部结果建 INT32 视图后调用 l0op::ViewCopy(src, y, executor)。源 src 是连续 INT32[4,16]、视图偏移 0；目标 y 是用户 INT32[4,16]、视图偏移 8（希望从整块首地址后 32 字节开始写）。ViewCopy 连续分支（conversion/contiguous/op_host/op_api/contiguous.cpp:685）省掉实际拷贝，让量化 kernel 直接写用户内存：它保存目标整块内存首地址，又把偏移数值 8 原样记到共享存储；框架（opbase common_types.cpp:414）下发 kernel 输出地址时按原始结果的 INT4 类型解释 8，算成 4 字节，正好对应板上观察到的 INT32 下标 1。非连续分支（contiguous.cpp:707）读取目标的形状、步长和偏移，所以 stride=[24,1] 的对照 64/64 正确。连续 offset=0 也正确；显式拷贝也正确。V1 的连续打包输出在同一台 950 上复现相同现象。来源 https://gitcode.com/cann/ops-math/issues/5699（open，2026-12-03），并引用 #10471 的 950PR 复现与 PR #16680。'
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/cann/ops-math/issues/5699
+  behavior: 使用者在 Ascend 950 上跑 INT4 量化 + 打包 INT32 输出的算子（RmsNormQuantV3、V1 的连续打包输出），如果输出张量带非零 storage offset，结果会从错误的下标开始写：本该从第 8 个 INT32 开始，实际从第 1 个开始，前面 7 个 INT32 被覆盖，用户视图内的值整体错位。两段式接口都返回成功，没有报错，只有逐下标核对整块存储或看视图外数据被改写才会发现；同样的输入改成非连续视图（每行留间隙）反而完全正确。
+  trigger_surface: l0op::ViewCopy 连续直写分支；目标 INT32 打包视图 offset>0 且连续；aclnnRmsNormQuantV3 等 INT4 量化打包输出；Ascend950DT/CANN 9.2.0，V1 同现象
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

@@ -32,3 +32,9 @@
 - [cann/ops-nn #11699](https://gitcode.com/cann/ops-nn/issues/11699)：`BatchNormGradExt2` 的 golden dx 参照精度不足，dx 逐元素链多一次舍入；按该 golden 对拍会把正确实现判错。
 - [cann/ops-nn #11757](https://gitcode.com/cann/ops-nn/issues/11757)：`aclnnConvolutionBackward` 部分用例运行失败，属用例/环境问题，未见算子静默错误证据。
 - [cann/ops-math #5635](https://gitcode.com/cann/ops-math/issues/5635)：`ConcatV2` 融合测试在 NDEBUG 下跳过图操作，测试跑通不代表图路径被验证；[#8468](https://gitcode.com/cann/ops-math/merge_requests/8468) 修复该测试。
+
+## IB.5 2026-12-03 批次新增的监控/精度工具盲区
+
+- [Ascend/msprobe #744](https://gitcode.com/Ascend/msprobe/issues/744)：`precision="high"` 且 Tensor 为 BF16 时本应升精到 FP32 再算 mean/norm，实际直接跳过，精度对比的统计量缺失；属监控数据缺口，不能据此判断模型计算已损坏。
+- [Ascend/msprobe #743](https://gitcode.com/Ascend/msprobe/issues/743)：配置热更新按 `(mtime_ns, size)` 判重，等长改写会静默漏检；包内默认 `config.json` 缺失时仅传参构造 `PrecisionDebugger` 直接抛异常。
+- [Ascend/msprobe #741](https://gitcode.com/Ascend/msprobe/issues/741)：`dump_enable` 动态启停非幂等，每次热更新重复 patch 全局方法，Megatron micro-step 计数漂移、配置写坏时 hook 层数无上限叠加；属采集侧自身状态污染。

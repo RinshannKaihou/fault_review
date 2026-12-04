@@ -1,0 +1,55 @@
+id: TRN-0860
+legacy_ids: []
+slug: msswift_contiguous_cp_sequence_logp_boundary
+aliases: []
+title: ms-swift 连续 CP 下序列 logp 汇总串样本
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: ms-swift
+    component: rlhf_mixin.get_logps
+  behavior: get_logps 与 DPO 的 RPO 边界用 cu_seqlens//cp_size 映射 packed 序列；该式只对 zigzag CP 成立，contiguous CP 下相邻样本 logp 互相混入。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  - 模型权重
+  detail: padding_free + cp_partition_mode='contiguous' + CP>1 时，chosen/rejected 的序列 logp 相互混入，DPO loss 静默错误；首步 loss≈ln2 的 sanity check 因 policy/ref 同错而照样通过。
+  visibility: 静默错误
+mitigation:
+  detect: CP>1 与 CP=1（或 zigzag）的序列级 logp 对拍；检查 contiguous 模式的 cu_seqlens 映射是否用 cp_rank*local_len 偏移
+  fix: 作者称将提 PR 增加 get_local_cu_seqlens_cp（contiguous 用 (cu_seqlens-cp_rank*local_len).clamp；未见 PR，未核实）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10678
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'modelscope/ms-swift #10678（2026-12-03，open，main d4f07f6/765c84f）。Megatron RLHF/DPO 在 padding_free packing、context_parallel_size>1 且 cp_partition_mode=''contiguous''（DeepSeek-V4 hybrid 等要求）时，MegatronRLHFTrainer.get_logps(per_token=False) 与 MegatronDPOTrainer.loss_func 的 RPO chosen-token 边界仍把 packed cu_seqlens 映射为 cu_seqlens//context_parallel_size。该映射只对 zigzag CP 成立：zigzag 下每个样本被切分到所有 rank，而 contiguous 下 rank r 持有扁平 packed 序列的连续区间，于是 chosen 与 rejected（或其他相邻样本）的序列 logp 被相互求和。首步 loss≈ln2 的常见 sanity check 不敏感，因为 policy 与 reference 被同样混合。影响同一文件族：swift/megatron/trainers/rlhf_mixin.py、dpo_trainer.py 的 RPO 边界、trainer.py 的 _compute_channel_loss 指标；KTO 的 _get_kto_length 仍用 cu_seqlens_q[-1]//cp_size，可能另需检查。#10071 只修了 per-token 路径（reconstruct_tensor_cp），未覆盖序列求和路径。'
+  source: https://github.com/modelscope/ms-swift/issues/10678 （open，2026-12-03，含无需 GPU 的最小逻辑复现说明）
+  behavior: Megatron DPO/RLHF 在 contiguous CP 下训练不报错，首步 loss 仍接近 ln2，看起来正常；但 chosen 与 rejected 的序列级 logp 被相邻样本污染，偏好损失从第一步起就是错的，训练越久策略越偏，常规 sanity check 完全抓不到。
+  trigger_surface: ms-swift main d4f07f6；Megatron + padding_free packing + context_parallel_size>1 + cp_partition_mode='contiguous'；DPO/RPO/KTO 序列 logp
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem

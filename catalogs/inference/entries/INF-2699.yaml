@@ -1,0 +1,55 @@
+id: INF-2699
+legacy_ids: []
+slug: unique_consecutive_multicore_userworkspace_missing
+aliases: []
+title: unique_consecutive 多核计数缓冲落系统保留区
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: unique_consecutive 多核
+  behavior: kernel 已算 GetUserWorkspace(workspace) 却仍把原始 workspace 传入多核 Init，跨核计数从偏移 0 读写，与 Tiling 声明的 sysWorkspaceSize_ 重叠。
+effect:
+  objects:
+  - 数值结果
+  - 可用性/进度
+  detail: Ascend950 arch35：GetLibApiWorkSpaceSize() 预留 16MB 系统区，被跨核计数缓冲覆盖后可破坏计数或库调用，表现为 unique_consecutive 结果异常或 hang；单核与空 tensor 路径不受影响。
+  visibility: 静默错误
+mitigation:
+  detect: 多核（tiling key 20/21/22）大输入重复运行，检查唯一值序列与计数；与先 SetSysWorkspace 再 GetUserWorkspace 的修正版对照；用 msSanitizer 查系统保留区读写。
+  fix: issue open；建议多核路径先 SetSysWorkspace(workspace) 再以 GetUserWorkspace 结果传入 Init，单核/空 tensor 的 workspace[0] 声明为 0（未给 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/11891
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-1632
+pattern: PAT-INF-0227
+original:
+  mechanism: ops-nn 的 unique_consecutive 多核 Kernel 已经算出 usrWorkspace=GetUserWorkspace(workspace)，但仍把原始 workspace 指针传入 createAndRunKernel；多核 Init 又直接把该指针作为 coreCollectWorkspaceGm_ 基址，从偏移 0 起读写跨核计数数据。Tiling 侧却把 workspace[0] 声明为 sysWorkspaceSize_（GetLibApiWorkSpaceSize()）+ coreWorkSpace_，即用户段本应从基址后 sysWorkspaceSize_ 处开始。该布局使跨核计数缓冲落入平台保留的 system workspace 区间：arch35 上 GetLibApiWorkSpaceSize() 预留 16MB，大于 0 时就会与平台/库使用重叠，可能破坏跨核计数或库调用，表现为结果异常或 hang。单核路径与 666 空 tensor 路径不使用 workspace，不受影响。报告建议先 SetSysWorkspace(workspace) 再以 GetUserWorkspace 结果传入多核 Init，与同仓同类算子做法一致；tiling 侧单核/空 tensor 的 workspace[0] 声明为 0。证据为 Ascend950 源码分析，未给上板日志或复现。来源 https://gitcode.com/cann/ops-nn/issues/11891（open，2026-12-03）。
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/cann/ops-nn/issues/11891
+  behavior: 使用者在 Ascend950 上用 unique_consecutive 处理多核大张量（tiling key 20/21/22）时，跨核计数缓冲被放在平台保留的 system workspace 区，而不是 Tiling 声明的用户段起点。结果是算子可能偶发返回错误的不重复值序列或计数，也可能直接 hang；没有报错、没有 NaN，单核或空 tensor 输入又完全正常，所以常规小用例查不出来。只有多核大 shape 重复跑、或对照修正后的 workspace 基址，才能看到差异。
+  trigger_surface: unique_consecutive 多核路径（tiling key 20/21/22）；Ascend950/arch35；GetLibApiWorkSpaceSize()>0（预留 16MB）；大输入重复执行
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  updates:
+  - date: '2026-12-04'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

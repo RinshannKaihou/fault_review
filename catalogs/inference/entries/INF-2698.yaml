@@ -1,0 +1,63 @@
+id: INF-2698
+legacy_ids: []
+slug: mc2_dispatch_ready_flag_stale_slot
+aliases: []
+title: MC2 Dispatch 就绪标志后仍读到旧返回槽位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: cann
+    component: MC2 Dispatch A5
+  behavior: 发送端先写 peer 数据、SyncAll 后写 8 个 int32 就绪标志；A5 接收端看到标志后首次读同一 peer window 仍拿到上一轮值，同一次调用重读才更新。
+effect:
+  objects:
+  - 数值结果
+  - 跨请求/跨样本数据
+  - 可用性/进度
+  detail: 16机A5/128 rank：接收端看到就绪标志后首次读到旧槽位3，最终值为4；若Combine按旧槽位回传，真正等待该槽位的消费端就会一直等，表现为跨机MoE偶发卡住或结果写错位置；单次回放经常通过，整批数据重读15次后同一地址才变为4，需多次重读才复现。
+  visibility: 不可复现
+mitigation:
+  detect: 跨机 dispatch 回放：记录每轮 [source rank, token, slot]，接收端看到就绪标志后立即读 peer window 并与发送端最终值比对；整批重复读取检查同一地址是否变化。
+  fix: issue open（询问当前时序写法是否正确）；报告附 probe patch 与 16 机回放脚本，未见修复 PR/发布版本
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9289
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'ops-transformer 的 MoeDistributeDispatchV2 在 A5 跨机场景：发送端先 FillTriple(row, token, topKSlot) 把 [来源 rank, token, 槽位] 写进 peer 窗口，DataCopyPad 到 peerB.data[rowOffset]，PipeBarrier<PIPE_ALL>()、SyncAll<true>() 后由 rank 96 的一个核写 peerB.status[expert][A] 的 8 个 int32 就绪标志；接收端 WaitStatusA5 轮询标志，再 WaitDispatchClearStatus、SyncAll，然后 LocalWindowCopy 首次读取 localWindow[rowOffset]。在 Ascend950DT、CANN 9.2.1、HDK 25.1.rc3 的 16 机 A5/128 rank 上观察到：rank 12 看到就绪标志后，首次读到的返回槽位号是旧值 3，而发送端最终写的是 4；整批数据重读 15 次后同一地址才变为 4。报告中给出 probe patch 与 mc2_peer_window_replay.py，正常输出 PASS，问题输出 first/final route changed: receiver=12 replay=… source=96 expert=25 half=1 first=[96,2,3] final=[96,2,4] batch_retries=15。问题受时序影响，单次回放可能通过。报告的核心疑问是上述“先数据、SyncAll、再标志”的写法能否保证就绪标志与数据之间的时序；未给出根因结论或修复 PR。来源 https://gitcode.com/cann/ops-transformer/issues/9289（open，2026-12-03）。'
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/cann/ops-transformer/issues/9289
+  behavior: 使用者在 Ascend950DT 的 16 机 A5 集群上跑 MC2 MoE Dispatch/Combine：发送端已经写好 token 数据并置了就绪标志，接收端也看到了本轮标志，但第一次读 peer 窗口仍拿到上一轮的返回槽位号。若 Combine 按旧槽位回传，真正等待该槽位的消费端就会一直等，表现为跨机 MoE 偶发卡住或结果写错位置；单次回放经常通过，必须整批重读多次才复现，现场很难把它和普通网络抖动区分开。
+  trigger_surface: ops-transformer MoeDistributeDispatchV2/MC2；A5（Ascend950DT）跨机 128 rank；先写 peer 数据、SyncAll、再写就绪标志的时序；CANN 9.2.1/HDK 25.1.rc3
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 跨请求/跨样本数据
+        to: 数值结果
+      visibility:
+        from: 静默错误
+        to: 不可复现
+    rewritten:
+    - detail
+    uncertain:
+    - subsystem

@@ -1,0 +1,49 @@
+id: INF-2694
+legacy_ids: []
+slug: wqbm_epsilon_identity_antiquant_skip
+aliases: []
+title: WQBMM 用 float epsilon 判等省略反量化致全零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: WQBMM M>64 路径
+  behavior: M>64 路径用 FLOAT32 epsilon 判断 antiquantOffset≈0 / antiquantScale≈1 并省略 Add/Muls；小偏移被大 scale 放大，接近 1 的 scale 改变 FP16 舍入。
+effect:
+  objects:
+  - 数值结果
+  detail: 910C/CANN9.1.0，M>64：x2全0、x1全1，offset=±1e-8、scale=1e8时两段rc=0，1040输出全0，应得16/-16；scale接近1时输出16而非16.015625/16.03125。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 M=65、K=N=16、x1 全 1、x2 全 0，令 antiquantOffset=±1e-8、antiquantScale=1e8 以及 nextafter(1,±) 组合，逐元素核对全部输出；同时保留精确 0/1 与普通偏移的对照。
+  fix: 报告者给出修复（只对精确 antiquantOffset==0.0f、antiquantScale==1.0f 走恒等快速路径），910C 上 11 组数值回归与 14 个 ACLNN UT 通过；未见上游 PR/发布版本（未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/11876
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend 910C（Ascend910_9382）、CANN 9.1.0，源码基线 master bc1941c928。matmul/weight_quant_batch_matmul/op_host/op_api/aclnn_weight_quant_batch_matmul.cpp 的 M>64 路径用 IsFloatEqual（abs(f1-f2) <= numeric_limits<float>::epsilon()）判断反量化参数是否等于 0/1，并据此在 WeightQuantMatmulSingleOp 中省略 Add/Muls。小偏移可被后续 scale 放大：x2 全 0、antiquantOffset=1e-8、antiquantScale=1e8 时反量化权重应为 1，M=65 的 x1 全 1 应得 16，实际两段 rc=0 但 1040 个输出全 0；offset=-1e-8 应得 -16 同样是 0。接近 1 的 scale（nextafter(1,2)、nextafter(1,0)）也会改变 FP16 舍入，输出 16 而非 16.015625 或 16.03125。报告用安装包与基线源码分别复现，修复只改该旧版标量反量化路径，V2/V3 不变。来源 https://gitcode.com/cann/ops-nn/issues/11876（open，2026-12-03）。
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/cann/ops-nn/issues/11876
+  behavior: 使用者在 Ascend 910C 上调用 aclnnWeightQuantBatchMatmul（M>64）做低比特权重推理，如果反量化 offset 很小但不是 0、scale 很大但不等于 1，接口会正常返回成功、流同步也正常，但输出整块变成 0 或明显错值。因为参数在数学上确实接近恒等，调用方和常规 UT 很容易把它当合法输入；只有逐元素与参考比对才会发现 1040 个输出全错，端到端表现为某层权重乘完直接归零、后续 logits 或生成内容异常。
+  trigger_surface: aclnnWeightQuantBatchMatmul 旧版接口；M>64；antiquantOffset 为 ±1e-8、FLOAT32 epsilon 量级，antiquantScale=1e8 或 nextafter(1,±) 等接近 1 的值；Ascend 910C/CANN 9.1.0
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

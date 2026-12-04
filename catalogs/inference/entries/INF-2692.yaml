@@ -1,0 +1,52 @@
+id: INF-2692
+legacy_ids: []
+slug: ge_resize_bilinear_int16_nd_aicpu_partial_write
+aliases: []
+title: GE 把 ND 输出当格式无关致 AiCPU resize 只写首段
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: cann
+    component: OpFormatDtypeJudge ND
+  behavior: FilterDiffFormatIndex 对 origin format=ND 直接 return，跳过格式归化；AiCPU 按 NHWC 写、输出按 ND 解释，只写前 H 个元素。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950PR/CANN 9.3.0：resize_bilinear_v2 int16 输出声明 ND 时只写前 H 个元素，其余保持未初始化；同输入 NCHW 对照正确，两段 rc=0、无告警。
+  visibility: 静默错误
+mitigation:
+  detect: 对 AiCore 不支持的 dtype（int16/uint8/double）分别声明 ND 与 NCHW 输出，逐元素对比 golden，并检查输出声明范围外的字节是否被写。
+  fix: issue open，未给修复 PR；报告建议对 ND 输出显式报错或归化到 NHWC/NCHW（未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ge/issues/1024
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: CANN 9.3.0（Ascend950PR / dav-3510）上，resize_bilinear_v2 的输入 dtype 为 int16 时不在 AiCore dtype 列表，GE fallback 到 AiCPU 的 TF kernel（注册 format=NHWC、formatAgnostic=False）。问题出在 compiler/engines/nn_engine/optimizer/graph_optimizer/op_judge/format_and_dtype/op_format_dtype_judge.cc 的 OpFormatDtypeJudge::FilterDiffFormatIndex（约 955 行）：ori_format == FORMAT_ND 时直接 return，跳过格式过滤与归化。AiCore 路径（float16/32/bf16）后续 TransNodeInsertion 会插 NCHW→NHWC→NCHW 的 Transpose，ND 输出被归化，所以正确；AiCPU 路径没有 Transpose 兜底，kernel 按 NHWC 写、调用方按 ND 解释，数据错位，只写前 H 个元素。报告用 ttk geir 最小用例 rbv2_int16_nd 复现，同输入把输出 format 改成 NCHW 的 rbv2_int16_nchw 正确。来源 https://gitcode.com/cann/ge/issues/1024（open，2026-12-03）。
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/cann/ge/issues/1024
+  behavior: 使用者在 Ascend 950PR、CANN 9.3.0 上把 resize_bilinear_v2 的输入设为 int16（AiCore 不支持、回退 AiCPU），输出格式声明 ND 时，输出张量只有前 H 个元素被写对，其余位置保持未初始化或旧值；接口返回成功，没有报错、没有精度告警。把同一用例的输出 format 改成 NCHW 就完全正确，所以问题只在 ND 声明路径。任何依赖 int16/uint8/double resize 且沿用 ND 输出的预处理管线（图像缩放、检测/分割前处理）会静默拿到错图或错特征，后续任务精度下降但很难定位到 resize。
+  trigger_surface: resize_bilinear_v2 及其他 AiCore 不支持 dtype 的 resize 类算子；输出 format 声明 ND；GE fallback 到 AiCPU；Ascend950PR/CANN 9.3.0 实测，其他 950 系列未核实
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

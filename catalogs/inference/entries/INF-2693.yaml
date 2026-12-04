@@ -1,0 +1,59 @@
+id: INF-2693
+legacy_ids: []
+slug: torchair_lt_scalar_cast_dtype_promotion
+aliases: []
+title: torchair lt.Scalar 向下 Cast 致整数比较反转
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torchair
+    component: ge_converter aten.lt
+  behavior: lt.Scalar 把 other 直接 Cast 到 self.dtype 再 ge.Less；整数张量遇小数标量时标量被截断，未按 PyTorch 规则做 dtype 提升；lt.Tensor 的 I8/F32 声明也未补 Cast。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950PR 图模式：int64 张量 [1] < 1.5 返回 False（eager 为 True）；lt.Tensor 声明支持 I8×F32 却直接 ge.Less，GE 要求同 dtype，该组合在契约内无法表达。
+  visibility: 静默错误
+mitigation:
+  detect: 对 lt/le/gt 的 Tensor 与 Scalar 路径分别跑整数×小数、i8×f32 等混合 dtype 用例，与 eager 逐元素比对布尔结果，并检查 declare_supported 声明的组合是否都能构图。
+  fix: issue open，未给修复 PR；建议照 le.py 在构图前做 dtype_promote（未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/torchair/issues/1088
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-1503
+pattern: PAT-INF-0221
+original:
+  mechanism: torchair 的 ge_converter/aten/lt.py 中 lt.Scalar 实现为 return ge.Less(self, ge.Cast(other, dst_type=self.dtype))，把标量向下 Cast 成 self 的 dtype。整数张量与小数标量比较时标量先被量化：torch.tensor([1], dtype=torch.int64) < 1.5 在 eager（aclnn）按 PromoteType(int64,float)=float 比较为 True，而图模式把 1.5 Cast 成 int64 得 1，比较 1<1 为 False。lt.Tensor 另声明 Support(I8(2,2), F32(2,2)) 却直接 ge.Less(self, other) 不补 Cast，而 GE IR Less 要求 x1/x2 同 dtype，声明的组合在契约内无法表达。同族 le.py/gt.py/less 均已在构图前做 dtype_promote 或同 dtype 校验，只有 lt 缺口。来源为 ops-math 责任田问题 269（A5 / Ascend950PR 静态推演 + 用例复现），ops-math 侧 Less 算子本身行为正确，问题在 torchair 转换器。来源 https://gitcode.com/Ascend/torchair/issues/1088（open，2026-12-03）。
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/Ascend/torchair/issues/1088
+  behavior: 使用者在 torch.compile(backend="torchair") 的图模式里写整数张量与小数标量的比较（例如掩码阈值 x < 1.5、位置判断 step < 2.5），eager 下为 True 的表达式在图模式里可能变成 False：标量先被截成整数，比较基准变了。没有报错、没有告警，模型照常出 token，但分支、mask、截断条件会整批走错，表现为生成内容或分类结果异常。同族 le/gt 正确，只有 lt（以及声明了混合 dtype 的 lt.Tensor）会踩到，排查时容易被误判为模型逻辑问题。
+  trigger_surface: torch.compile + torchair 图模式；aten.lt 的 Scalar 路径（整数张量 × 小数标量）与 Tensor 路径（I8 × F32 等混合 dtype）；Ascend950PR 静态推演与用例复现
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  updates:
+  - date: '2026-12-04'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

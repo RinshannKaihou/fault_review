@@ -1,0 +1,47 @@
+id: INF-2703
+legacy_ids: []
+slug: transpose_small_shape_2d_float_bitcast
+aliases: []
+title: Transpose 10012 分支浮点按整型打包破坏位模式
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: Transpose 10012 2D SIMT
+  behavior: TilingKey=10012（SMALL_SHAPE_2D，perm=[1,0]）用 make_char4/short4/int4 做位级打包；T 为浮点时走数值 cast，原始位模式被截断。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950/CANN 9.3.0 TTK NPUSim：depth_to_space、space_to_depth、confusion_transpose_d 命中 10012 且非整型时 binary_equal mismatch、精度 0%；整型正常。
+  visibility: 静默错误
+mitigation:
+  detect: 对 depth_to_space/space_to_depth/confusion_transpose_d 构造命中 TilingKey=10012 的非整型用例，用 binary_equal 比对 golden，并检查输出是否为输入位模式的正确重排。
+  fix: PR https://gitcode.com/cann/ops-math/pull/8608（报告中给出，合入状态未核实）；方案为按 sizeof 归一化到同宽整型并加 static_assert
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/5723
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'Ascend950、CANN 9.3.0。depth_to_space / space_to_depth / confusion_transpose_d 通过 TransposeImpl<DTYPE_X> 复用 Transpose 内核；当命中 TilingKey=10012（SMALL_SHAPE_2D，2D perm=[1,0] 的 UB 4x4 SIMT）且 DTYPE_X 不是整型（fp16/bf16/fp32/fp8 等）时，输出与 golden 出现 bitwise mismatch、精度 0%。根因是 conversion/transpose/op_kernel/arch35/transpose_small_shape_2d.h 的 TransposeSmallShape2DVF 使用 make_char4/make_short4/make_int4 做位级打包，这些接口形参为整型；模板参数 T 为浮点类型时会执行数值 cast（如 float→int 截断），破坏原始位模式。报告用 TTK kernel --backend npusim 复现：depth_to_space 输入 [1,16384,16,1]（NCHW）、block_size=8、mode=DCR、fp32；space_to_depth 输入 [1,1,4096,32]、block_size=32、fp32；confusion_transpose_d shape=(64,4096)、perm=(1,0)、transpose_first=False、fp32；修复前 dyn_tiling_key=10012、precision_metrics 为 binary_equal: bitwise mismatch，三个算子均 FAIL。修复方案是入口按 sizeof(DTYPE_X) 归一化为同宽整型（新增 TransposeByteType<T>），并在 TransposeSmallShape2DVF 加 static_assert 兜底。来源 https://gitcode.com/cann/ops-math/issues/5723（open，2026-12-03）。'
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/cann/ops-math/issues/5723
+  behavior: 使用者在 Ascend950 上跑 depth_to_space、space_to_depth 或 confusion_transpose_d，当形状较小、命中 10012 的 4x4 SIMT 分支且 dtype 是 fp32/bf16/fp16 时，输出与 golden 逐位不一致、精度为 0%：浮点数的位模式被当成整数打包，数值完全错乱。接口返回成功、没有 NaN 或越界，整型 dtype 又完全正常，所以只有 binary_equal 或逐位比对才能发现。图像超分、检测里的 pixel shuffle/space-to-depth 预处理一旦踩中，输入特征会被静默破坏。
+  trigger_surface: depth_to_space/space_to_depth/confusion_transpose_d；Transpose TilingKey=10012（SMALL_SHAPE_2D，2D perm=[1,0]）；非整型 dtype；Ascend950/CANN 9.3.0
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

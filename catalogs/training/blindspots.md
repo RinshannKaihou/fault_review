@@ -60,6 +60,8 @@
 
 2026-11-29 同族新增：`cann/ops-nn` 的 CrossEntropyLoss UT verifier 接受出参元素数不匹配（[#10491](https://gitcode.com/cann/ops-nn/issues/10491)，open）、Logit/LogitGrad/SquaredRelu/Heaviside 内核测试对不一致输出仍报通过（[#9356](https://gitcode.com/cann/ops-nn/issues/9356)、[#9357](https://gitcode.com/cann/ops-nn/issues/9357)、[#9354](https://gitcode.com/cann/ops-nn/issues/9354)、[#9353](https://gitcode.com/cann/ops-nn/issues/9353)，closed）、L2Loss 比较脚本忽略不匹配文件并把空数据判通过（[#10194](https://gitcode.com/cann/ops-nn/issues/10194)，open）；`cann/ops-transformer` 的 FlashAttn compare_two_way 把全 NaN/Inf 输出判为精度通过（[#8969](https://gitcode.com/cann/ops-transformer/issues/8969)，open，A2 已复现）、QuantAllReduce 精度检查接受同时截断的 CPU/设备结果文件（[#6064](https://gitcode.com/cann/ops-transformer/issues/6064)，closed）、RecurrentGatedDeltaRule TTK 比较器把少量 NaN/Inf 判通过（[#6066](https://gitcode.com/cann/ops-transformer/issues/6066)，open）。这些是算子仓自测/对拍器的假绿：kernel 已算出错值而测试仍 PASS，训练侧若依赖这些用例做回归会漏掉真实数值缺陷。按口径记盲区，不占故障条目。
 
+2026-12-04 同族新增：`cann/ops-nn` 的 `aclnnRmsNormGrad` TTK 执行器用 cpu/gpu 参考计算多维 gamma 的 dgamma/dx 时结果错误（[#11894](https://gitcode.com/cann/ops-nn/issues/11894)，open）；`cann/ops-transformer` 的 `flash_attn` golden 对 sink 的 LSE padding 处理与算子契约不一致（[#9282](https://gitcode.com/cann/ops-transformer/issues/9282)，closed）。两者都是参考/对拍资产与算子契约分叉，不能作为 kernel 正确性的证据。
+
 ## B.13 mssanitizer memcheck 跨 kernel GM 影子残留与分步单元素写致 out of bounds 误报
 
 `Ascend/mssanitizer #272`（open，2026-11，910B2 / CANN 9.3.0）：memcheck 的 GM per-core 归属影子在 kernel 结束后未归还，下一个 kernel 复用同一段 GM 时把合法写报成 `out of bounds`。最小场景单次 `aclrtMalloc` 4096B：kernel1 由 8 个 block 各写 512B，kernel2 由 1 个 block 重写整段，主机侧 1024 个 float 全为 1.0（VERIFY_OK），kernel2 仍报 `out of bounds of size 3584`（=4096−512，即 kernel1 其它 7 个切片）；PyTorch 内存池复用场景第 17 次分配报 16 条（2×3584 + 14×3072），数值全部正确。`PYTORCH_NO_NPU_MEMORY_CACHING=1` 仅规避复用，`--log-level=error` 会关掉整个越界检查，都不是修复。修复 MR [!498](https://gitcode.com/Ascend/mssanitizer/merge_requests/498) / [!499](https://gitcode.com/Ascend/mssanitizer/merge_requests/499)（open，2026-11）针对影子归属残留。
@@ -77,6 +79,12 @@
 
 这些是精度对拍工具自身的漏采/错采：dump 缺层、缺梯度或张量错位会让「NPU vs CPU 对拍通过/失败」的结论失真，按口径记盲区不占故障条目。
 
+2026-12-04 同族新增：[#743](https://gitcode.com/Ascend/msprobe/issues/743) 配置加载用 `(mtime_ns, size)` 判重，等长改写（内容变、大小不变）被当成未变化而静默不重载；包内默认 `config.json` 缺失时仅传参构造 `PrecisionDebugger` 直接抛异常。[#744](https://gitcode.com/Ascend/msprobe/issues/744) `precision="high"` 时 dump 的 `mean`、`norm` 统计值丢失，只剩部分统计字段。两者都让精度对拍看到不完整或陈旧的采集配置，属观测工具漏采。
+
 ## B.15 torchtitan SDCReplayer 不覆盖模块自管反向状态，重放梯度乘 (k+1) 且签名不报
 
 `pytorch/torchtitan #6411`（open，2026-11-26）：`torchtitan/observability/sdc_replayer.py` 的 `SDCReplayer` 只快照/恢复/哈希 RNG 状态、已注册 `module._buffers` 和标准 `parameter.grad`。对 host-offload 的稀疏 embedding、外部 FP32 梯度缓冲或自定义 backward 累加器，模块自管状态（如 `self._pending_sparse_grad`）既不重置也不计入 `_signature()`。设 `num_replays=k`：参考执行累加 G，每次重放又累加一份 G，`optimizer.step()` 前变成 `(k+1)G`；`_signature()` 看不到这份状态，`SDCReplayMismatch` 不会触发。CPU 最小复现（`CustomGradModule`，`num_replays=2`）期望 `[2,2,2,2]`，实际 `[6,6,6,6]`，无异常。SparseAdam/Adam 等尺度不变优化器会把 `(k+1)x` 梯度吸收成短跑中约 1e-4 的 loss 漂移，常规测试很难发现。属可靠性工具对自定义反向状态的漏检面，按口径记盲区，不占故障条目。
+
+## B.16 Slurm 启动脚本在训练步失败后仍返回 0
+
+`OpenRLHF/OpenRLHF #1462`（open，2026-11-30，main 83b31ec）：`examples/scripts/train_nonrl_slurm.sh` 在前台 `srun` 之后又写一行时间戳；若训练进程以非零码退出、但写日志成功，脚本最终返回 0。报告者用本地 `srun` stub 退出 17 实测：marker 与末尾时间戳都写入日志，wrapper 仍退出 0。带 `afterok` 验证作业的流水线会把失败训练当成成功；Ray Slurm 示例有同样的尾部日志命令。属编排层假绿，没有可分析的训练步，按口径记盲区不占故障条目。

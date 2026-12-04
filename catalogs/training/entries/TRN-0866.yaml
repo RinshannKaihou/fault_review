@@ -1,0 +1,52 @@
+id: TRN-0866
+legacy_ids: []
+slug: deepspeed_torch_autocast_global_gradscaler_leak
+aliases: []
+title: DeepSpeed autocast 全局泄漏 GradScaler
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: deepspeed
+    component: torch_autocast 全局
+  behavior: 进程级全局存状态；一个引擎以torch_autocast enabled、dtype=float16初始化后，后续同进程ZeRO-1/2/3引擎无条件实例化torch.amp.GradScaler(init_scale=65536.0)。
+effect:
+  objects:
+  - 梯度
+  - 优化器状态
+  - 模型权重
+  detail: 同进程先建 torch_autocast fp16 引擎，后续 fp32/bf16 引擎也被挂 GradScaler(65536)，backward 的 loss 被静默放大、梯度裁剪按缩放后范数；反向顺序则 comm_dtype 被动态改写。
+  visibility: 静默错误
+mitigation:
+  detect: 同进程多引擎下检查每个引擎的 needs_scaler()/grad scale 与 get_param_comm_dtype；对比引擎创建顺序
+  fix: 报告者 2026-12-03 称正在复现并准备 PR（未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9219
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'deepspeedai/DeepSpeed #9219（2026-12-03，open，master f9c9418ed、torch 2.13.0+cu130、CPU/Gloo 复现）。deepspeed/runtime/torch_autocast.py 用两个进程级模块全局 TORCH_AUTOCAST_INITIALIZED、TORCH_AUTOCAST_DTYPE 保存 autocast 状态（源码自带 TODO: Avoid using global variables）。一个引擎以 torch_autocast enabled、dtype=float16 初始化后（engine.py:697 -> init_autocast_params），这些全局对整个进程生效：zero/stage_1_and_2.py:611-614、stage3.py:503-506 无条件检查 is_autocast_initialized() 且 get_autocast_dtype()==float16，给同进程后续所有 ZeRO-1/2/3 引擎（即使 torch_autocast 关闭、配置为 fp32/bf16 或 DeepSpeed 原生 fp16）也实例化 torch_autocast_gradscaler = torch.amp.GradScaler(init_scale=65536.0)，needs_scaler() 返回 True；这些引擎的 loss 在 backward 被静默乘 65536，绕过原生 fp16 的 self.loss_scaler，并让 fp32/bf16 的梯度裁剪按缩放后范数执行，step 也走 torch_autocast_gradscaler.step()。反向顺序（先建非 autocast 引擎、后建 autocast 引擎）时，base_optimizer.get_param_comm_dtype(param) 会从 self.communication_data_type 动态翻转为 param.dtype。多引擎同进程是 DeepSpeed Chat/RLHF 的常见部署方式。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9219 （open，2026-12-03，含 CPU/Gloo 多引擎复现；评论称正在准备修复 PR）
+  behavior: 同一个 Python 进程里跑多个 DeepSpeed 引擎（RLHF/多模型常见）时，只要其中一个开了 torch_autocast fp16，后面每个 ZeRO-1/2/3 引擎都会悄悄带上 65536 的 GradScaler：loss 在 backward 被放大、梯度裁剪按缩放后的范数走，fp32/bf16 引擎的更新被扭曲但没有任何报错；把引擎创建顺序换一下，通信 dtype 又会动态变。
+  trigger_surface: DeepSpeed master f9c9418ed；同一进程内多引擎，其中一个 torch_autocast.enabled=true、dtype=float16，其余 ZeRO-1/2/3 引擎 fp32/bf16/原生 fp16
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

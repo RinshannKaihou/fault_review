@@ -1,0 +1,60 @@
+id: TRN-0857
+legacy_ids: []
+slug: verl_async_weight_export_reads_preupdate
+aliases: []
+title: verl 异步权重导出读到优化器更新前的旧权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: verl
+    component: bucketed_weight_transfer
+  behavior: async_send_weights 在 update_actor 的分布式优化器 step 尾声与 CPU offload/recall 未完成时就开始消费 export_weights 生成器，导出与优化器之间无 device 同步。
+effect:
+  objects:
+  - 模型权重
+  - 训练信号
+  - 训练轨迹
+  detail: verl 0.9.1 + Megatron PP2×EP8 + colocate_async + 参数/优化器全 offload：每轮 9841 个张量发给 rollout 的字节与上一轮逐位相同；训练 loss 降、reward 在冻结策略水平震荡，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 每轮对 sender/receiver 每个张量做 sha256 清单比对；多轮间应有 ~99% 张量变化
+  fix: 在 async_send_weights 入口加显式 torch.cuda.synchronize()（issue 内验证 500+ 轮无复发；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/8976
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0230
+pattern: PAT-TRN-0002
+original:
+  mechanism: 'verl #8976（2026-12-02，open）。verl 0.9.1、vllm 0.24、torch 2.11/cu130、A100×32（4 节点）、Megatron PP2×EP8、trainer_mode=colocate_async、参数与优化器全 offload、DeepseekV3 架构 30B MoE（A4B）。BucketedWeightSender.async_send_weights 在 update_actor 返回后立即开始消费 bridge.export_weights(self.module) 的惰性生成器并打包 bucket，但此时分布式优化器 step 尾声以及 CPU offload/recall 仍在异步执行；导出（consumer）与优化器/offload（producer）之间没有 device 级同步，导出读到更新前的参数值，下一轮继续读到同一批旧值。上游 main 在 flush packed buckets 前有同步，但没有等待未完成的 optimizer/offload 工作。报告者在发送端和接收端对 9841 个张量做逐轮 sha256：修复前第 1..N 轮接收端清单 100% 相同（9841/9841，0 changed），而在 load_megatron_model_to_gpu 后直接读同一模块参数则逐轮不同；在 async_send_weights 入口加 torch.cuda.synchronize() 后，lr=1e-4 时 9755/9841（99.1%）逐位变化，lr=1e-6 时 9744/9841（99.01%）变化，50 步训练+5 次 30 步算法对比+三种拓扑 smoke 共 500+ 轮无复发。根因是训练→rollout 权重同步的时序不同源，属 PAT-TRN-0002 家族。'
+  source: https://github.com/verl-project/verl/issues/8976 （open，2026-12-02；2026-12-03 有独立 code-path 复核评论）
+  behavior: 训练日志一切正常、loss 继续下降，但 rollout 引擎始终用初始权重采样：每轮权重同步都返回成功，接收端 9841 个张量的 sha256 与上一轮完全相同；reward 停在冻结策略水平，PPO 实际在训练一个和采样策略脱钩的目标，只有逐张量哈希才能发现。
+  trigger_surface: verl 0.9.1 + Megatron PP2×EP8 + colocate_async + 参数/优化器全 offload + vLLM 0.24 rollout
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  updates:
+  - date: '2026-12-04'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

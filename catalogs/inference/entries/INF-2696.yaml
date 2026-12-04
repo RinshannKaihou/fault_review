@@ -1,0 +1,51 @@
+id: INF-2696
+legacy_ids: []
+slug: fla_gdn_chunk_fwd_int32_offset_overflow
+aliases: []
+title: fla_npu GDN prefill 元素偏移超 2^31 静默损坏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: fla_npu GDN chunk fwd
+  behavior: 外部 fused GDN kernel 用有符号 32 位元素下标处理 packed v/o 偏移；T_pad*H*V 超过 2^31-1 后下标回绕，尾部序列输出与 final_state 被写到错误位置。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: A3/CANN 9.3.0：B=1,H=48,K=V=128，T_pad=349952 时尾部 64 token 的 o max_abs_diff=0.445312（参考 0.4238）、final_state 0.115944；同尺寸原生算子 0.000000。
+  visibility: 静默错误
+mitigation:
+  detect: 对 packed 多序列输入，把尾部序列单独运行的 o/final_state 作为参考，逐步增大 T_pad 跨过 2^31 元素边界；同时跑 torch_npu.npu_chunk_gated_delta_rule 作对照。
+  fix: vllm-ascend issue 仅跟踪（open），需上游 flash-linear-attention-npu 修复；>=256K 单步 batch 前可在 gdn.py 加保护（未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/24517
+  kind: github_issue
+relations: []
+original:
+  mechanism: vllm-ascend 的 AscendGatedDeltaNetAttention 在 BF16 GDN prefill 时优先调用外部融合算子 fla_npu.ops.ascendc.chunk_gated_delta_rule_fwd（vllm_ascend/attention/gdn.py 的 DeviceOperator.fla_gdn_prefill）。当 packed v/o 的元素偏移 T_pad*H*V 超过 2^31-1（2,147,483,647）时，外部 fla_npu kernel 内部的有符号 32 位元素下标回绕，输出被静默写错。报告在 Atlas A3（Ascend 910C）、CANN 9.3.0、torch_npu 2.10.0.post7、flash-linear-attention-npu-a3 26.10.0+feature 上，用 B=1、H=48、Hg=16、K=V=128、bf16、cu_seqlens=[0,T_pad,T_pad+64] 的 packed 两序列输入复现：T_pad=349952（偏移 2,150,105,088 > 2^31）时尾部 64 token 的 o max_abs_diff=0.445312（参考幅值 0.4238，尾部最大值掉到 0.0148）、final_state max_abs_diff=0.115944；相同尺寸的 torch_npu.npu_chunk_gated_delta_rule 与 T_pad=960/174976（仍小于 2^31）的 fla_npu 调用均 0.000000。标准 chunked prefill（max-num-batched-tokens 8K–32K）离边界有 8–40 倍余量，只有单步 >=256K token 才会触发。来源 https://github.com/vllm-project/vllm-ascend/issues/24517（open，2026-12-03）。
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://github.com/vllm-project/vllm-ascend/issues/24517
+  behavior: 使用者在 Ascend A3 上用 vLLM-Ascend 跑 GDN/线性注意力模型的超长 prefill，当单步 packed 序列的元素偏移跨过 2^31（约 35 万 token，取决于 H、V）时，尾部序列的输出和循环状态会静默损坏：数值仍在合理范围、没有 NaN、接口不报错，但同一段文本单独跑与拼在长序列尾部跑的结果明显不同。常规 8K–32K 分块离边界很远，所以日常测试很难发现；只有关闭 chunked prefill 或把 max-num-batched-tokens 调到 256K 以上才会命中，表现为长上下文生成质量突然下降或答案前后不一致。
+  trigger_surface: vllm-ascend AscendGatedDeltaNetAttention BF16 GDN prefill；调用外部 fla_npu chunk_gated_delta_rule_fwd；packed v/o 元素偏移 T_pad*H*V > 2^31-1；Atlas A3/CANN 9.3.0
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

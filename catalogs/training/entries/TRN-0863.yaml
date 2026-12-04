@@ -1,0 +1,60 @@
+id: TRN-0863
+legacy_ids: []
+slug: npu_inductor_welford_raw_moment_cancellation
+aliases: []
+title: NPU Inductor Welford 原始矩相消致方差/NaN 错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: NPU Inductor Welford
+  behavior: NPU Inductor 的 Welford 归约两条路径都用原始二阶矩 M2=Σx²-(Σx)²/N；mean²>>var 时大数相减灾难性抵消，掩码顺序还会放大 padding 污染。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 训练信号
+  detail: x≈1e4、var≈2、N=4095 时 fp32 方差误差与真值同量级；常量输入做 LayerNorm 可能把方差算成负值，rsqrt(var+eps) 得 NaN、输出越界；尾块非 2 的幂进一步放大。
+  visibility: 数值异常
+mitigation:
+  detect: 大均值小方差（如 1e4±2）输入下 var/var_mean/layer_norm 与 fp64 对拍；检查生成码是否走 _acc_sum_sq 而非 _acc_m2
+  fix: issue 内给出两遍算法补丁并默认 TORCHINDUCTOR_WELFORD_TWO_PASS=1（未见独立 MR，未核实）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6627
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0454
+pattern: PAT-TRN-0091
+original:
+  mechanism: 'Ascend/pytorch #6627（2026-12-03，open，NPU Inductor Bugfix）。Welford 归约（torch.var/var_mean/layer_norm 分解）的 persistent 与 looped 两条代码生成路径最终都用原始二阶矩闭环 M2 = Σx² - (Σx)²/N = Σx² - N·mean² 求方差；当 mean² >> var 时两个大数相减发生 catastrophic cancellation，相对误差被放大到 N·mean²/M2 倍。persistent 路径累加 _acc_sum_sq 后 m2=acc_sum_sq-acc_sum²/count；looped 路径在 triton_helpers.welford 内把 per-lane 状态还原成 Σx² 再减。典型数值：N=4095、x≈1e4、var≈2、fp32，Σx²≈4.1e11（2^38.6），该量级 1 ULP≈2.5e4，而真实 M2=N·var≈8190，误差大于真值。常量/近常量输入做 LayerNorm 时中心化方差可被算成负值，rsqrt(var+eps) 得 NaN，归一化结果超出 [-1,1]；尾块（4095 等非 2 的幂）叠加 padding 后误差进一步放大，persistent 路径若在中心化之前施加掩码，padding lane 会贡献 mean²（mean≈1e4 时 1e8 量级污染）。修复引入两遍算法：先求全局 mean，再累加 Σ(x-mean)²；persistent 用 _acc_m2 并把 mean_buffer 提前到 compute、掩码后置；looped 用 Chan 并行公式 M2=Σ(M2_i+n_i(μ_i-μ)²)；开关 TORCHINDUCTOR_WELFORD_TWO_PASS 默认 1。新增 test/_inductor/test_welford_persistent_accuracy.py 覆盖 rnumel 256/1023/4095、常量尾块 LayerNorm（仅 A5）和 looped 4097/6143/8191。与 TRN-0454（GroupNorm fp32 病态输入 rstd 抵消）同属原始二阶矩相消，本条位于编译器代码生成层。'
+  source: https://gitcode.com/Ascend/pytorch/issues/6627 （open，2026-12-03，含改动清单、生成码前后对比与测试）
+  behavior: NPU 上用 torch.var/var_mean 或 LayerNorm 训练，输入均值远离 0（如 1e4 附近）时方差会算错到与真值同量级，常量/近常量输入做 LayerNorm 甚至得到负方差，rsqrt 后整块 NaN；接口不报错，只有和 fp64 对拍或看 NaN 才发现，尾块长度（4095 等）更严重。
+  trigger_surface: NPU Inductor（Ascend 后端）+ torch.var/var_mean/layer_norm 分解 + 大均值小方差输入；fp32/fp16/bf16，尾块非 2 的幂
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  updates:
+  - date: '2026-12-04'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

@@ -1,0 +1,64 @@
+id: INF-2702
+legacy_ids: []
+slug: flashinfer_metadata_paged_kv_indptr_staging_race
+aliases: []
+title: FlashInfer 元数据 indptr 暂存缓冲被下一步覆盖
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 运行时/执行
+    stack: vllm
+    component: FlashInfer meta indptr
+  behavior: paged_kv_indptr 从持久 pinned staging buffer 以 non_blocking H2D 拷贝；next build 的 np.cumsum 重写同一前缀，GPU 收到新旧混合的 indptr。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: busy stream/async scheduling 且 needs_seq_lens_cpu=False 时，plan 读到撕裂的页计数，注意力访问错误 KV 页；#57214 移除 seq_lens.cpu() 后暴露，plan buffer 的 event 同步在其后不覆盖。
+  visibility: 静默错误
+mitigation:
+  detect: 重叠调度下连续两次 build 共用同一 staging buffer，抓取 H2D 后的 indptr 与 host 端 cumsum 结果比对；或注入延迟放大 host 领先 GPU 的窗口。
+  fix: 'issue open；建议为 indptr staging buffer 增加 event 同步或改用快照缓冲（类似 #23737），未给 PR'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/71494
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-2600
+pattern: PAT-INF-0229
+original:
+  mechanism: 'vLLM main @ 2bb7eba3，vllm/v1/attention/backends/flashinfer.py 的 FlashInferMetadataBuilder 把 paged_kv_indptr 从持久 pinned CPU staging buffer 以 non_blocking=True 的 H2D 拷贝（CpuGpuBuffer.copy_to_gpu）。在 overlap scheduling（busy stream、host 领先 GPU）下，下一次 build 的 np.cumsum 会在前一次拷贝仍排队时重写同一 pinned 前缀，GPU 收到撕裂的 indptr（新旧 cumulative page counts 混合）。曾经掩盖问题的两处保护都没了：#57214 从 build() 移除了阻塞的 seq_lens.cpu()（fast path needs_seq_lens_cpu=False），#29128 删除了 #23737 加的 snapshot buffer；#64165 只给 plan staging buffer 加了 event 同步，且 synchronize 位于 indptr cumsum/copy_to_gpu 之后，不覆盖这段。触发条件：needs_seq_lens_cpu=False（无 DCP、无 mm-prefix、TRTLLM plan 路径）且 host 比 GPU 领先至少一次 build（深流水、async scheduling）。后果是 plan 使用错误的页计数，注意力读写错误 KV 页。来源 https://github.com/vllm-project/vllm/issues/71494（open，2026-12-03）。'
+  source: 2026-12-03 每日扫描（GitHub 已认证检索）。https://github.com/vllm-project/vllm/issues/71494
+  behavior: 使用者在高吞吐、开 async scheduling 或深流水的 vLLM 服务上跑 paged attention，请求元数据里的 paged_kv_indptr 可能被下一步的 host 端 cumsum 覆盖，GPU 拿到新旧混合的页计数。服务不报错、不崩溃，但注意力会访问错误的 KV 页，表现为个别请求答错、复述无关内容或输出突然发散；常规单请求、低并发或没有 host 领先 GPU 时完全不出现，压力测试下才偶发，很难和模型本身的问题区分。
+  trigger_surface: vLLM FlashInferMetadataBuilder；paged_kv_indptr non_blocking H2D；needs_seq_lens_cpu=False；overlap/async scheduling 或深流水；CUDA GPU
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  updates:
+  - date: '2026-12-04'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: KV缓存
+        to: 运行时/执行
+    uncertain:
+    - detail

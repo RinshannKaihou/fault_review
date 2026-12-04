@@ -1,0 +1,63 @@
+id: INF-2701
+legacy_ids: []
+slug: fxrt_bin_handle_cache_address_reuse
+aliases: []
+title: FXRT 二进制缓存按地址复用致跨图执行错 kernel
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 运行时/执行
+    stack: torch_npu
+    component: fxrt g_bin_handles 缓存
+  behavior: 进程级缓存以会话/图持有的 BinData 地址为 key；图释放后分配器复用同一地址，新图命中旧图的 aclrtBinHandle，并在该句柄上解析下发旧 kernel。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950DT/CANN 9.3：跨图交替编译/执行并释放图后，可出现输出与 eager 不一致或执行失败；单独隔离运行某个图可通过；整组回归开启诊断后，4 次记录同一地址对应不同二进制内容（136864/81528/199088 字节）。
+  visibility: 静默错误
+mitigation:
+  detect: 循环编译/执行多个不同算子图（如 sigmoid/relu 交替），每轮 torch._dynamo.reset+gc，保留旧输出到后续图释放后再比对；开启 CACHE_DIAG 查同一地址是否对应不同二进制。
+  fix: issue open；建议缓存 key 纳入二进制内容/哈希而非裸地址，并在图释放时失效对应句柄（未核实 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-03'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6634
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-2225
+pattern: PAT-INF-0228
+original:
+  mechanism: Ascend950DT、CANN 9.3.0（配套 OM2 的 GE 包）、Python 3.12.16、torch/torch_npu 2.15.0，执行后端 torch_npu.fxrt.gert_backend。跨图交替编译/执行时，FXRT aiCore 算子可能执行错误 kernel：单独隔离运行某个图可以通过，整组交替编译并释放图后，输出与 eager 不一致或执行失败。根因是进程级缓存 g_bin_handles 使用会话/图持有的 BinData 地址作为 key；图释放后地址被分配器复用，新图按同一地址命中旧图的 aclrtBinHandle，随后在该句柄上解析并下发 kernel。整组回归开启诊断后，4 次记录到同一地址对应不同二进制内容（binary address reused with different content，bytes=136864/81528/199088）。最小复现循环 3 轮、每轮 sigmoid/relu 两个算子，torch._dynamo.reset + torch.compile(fullgraph=True)，保留旧输出到后续图释放后再 assert_close；问题依赖分配器地址复用，单独运行不一定每次触发。来源 https://gitcode.com/Ascend/pytorch/issues/6634（open，2026-12-03）。
+  source: 2026-12-03 每日扫描（NPU 批次 batch-20261203T230012852233-bpoijbnw）。https://gitcode.com/Ascend/pytorch/issues/6634
+  behavior: 使用者在 Ascend950DT 上反复 torch.compile 不同的图并在它们之间切换（多模型服务、模型热更新、测试里逐用例 reset dynamo），会出现某张图单独跑完全正确、整组交替编译并释放后输出却与 eager 不一致，甚至执行失败。整个过程没有编译错误、没有 NaN，只有逐张图对比输出才会发现拿到了上一张图的 kernel；因为每次运行的图数量和释放顺序不同，复现不稳定，很容易被当成随机精度问题。
+  trigger_surface: torch_npu.fxrt.gert_backend；跨图交替编译/执行并释放图；分配器复用 BinData 地址；Ascend950DT/CANN 9.3.0/torch_npu 2.15.0
+  discovery: 2026-12-03 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-03'
+  updates:
+  - date: '2026-12-04'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-04
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 编译器
+        to: 运行时/执行
+    rewritten:
+    - detail
