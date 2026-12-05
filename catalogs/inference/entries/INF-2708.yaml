@@ -1,0 +1,52 @@
+id: INF-2708
+legacy_ids: []
+slug: vllm_ascend_flashcomm1_t1_sp_detect_gibberish
+aliases: []
+title: FlashComm1 单 token decode 误判非 SP 致乱码
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: vllm-ascend
+    component: DeepseekV2 SP 判定
+  behavior: 以 hidden_states.shape[0] != positions.shape[0] 判 SP；T=1 时二者相等，rank1..TP-1 跳过 AllGather，在零填充行算 attention 与 logits。
+effect:
+  objects:
+  - 输出内容
+  - 隐状态
+  detail: TP>1、PP=1、enable_flashcomm1、T=1 decode：各 rank hidden 差 0.92~2.54、logit 差 3.83，GLM-5.3 输出重复「eeee…」；T>=2 或关 flashcomm1 即逐位一致。
+  visibility: 静默错误
+mitigation:
+  detect: 同一权重分别以 use_sequence_parallel_moe=True/False 跑 T=1 decode，逐 rank 比 hidden/aux/logits；T=2 作对照。
+  fix: '待定（issue https://github.com/vllm-project/vllm-ascend/issues/24703 open，2026-12-04；正文建议改用上游显式 input_is_sequence_parallel 契约，vllm PR #50691）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/24703
+  kind: github_issue
+relations: []
+original:
+  mechanism: vllm-ascend 0.34.0rc1（vLLM 0.34.0）的 DeepseekV2DecoderLayer.forward 与 vllm_ascend/patch/worker/patch_deepseek_v2.py 用 hidden_states.shape[0] != positions.shape[0] 判断 hidden_states 是否为序列并行切分。T=1 decode 时零填充的 SP 切分为 cdiv(1,TP)=1，与 positions.shape[0] 相等，判定为 False；rank 1..TP-1 因而跳过 pre-attention、aux-state 与 pre-norm 的 AllGather，直接在零填充行上算 attention、norm 与 logits。报告者在 vLLM 0.34.0 + vllm-ascend 0.34.0rc1、2 die Ascend 910C HCCL TP=2 上用 Dense+3xMoE（DeepSeek-V2 布局）对比 use_sequence_parallel_moe=True/False：T=1 时 rank0 HiddenDiff 0.919075、AuxDiff 13.967220、LogitsDiff 3.825144，rank1 分别为 2.539402、41.745388、3.825144；T=2/3 全 0。触发条件 enable_flashcomm1=true、TP>1、PP=1、MTP=0；开启 MTP 使 T>=2 或关闭 flashcomm1 即恢复。影响面为 GLM-5/5.1/5.2/5.3、DeepSeek-V2/V2.5/V3/R1/V3.1/V3.2 等所有走 DeepseekV2Model 的模型。来源 https://github.com/vllm-project/vllm-ascend/issues/24703（open，2026-12-04）。
+  source: 2026-12-04 每日扫描（NPU 批次 batch-20261204T230012644809-b0k71y3f）。https://github.com/vllm-project/vllm-ascend/issues/24703
+  behavior: 在 Ascend 910 上用 vllm-ascend 服务 GLM-5.3 W8A8C8（以及所有 DeepseekV2Model 系模型）时，只要开启 enable_flashcomm1、TP>1、PP=1 且 MTP=0，单 token decode 会静默吐出「eeee…」这类重复乱码；服务不报错、不崩溃。把 enable_flashcomm1 关掉，或开 MTP 让每步 T>=2，输出立即恢复正常。实测 T=1 时各 rank 的 hidden、aux state 与 logits 都与非 SP 参考明显不一致（logit 最大差 3.83），T>=2 时逐位一致。
+  trigger_surface: vllm-ascend 0.34.0rc1 + vLLM 0.34.0；enable_flashcomm1=true（use_sequence_parallel_moe）、TP>1、PP=1、MTP=0、T=1 decode；GLM-5.x / DeepSeek-V2/V3/R1 等 DeepseekV2Model 系
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 隐状态
+        to: 输出内容

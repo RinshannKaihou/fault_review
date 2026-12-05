@@ -1,0 +1,55 @@
+id: INF-2709
+legacy_ids: []
+slug: mooncake_v1_hybrid_page_mapping_three_defects
+aliases: []
+title: Mooncake V1 hybrid 缓存 P/D 页映射三处错配
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: MooncakeConnectorV1 页映射
+  behavior: 非 layerwise V1 三处缺陷：spec 含 dtype 时 repr 序列化丢嵌套字段；裁剪 SWA 表把绝对页号当列表下标；环形状态 ID 按注意力页展开。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: DeepSeek-V4.1-Flash hybrid + Mooncake 1P1D：滑动窗口/环形状态组可选中错误 P 页或报 Insufficient remote KV blocks；3 个定向单测在社区基线上 failed，修复分支 passed。
+  visibility: 静默错误
+mitigation:
+  detect: 运行 TestMooncakeConnectorWorker 的 serialized_cache_specs_preserve_transfer_geometry、non_cp_sliding_window_tail_uses_absolute_prompt_positions、circular_state_pages_keep_their_physical_block_ids 三例；打印 P/D 块对与 spec 解包结果。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/24578（open，未合入；2026-12-04 核验 state=open、merged=false）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/24664
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/24578
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-ascend 的 MooncakeConnectorV1（非 layerwise）在 hybrid cache（滑动窗口注意力 + 循环状态缓存）P/D 传输中三处映射错误。其一，_serialize_kv_group_spec() 遇到 torch.dtype 等不可直接序列化的值时退回 repr()，嵌套 kv_cache_spec 变成 repr 包装，消费端取 sliding_window/block_size 等几何字段时 KeyError: ''block_size''。其二，_get_kernel_block_ids() 由 token 位置算出远端绝对页号后直接索引被裁剪过的 P 表；例如 8 个逻辑页只保留尾部两页（逻辑 6、7 对应 P 块 36、37）时，逻辑页 6 应映射列表下标 0 而不是 6，否则选中错误源页或抛 ValueError: Insufficient remote KV blocks for PD transfer。其三，CircularBufferSpec(block_size=32) 的 state ID 被按注意力页算术展开（本地 [1000]、远端 [10000] 被算成 [40000]），应按 Mamba 已有的物理 state-ID 直接映射；compressed attention 的 block_size=128、tokens_per_state=2 覆盖 128 token/64 state，不能当 256-token 页。报告者在 DeepSeek-V4.1-Flash、A3 1P1D（prefill TP4/DP4、decode TP2/DP8、DCP=1、DSpark/MTP、decode graph）上验证，PR #24578 的三条回归在社区基线 e4580829 上 3 failed，在修复实现上 3 passed；该发现独立于 recompute 恢复路径。来源 https://github.com/vllm-project/vllm-ascend/issues/24664（open，2026-12-04），修复 PR https://github.com/vllm-project/vllm-ascend/pull/24578（open，未合入，2026-12-04 核验）。'
+  source: 2026-12-04 每日扫描（NPU 批次 batch-20261204T230012644809-b0k71y3f）。https://github.com/vllm-project/vllm-ascend/issues/24664 ；修复 PR https://github.com/vllm-project/vllm-ascend/pull/24578
+  behavior: '在 Ascend A3 上跑 DeepSeek-V4.1-Flash 的 PD 分离推理，使用 Mooncake V1 连接器和 hybrid cache（滑动窗口 + 循环状态）时，P 端导出的 KV 可能被映射到错误的远端页：decode 端要么读到别的页上的 KV，生成内容与 prefill 端不一致且没有任何报错，要么在传输阶段直接抛 ValueError: Insufficient remote KV blocks for PD transfer 导致请求失败。cache spec 序列化丢字段时，消费端还会在取 block_size 时抛 KeyError。普通全注意力模型不触发，只有混合缓存组且对 P 表做裁剪或使用循环状态缓存时出现。'
+  trigger_surface: vllm-ascend MooncakeConnectorV1（非 layerwise）+ hybrid cache（sliding window / Mamba 循环状态 / compressed attention）；P/D 分离；DeepSeek-V4.1-Flash、Ascend A3 1P1D；cache spec 含 torch.dtype、SWA 表被裁剪或 CircularBufferSpec 存在
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

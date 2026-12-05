@@ -1,0 +1,57 @@
+id: TRN-0871
+legacy_ids: []
+slug: a5_dvm_gelu_sum_decomposition_loss_divergence
+aliases: []
+title: A5 DVM GELU/归约分解致多步 loss 偏离
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: A5 DVM GELU 与 sum 分解
+  behavior: A5 FP32 下 DVM 的 GELU erf 近似与归约顺序和 eager 不同，且把含 sum 的融合组交给 DVM emitter，误差在多步 SGD 中放大。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  - 训练轨迹
+  detail: M2M100 第 50 步 loss 绝对偏差 0.550（14.87%）；ViT DINOv2 第 24 步偏差 0.495（63.94%）、第 50 步 0.0041（0.41%）；修复后 50 步输出/loss/梯度/参数与 eager 差异 0。
+  visibility: 静默错误
+mitigation:
+  detect: 同一 A5 FP32 模型 eager 与 torch.compile(DVM) 跑 50 步，逐步对拍 loss、梯度与更新后参数；对含 sum 的融合组做 DVM/ATen fallback A/B。
+  fix: MR https://gitcode.com/Ascend/pytorch/merge_requests/50922 （open，2026-12-03）：GELU 正反向对齐 A5 ACLNN 分段多项式与计算顺序，M2M100/DINOv2 的 sum decomposition 排除并复用 FX fallback；未合入未发布。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-05'
+remarks: 与 TRN-0753（910B4 DVM BatchNorm 反向不等价）同属 DVM 训练图与 eager 数值分叉，但子原因、硬件与修复点不同，未合并。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/merge_requests/50922
+  kind: gitcode_pr
+- url: https://gitcode.com/Ascend/pytorch/issues/6351
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'Ascend/pytorch MR !50922（2026-12-03，open，关联 issue #6351）。A5（Ascend950）FP32 训练中，torch.compile 的 DVM 后端有两处与 eager 不等价：GELU 的 erf 近似用不同分段多项式与计算顺序，以及 sum 归约的分解/融合顺序不同；单步误差不大，但在多步 SGD 中逐步放大，使 M2M100、DINOv2 的输出和梯度精度检查失败。修复分两部分：1）GELU 正反向对齐 A5 ACLNN 的分段多项式与计算顺序，Horner 乘加经 Inductor FMA 映射到 DVM 单次舍入实现，A2 与非 FP32 路径保持原样；2）通过现有网络 patch 注册机制，为 M2M100ForConditionalGeneration、vit_base_patch14_dinov2.lvd142m 的 A5 DVM 路径排除 sum 的 decomposition 并移除其 DVM emitter 注册，复用 FX fallback，让含 sum 的融合组经 ATen 执行。修复前实测环境 A5、FP32、CANN 9.3、torch_npu 8de147e，CV 融合开启、ACLGraph 关闭，保持原始 batch/输入/SGD lr=0.01：M2M100 第 50 步 loss 绝对偏差 0.550054（14.87%）；ViT DINOv2 第 50 步 0.004076（0.41%），第 24 步 0.494955（63.94%）。修复后同条件 50 步输出、loss、梯度与更新后参数均与 eager 一致，差异为 0。DVM 子模块由 b8e7185 更新至 r2.11 正式合入 de4d6ef，DVM 侧 FMA PR #92/#93 均已合入。百分比按 |loss_dvm-loss_eager|/|loss_eager| 计算，不代表张量整体相对误差。'
+  source: https://gitcode.com/Ascend/pytorch/merge_requests/50922 （open，2026-12-03，含 50 步 loss 曲线与修复后零差异）；关联 issue https://gitcode.com/Ascend/pytorch/issues/6351
+  behavior: 在 Ascend A5 上用 FP32 + torch.compile（DVM 后端）训练含 GELU 和 sum 归约的模型时，单步前向看起来正常，但训练几十步后 loss 和参数会与 eager 明显分叉：实测 M2M100 第 50 步 loss 绝对偏差 0.550（14.87%），ViT DINOv2 第 24 步偏差 0.495（63.94%）、第 50 步 0.0041（0.41%）。没有报错或 NaN，曲线仍能收敛，容易被当成随机波动；修复后同样 50 步的输出、loss、梯度与更新后参数和 eager 完全一致。
+  trigger_surface: Ascend A5（950）+ FP32 + torch.compile TORCHINDUCTOR_NPU_BACKEND=dvm + GELU erf 近似 + 含 sum 的融合组；M2M100/DINOv2 已验证，CANN 9.3、torch_npu 8de147e。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - effect

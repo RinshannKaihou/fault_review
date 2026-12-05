@@ -1,0 +1,59 @@
+id: TRN-0858
+legacy_ids: []
+slug: megatron_ddp_double_reduce_multi_optimizer_instances
+aliases: []
+title: Megatron 多优化器实例下梯度桶每步归约两次
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: megatron-lm
+    component: param_and_grad_buffer
+  behavior: 多优化器实例（I≥2）、overlap_grad_reduce 与 PP 的 align_grad_reduce 同开时，同一 bucket 的 reduce-scatter 与实例间 all-reduce 每步各发两次。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  - 训练轨迹
+  detail: 多优化器实例I≥2、overlap_grad_reduce、PP/VPP+align_grad_reduce时，非交错调度除首stage外、VPP全stage梯度尺度错误；默认约(I+1)/N，calculate_per_token_loss约I+1倍，grad norm/clip混用不同尺度。
+  visibility: 静默错误
+mitigation:
+  detect: 对比多优化器实例开关前后的 grad norm；统计每步 bucket 的 reduce-scatter/all-reduce 次数
+  fix: 'Draft PR #10059（open，未合入）加 dispatch flag 并补 2-instance 回归；#10032 在同文件加 grad_reduce_started，两者需共享同一 flag（未核实）'
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10041
+  kind: github_issue
+- url: https://github.com/NVIDIA/Megatron-LM/pull/10059
+  kind: github_pr
+- url: https://github.com/NVIDIA/Megatron-LM/pull/10032
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'NVIDIA/Megatron-LM #10041（2026-12-03，open，main 14bce645981cac4303263a9d92d1ac9987185556）。当 num_distributed_optimizer_instances>1、overlap_grad_reduce=True、pipeline parallelism 且 config.grad_sync_func=DistributedDataParallel.start_grad_sync（align_grad_reduce 默认开启）时，训练循环把 DistributedDataParallel.start_grad_sync 设为 grad_sync_func；_ParamAndGradBucketGroup 在 finalize_model_grads 里再次调用 start_grad_sync，于是每个 bucket 的 reduce-scatter 和 inter-instance all-reduce 各发两次。第二遍把 grad_data 再乘一次 gradient_scaling_factor，然后把分片已含归约结果的 buffer 再次 reduce-scatter（其他分片仍是本 rank 未归约的局部梯度）并跨实例 all-reduce。设实例数 I、DP×CP rank 数 N、G 为某分片所有 N rank 本地梯度之和，结果为 s²·((I+1)G-owner 项) 而非 s·G；默认 s=1/N 时约 (I+1)/N 倍，calculate_per_token_loss（s=1）约 I+1 倍。该问题自 core_r0.16.0 起回归，非交错调度下除首 stage 外所有 stage 受影响，VPP 下所有 stage 受影响；两段集合通信都在同一 stage 的 rank 间匹配，因此不会报错。CPU 复现显示第二遍会在 finalize_model_grads 内再发一轮集合通信，且 finish_grad_sync 立即让计算流等待，暴露额外通信时间。'
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10041 （open，2026-12-03；评论指向 Draft PR https://github.com/NVIDIA/Megatron-LM/pull/10059 与 https://github.com/NVIDIA/Megatron-LM/pull/10032）
+  behavior: 训练不报错，但受影响 stage 的梯度和 grad norm 变成错误尺度：多优化器实例+PP 下每步更新约放大 (I+1) 倍、默认平均路径约 (I+1)/N；首 stage 仍正确，global-norm clipping 把不同尺度的 stage 混在一起，长跑收敛异常却难以从日志定位。第二遍集合通信还会额外增加暴露的通信时间。
+  trigger_surface: Megatron-LM main 14bce64；num_distributed_optimizer_instances>1、overlap_grad_reduce=True、PP/VPP + align_grad_reduce；core_r0.16.0 起回归
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

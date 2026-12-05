@@ -1,0 +1,62 @@
+id: TRN-0868
+legacy_ids: []
+slug: msswift_hybrid_mtp_missing_loss_mask_grad_pollution
+aliases: []
+title: HybridModel MTP 漏传 loss_mask 污染梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: ms-swift
+    component: Megatron SFT MTP 掩码
+  behavior: forward_step 不传 loss_mask；HybridModel 把 None 交给 process_mtp_loss 默认 ones_like，labels==-100 的掩码 token 也参与 MTP loss/反向。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  - 模型权重
+  detail: GLM-5.3-Flash LoRA SFT 631 步：mtp_1_loss 34 步内涨 303% 并停在 2.5×，grad_norm 早峰 2.94，主 loss 卡 0.72–0.74，Layer45(MTP) LoRA 权重增量最大（mean 2.35/max 4.00）。
+  visibility: 质量退化
+mitigation:
+  detect: 单独检查 MTP loss 在 labels==-100 位置是否贡献 loss/梯度；对比 HybridModel 与 GPTModel 的 loss_mask 传递路径；监控 mtp_loss 与主 loss 比例。
+  fix: PR https://github.com/modelscope/ms-swift/pull/10687 （merged 2026-12-04）：为 MTP 传递 loss_mask，并修正 per-token MTP loss 日志缩放
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10686
+  kind: github_issue
+- url: https://github.com/modelscope/ms-swift/pull/10687
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'modelscope/ms-swift issue #10686（2026-12-04，closed，由 #10687 修复）。Megatron SFT 开 MTP（--mtp_num_layers auto 或 >=1）且模型为 HybridModel（GLM-5.3-Flash/glm5_next、DeepSeek-V4.1、Nemotron-H）时，MegatronTrainer.forward_step 只把 labels 传给 model，不带 loss_mask。mcore_bridge 的 GPTModel 会用 prepare_mtp_loss_mask 兜底，HybridModel 则把 None 直接传给 Megatron-Core 的 HybridModel.forward -> process_mtp_loss，后者默认 loss_mask = ones_like(mtp_labels)。在 VocabParallelCrossEntropy 下 target==-100 使 target_mask=True、predicted_logits=0、softmax_update=0：前向对每个掩码 token 产生 -log p_max 的非零 loss，反向产生 +softmax(z) 的全正梯度（和恒为 +1.0），把最高概率 logit 往下压并鼓励最大熵。mtp_decoder_input_detach=False（默认）且 calculate_per_token_loss=True 时这些梯度直接回流 backbone，并按 N_masked/N_valid 放大（该 SFT 数据集 40.9% token 被掩码：tool_response/tools/user）。次生缺陷：BaseMegatronTrainer._log_callback 无条件传 mtp_loss_scale = 1/num_microbatches/n_steps，per-token 模式下 MTP loss 日志被少报 num_microbatches*n_steps 倍。实测 GLM-5.3-Flash LoRA SFT 631 步：mtp_1_loss 34 步内涨 303% 后停在约 2.5×，grad_norm 早期冲到 2.94，主 LM loss 卡在 0.72–0.74，Layer45（MTP）LoRA 权重增量在 46 层中最大（mean 2.35、max 4.00），并明显抬起相邻 Layer43 的 o_proj（2.96），尽管 mtp_loss_scaling_factor=0.1。修复 PR #10687 已 merge。'
+  source: https://github.com/modelscope/ms-swift/issues/10686 （closed，2026-12-04）；修复 PR https://github.com/modelscope/ms-swift/pull/10687 （merged 2026-12-04）
+  behavior: ms-swift 用 Megatron 跑 HybridModel 架构的 SFT 并开启 MTP 时，训练不会报错，但 mtp_1_loss 会在几十步内暴涨三倍并停在初始值的 2.5 倍左右，grad_norm 早期尖峰，主模型 loss 卡住不降。原因是 labels==-100 的 tool_response/tools/user 掩码 token 被 MTP 当成有效目标，反向注入 +softmax(logits) 的破坏性梯度；由于默认 mtp_decoder_input_detach=False，这些梯度直接进入 backbone。最终 MTP 层（如 Layer45）出现全模型最大的 LoRA 权重漂移，相邻层也被带偏，常规 loss 曲线只像收敛慢。
+  trigger_surface: ms-swift Megatron SFT + --mtp_num_layers auto/>=1 + HybridModel（GLM-5.3-Flash/glm5_next、DeepSeek-V4.1、Nemotron-H）+ calculate_per_token_loss=True + mtp_decoder_input_detach=False；数据含 labels==-100 掩码 token。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 梯度
+        to: 训练信号
+      visibility:
+        from: 静默错误
+        to: 质量退化

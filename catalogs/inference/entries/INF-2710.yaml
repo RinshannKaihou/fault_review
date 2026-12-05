@@ -1,0 +1,51 @@
+id: INF-2710
+legacy_ids: []
+slug: ffn_worker_batching_large_h_element_offset_as_byte
+aliases: []
+title: FfnWorkerBatching 大 H 把元素偏移当字节偏移
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: ffn_wb_gather_out_all.h
+  behavior: globalXOffset 把 hStart（元素）直接加到 int8 字节地址，未乘 tokenDtypeSize_；fp16/bf16 第二块起偏移减半、token 错位。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: A3 fp16/bf16、H>45488 分块：y 首块对、第二块起错位，H=50000 时 3,509,024/3,600,000 元素错，首错元素 45488，y[90976]=token_data[45488]；H=4096 与 INT8 正常，rc=0。
+  visibility: 静默错误
+mitigation:
+  detect: H=50000、token 数据取 i%251，按元素逐字节比对 y 与输入；H=4096（单块）与 INT8 作对照，检查首错元素是否 45488。
+  fix: 待定（issue https://gitcode.com/cann/ops-transformer/issues/9338 open，2026-12-04；建议 hStart 乘 tokenDtypeSize_ 或统一元素单位，并补 H>UB 分块用例）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9338
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer 的 aclnnFfnWorkerBatchingV2 在 Ascend A3（Ascend910_93）、CANN 9.3.0.P009、master 013afa0f163efbc8c57104f44db786f1970db622 上，对 fp16/bf16 且 H 超过 UB 分块（本机阈值 45488 元素）的输入算错 y。kernel 文件 op_kernel/ffn_wb_gather_out_all.h 的 globalXOffset 计算把 hStart（元素偏移）直接加到 int8 全局地址 tokenDataBufGm_ 上，未按 tokenDtypeSize_ 换算；于是第二块起读取位置只有应有字节偏移的一半，y 从第二块开始内容错位。报告者用基于资料调用示例的 C++ 探针复现：H=50000、A=1、BS=8、K=9、token 数据 i%251 时 3,509,024/3,600,000 个元素错误，首错元素 45488（字节 90976），反查 y[90976] == 输入 token_data[45488]；tokenDtype=2（INT8，1 字节/元素）无问题，fp16 与 bf16 均复现；H=4096 单块 ndiff=0，H=45489、90975 尾块场景均 FAIL。资料要求该接口只做原始位模式搬运，y 应与输入 token 数据逐字节一致。来源 https://gitcode.com/cann/ops-transformer/issues/9338（open，2026-12-04）。
+  source: 2026-12-04 每日扫描（NPU 批次 batch-20261204T230012644809-b0k71y3f）。https://gitcode.com/cann/ops-transformer/issues/9338
+  behavior: 在 Ascend A3 上用 fp16/bf16 跑 aclnnFfnWorkerBatchingV2，当 hidden 维 H 超过约 45488 元素（长序列或大模型常见）时，输出 y 的第一块正常、从第二块起 token 内容整体错位；进程不报错，两段接口都返回 0。实测 H=50000 时 360 万个元素里 350 万个错，第一个错位元素正好落在分块边界 45488，读回值等于输入中前一块的元素。INT8 token 数据和单块 H=4096 完全正常，所以小 shape 单测或只看首块的校验发现不了；下游 attention/MoE 会拿错 token 继续算，输出语义被静默破坏。
+  trigger_surface: aclnnFfnWorkerBatchingV2；H>UB 分块阈值（本机 45488 元素）、tokenDtype=fp16/bf16；Ascend A3 910_93、CANN 9.3.0.P009
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

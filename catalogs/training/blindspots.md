@@ -62,11 +62,15 @@
 
 2026-12-04 同族新增：`cann/ops-nn` 的 `aclnnRmsNormGrad` TTK 执行器用 cpu/gpu 参考计算多维 gamma 的 dgamma/dx 时结果错误（[#11894](https://gitcode.com/cann/ops-nn/issues/11894)，open）；`cann/ops-transformer` 的 `flash_attn` golden 对 sink 的 LSE padding 处理与算子契约不一致（[#9282](https://gitcode.com/cann/ops-transformer/issues/9282)，closed）。两者都是参考/对拍资产与算子契约分叉，不能作为 kernel 正确性的证据。
 
+2026-12-05 同族新增：`cann/ops-nn` 的 `RmsNormGrad` golden.py 缺 ACLNN/E2E 注册键，整条精度比对不可用（[#11996](https://gitcode.com/cann/ops-nn/issues/11996)，closed，!18760）；`cann/ops-transformer` 的 sparse 系列 CPU golden 与 A5 kernel 行为不一致，且 TTK replay 路径依赖输入阶段快照（[#9371](https://gitcode.com/cann/ops-transformer/issues/9371) / [#9372](https://gitcode.com/cann/ops-transformer/issues/9372)，open，9.3.0 回移）。前者让该算子的对拍直接空转，后者让 replay 参考与实际输入阶段错配，均属测试资产假绿/假红。
+
 ## B.13 mssanitizer memcheck 跨 kernel GM 影子残留与分步单元素写致 out of bounds 误报
 
 `Ascend/mssanitizer #272`（open，2026-11，910B2 / CANN 9.3.0）：memcheck 的 GM per-core 归属影子在 kernel 结束后未归还，下一个 kernel 复用同一段 GM 时把合法写报成 `out of bounds`。最小场景单次 `aclrtMalloc` 4096B：kernel1 由 8 个 block 各写 512B，kernel2 由 1 个 block 重写整段，主机侧 1024 个 float 全为 1.0（VERIFY_OK），kernel2 仍报 `out of bounds of size 3584`（=4096−512，即 kernel1 其它 7 个切片）；PyTorch 内存池复用场景第 17 次分配报 16 条（2×3584 + 14×3072），数值全部正确。`PYTORCH_NO_NPU_MEMORY_CACHING=1` 仅规避复用，`--log-level=error` 会关掉整个越界检查，都不是修复。修复 MR [!498](https://gitcode.com/Ascend/mssanitizer/merge_requests/498) / [!499](https://gitcode.com/Ascend/mssanitizer/merge_requests/499)（open，2026-11）针对影子归属残留。
 
 `#273`（open，2026-11，A3 910_93 / CANN 9.3.0.P009 / mssanitizer 26.3.0）：单个 kernel、单次 `aclrtMemcpy` 分配、无内存池复用，kernel 以每 36B 一跳做分步单元素写（合法索引 [0,tokensNum)）时，8 条报错地址全部落在 256B 输出张量内部（0x15000–0x150fc），前后各 4KB 守卫逐字节零改写；同进程 InplaceIndexAdd 再报 8 条 size 68。真越界阳性对照仍能报出，属地址归属判定误报。两类都是检测工具假阳性：告警会侵蚀越界检查可信度，按口径记盲区，不转述为模型计算已损坏。
+
+2026-12-05 同工具新增：[#290](https://gitcode.com/Ascend/mssanitizer/issues/290)（open）解析算子二进制 `.init_array_sanitizer_file_mapping` 段时，`sh_size` ≥4G 会绕过 1GB 保护上限，直接跳过且不产生任何告警。这是检测器对超大段的静默放行，属漏检面。
 
 ## B.14 msprobe 采集链静默丢层/覆盖/错位（CORE 过滤、热更新覆盖、异常不回滚、反向错位）
 
@@ -80,6 +84,8 @@
 这些是精度对拍工具自身的漏采/错采：dump 缺层、缺梯度或张量错位会让「NPU vs CPU 对拍通过/失败」的结论失真，按口径记盲区不占故障条目。
 
 2026-12-04 同族新增：[#743](https://gitcode.com/Ascend/msprobe/issues/743) 配置加载用 `(mtime_ns, size)` 判重，等长改写（内容变、大小不变）被当成未变化而静默不重载；包内默认 `config.json` 缺失时仅传参构造 `PrecisionDebugger` 直接抛异常。[#744](https://gitcode.com/Ascend/msprobe/issues/744) `precision="high"` 时 dump 的 `mean`、`norm` 统计值丢失，只剩部分统计字段。两者都让精度对拍看到不完整或陈旧的采集配置，属观测工具漏采。
+
+2026-12-05 同族新增：[#740](https://gitcode.com/Ascend/msprobe/issues/740)（open）缓存长度恰为 flush 阈值整数倍时，`update_data` 对重复 key 置脏且长度不变，`flush_data_periodically` 的取模判断再次命中，产生重复全量写盘并阻塞训练线程的同步 IO；[#745](https://gitcode.com/Ascend/msprobe/issues/745) / [#746](https://gitcode.com/Ascend/msprobe/issues/746)（open）图模式低精采集把 fp8 存成 `Float8_e4m3fn`，`torch.load` 读取失败，fp8 张量无法回读。前者是采集开销/重复写，后者是 fp8 dump 不可用。
 
 ## B.15 torchtitan SDCReplayer 不覆盖模块自管反向状态，重放梯度乘 (k+1) 且签名不报
 

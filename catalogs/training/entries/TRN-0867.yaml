@@ -1,0 +1,59 @@
+id: TRN-0867
+legacy_ids: []
+slug: megatron_dist_ckpt_int16_remainder_as_main_weight
+aliases: []
+title: 分布式优化器 ckpt 存 int16 余数冒充主权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: megatron-lm
+    component: DistributedOptimizer 参数保存
+  behavior: get_parameter_state_dp_zero 把 TE FusedAdam 的 int16 余数当 param 收进 fp32 缓冲；fully_reshardable 等 ckpt 因此不含 fp32 主权重。
+effect:
+  objects:
+  - 模型权重
+  - 优化器状态
+  - 训练轨迹
+  detail: 无余数模式加载把 int16 整数当 fp32 主权重且无报错，下一步写进模型权重；带余数模式 assert dtype；dp_reshardable 跨设置加载时 DCP 按加载侧 dtype 静默截断。
+  visibility: 静默错误
+mitigation:
+  detect: 保存后检查 ckpt 中 param 状态是否为 fp32 主权重并与运行时 master weight 对拍；跨 store_param_remainders 设置加载后比对首步参数与 loss。
+  fix: PR https://github.com/NVIDIA/Megatron-LM/pull/10126 （open，2026-12-04，已 rebase；未合入未发布）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10125
+  kind: github_issue
+- url: https://github.com/NVIDIA/Megatron-LM/pull/10126
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'Megatron-LM issue #10125（2026-12-04，open，main 7f8d16b 上维护者确认）。use_precision_aware_optimizer=True 且参数为 bf16 时，Transformer Engine FusedAdam 在 store_param_remainders 默认开启（TE 2.1+）下把 bf16 参数的 fp32 主权重拆成两半：参数张量存高 16 位，int16 master_param 状态存低 16 位。DistributedOptimizer.get_parameter_state_dp_zero 会把每个状态复制进 fp32 缓冲；fully_reshardable 与 dp_zero_gather_scatter 检查点以及 save_parameter_state 的 torch 格式文件都走它，于是保存的 param 实际是 int16 余数升 fp32，fp32 主权重根本没进 ckpt。加载时：store_param_remainders=True 触发 TE FusedAdam.set_scaled_state 的 assert unscaled_state.dtype == torch.int16；store_param_remainders=False 则把整数当主权重静默装入，下一步写进模型权重。dp_reshardable 保存 int16 原样虽正确，但 Torch DCP 会按加载侧模板 dtype 转换，跨两种设置加载同样无报错地截断/错解释。报告者在单卡 torchrun 下给出最小复现；修复 PR #10126（+630/-59）改为保存 fp32 主权重，已 rebase 到 main。'
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10125 （open，2026-12-04，含单卡复现与维护者主分支确认）；修复 PR https://github.com/NVIDIA/Megatron-LM/pull/10126
+  behavior: 用 use_precision_aware_optimizer=True + bf16 训练并保存分布式优化器检查点时，fully_reshardable、dp_zero_gather_scatter 或 torch 格式的 save_parameter_state 里写的是 int16 余数而不是 fp32 主权重。若恢复时把 store_param_remainders 关掉，这些整数会被当成主权重无报错地加载，下一步优化器就把它们写进模型参数——loss 和梯度可能仍像正常值，但权重已经不可信；开启余数则直接 assert dtype。dp_reshardable 在两种设置间往返也会按加载侧 dtype 静默截断，全程没有可读的错误。
+  trigger_surface: Megatron-LM use_precision_aware_optimizer=True + bf16 参数 + TE store_param_remainders 默认开启（TE≥2.1）；分布式优化器 ckpt 的 fully_reshardable / dp_zero_gather_scatter / torch save_parameter_state；恢复侧 store_param_remainders 设置与保存侧不同。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 优化器状态
+        to: 模型权重

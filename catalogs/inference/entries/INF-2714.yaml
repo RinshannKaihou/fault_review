@@ -1,0 +1,53 @@
+id: INF-2714
+legacy_ids: []
+slug: sglang_qsa_indexer_overwrites_main_rope_state
+aliases: []
+title: SGLang QSA indexer 覆写主注意力 RoPE 位置状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: sglang
+    component: QSAIndexer RoPE 状态
+  behavior: QSAIndexer 复用主注意力同一 RoPE 对象；apply_rope 对 compressed key 取组位置时原地改写 position_cos/sin，后续层用错位置旋转 q/k。
+effect:
+  objects:
+  - 隐状态
+  - 输出内容
+  detail: Ascend NPU、Qwen4Exp/QSA：后续层用压缩组位置而非当前 token 位置旋转 q/k，decode graph 与 eager 分歧，生成 token 改变甚至 tool call 判定翻转；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 QSAIndexer 与 RotaryEmbedding 的 CPU 级最小复现，比较 apply_rope 前后共享对象的 position_cos/sin；同时跑 decode graph 与 eager 逐步对比生成 token。
+  fix: 待定（issue https://github.com/sgl-project/sglang/issues/55387 open，2026-12-04；根因含 rotary_emb 别名与 get_cos_sin_with_position 原地改写）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/55387
+  kind: github_issue
+relations: []
+original:
+  mechanism: SGLang 在 Ascend NPU 上服务 Qwen4Exp/QSA 模型时，QSAIndexer.__init__ 直接执行 self.rotary_emb = rotary_emb，与主注意力共享同一个 RotaryEmbedding 对象。NPU 主注意力只在每个 pipeline stage 的首个 full-attention 层刷新 position_cos/position_sin（models/qwen3_5.py 的 _refreshes_rope_cos_sin），后续层直接复用这些属性。QSAIndexer.apply_rope 对 index query 和经 normalize_compressed_keys 的 compressed key 都调用 get_cos_sin_with_position；compressed key 使用压缩组位置，可能不同于当前 token 位置，填充组还可能用位置 0。该调用原地改写同一对象的 position_cos/position_sin，随后执行的主注意力层便拿到 QSA 的组位置去旋转 q/k；在 decode graph 捕获时，后续算子还会捕获对这些错误值的依赖。报告者确认 49c9d75 与当前 main f72f263f 的相关赋值未变；并给出不加载模型权重的 CPU 最小复现，用 publish(ServerArgs(...)) 选择真实 NPU 实现后检查共享 RoPE 对象被改写。该缺陷区别于 QSA KV 状态陈旧、推测解码 pending-ring 覆盖与 tool-call 解析问题。来源 https://github.com/sgl-project/sglang/issues/55387（open，2026-12-04）。
+  source: 2026-12-04 每日扫描（GitHub 已认证检索）。https://github.com/sgl-project/sglang/issues/55387
+  behavior: 在 Ascend NPU 上用 SGLang 跑 Qwen4Exp/QSA 类模型时，后面的注意力层会用「压缩组位置」而不是当前 token 位置来旋转 query/key，模型不报错但生成结果偏移：同一请求在 decode graph 与 eager 下 token 不一致，长文本逐渐跑偏，甚至同一个问题是否进入 tool call 都会翻转。短请求或只跑首层时不易发现；显存、时延指标都正常，只有逐 token 对比或任务成功率能看出。根因不是 KV 陈旧或推测解码覆盖，而是 QSA indexer 与主注意力共用了一个会被原地改写的 RoPE 状态对象。
+  trigger_surface: SGLang + Ascend NPU + Qwen4Exp/QSA 模型；multi-layer 主注意力复用 position_cos/sin、decode graph 捕获；源码 49c9d75 与 main f72f263f 均含该赋值
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - effect

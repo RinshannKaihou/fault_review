@@ -1,0 +1,55 @@
+id: INF-2711
+legacy_ids: []
+slug: qfmla_vselr_index_table_overwritten_by_fd_workspace
+aliases: []
+title: QFMLA vselr 索引表被 FD 工作区覆盖致长 KV 精度崩
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: QFMLA arch35 block_vec
+  behavior: '!17842 删 768 B 缓冲后 sizeof(UbLayout)=261120 恰等于 FD 工作区终点；vselr 索引表动态分配落在该处，被 FD 写入覆盖。'
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend950 长 KV cache_seqlens=102408：attention 输出 PctRlt 90.05%（阈值 99.5%）、MaxRelErr 1.975（阈值 10），LSE 全过，重复运行逐位一致；短 KV 场景通常正常，只有走多 S2 loop 的长序列才稳定复现。
+  visibility: 静默错误
+mitigation:
+  detect: 跑 QFMLA_HIF8_TND_NZ_B8_QS8_KVS102408_Nq96_SP3_LSE1_007，比对 attention out PctRlt 与 LSE；回退 block_vec.h 或加 768 B 零语义占位作对照。
+  fix: PR !18545（master）/ !18548（9.3.0）：vselr 索引表改用绝对偏移 261120，并加 static_assert 锁布局；正文称回归 6 例全过，合入/发布未核实
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9358
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer 的 quant_flash_mla（QFMLA）在 Ascend950 / arch35 上，!17842（f59fd7de9）为了删除未读取的 UB 缓冲（preLoopMax/preLoopSum/firstLoopSum/pScale 共 768 B）修改 quant_flash_mla/op_kernel/arch35/quant_flash_mla_block_vec.h，使 sizeof(UbLayout) 从 261888 变为 261120。Gather（vselr）的字节偏移索引表 vselrIndexesBuf_ 由 GetTPipePtr()->InitBuffer() 动态分配，落点为 ALIGN_UP(sizeof(UbLayout))；而 FD（flash-decode）工作区按硬编码绝对偏移布局，终点为 FD_BASE(160K)+5*6144+4*16K+4*256=261120 B。两者原先只靠「sizeof(UbLayout) 必须足够大」的隐含约定隔开；修改后 vselr 表恰好压在 FD 终点上，FD 阶段写入覆盖索引表，Gather 取到错位元素，P 重排错乱。复现用例 QFMLA_HIF8_TND_NZ_B8_QS8_KVS102408_Nq96_SP3_LSE1_007 在 Ascend950PR_9599、CANN 9.3.0 上 PctRlt 90.05%（阈值 99.5%）、Max-RelativeError 1.975（阈值 10），LSE 比对 100% 通过，失败点 241 个中 197 个落在 cache_seqlens=102408 的 batch，重复运行逐位一致。二分验证：回退 arch35 两个 kernel 文件通过、仅回退 vec 文件通过、恢复被删 pScale 通过、纯 768 B 零语义占位通过、占位 256 B 失败、占位放结构体末尾通过。修复 PR !18545（master）/ !18548（9.3.0）把 vselr 表改为绝对偏移 261120 并加 static_assert。来源 https://gitcode.com/cann/ops-transformer/issues/9358（closed，2026-12-04）；修复 PR https://gitcode.com/cann/ops-transformer/pull/18545 、https://gitcode.com/cann/ops-transformer/pull/18548（合入/发布未核实）。
+  source: 2026-12-04 每日扫描（NPU 批次 batch-20261204T230012644809-b0k71y3f）。https://gitcode.com/cann/ops-transformer/issues/9358
+  behavior: 在 Ascend950 上用 QFMLA 跑长 KV（cache_seqlens 约 10 万）的注意力时，attention 输出会静默算错：精度比对只有约 90% 元素在阈值内（要求 99.5%），最大相对误差接近 2，而 LSE 指标完全正常，所以只查 softmax 统计看不出问题。短 KV 场景通常正常，只有走多 S2 loop 的长序列才稳定复现；同一输入重复跑结果逐位一致，不像随机竞态。用户侧表现为长上下文生成质量明显下降、答案漂移，但没有任何报错或 NaN。
+  trigger_surface: quant_flash_mla arch35（Ascend950）、长 KV / 多 S2 loop（cache_seqlens≈102408）、HIF8 TND NZ 配置；CANN 9.3.0
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-05
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - subsystem
