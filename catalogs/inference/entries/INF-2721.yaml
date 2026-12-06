@@ -1,0 +1,54 @@
+id: INF-2721
+legacy_ids: []
+slug: ascend_quant_offset_inf_zero_key
+aliases: []
+title: AscendQuant 把 +inf offset 判零致漏加偏移
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: ascend_quant tiling
+  behavior: IsFloatEqual(offset_,0) 只比较符号位，+inf 与 +0 同号被判相等，选 ZERO 模板后 kernel 裁掉 Adds；|offset|≤1.19e-7 的极小非零值同样被误判为零。
+effect:
+  objects:
+  - 数值结果
+  detail: ascend950 TTK 中，x∈(-1,1)、scale=1、offset=+inf、int8 时 golden 应为 127，实际输出 0/1；fp8_e5m2 同样失败；offset=-inf 前后正常，修复后转 PASS。
+  visibility: 静默错误
+mitigation:
+  detect: 对 +inf、极小非零（1e-46/1.19e-7 量级）和精确 0 三组 offset 分别跑 AscendQuant，检查输出是否等于带 Adds 的参考；同时覆盖 int8 与 fp8_e5m2。
+  fix: PR https://gitcode.com/cann/ops-nn/merge_requests/18693 （open，未合入）：仅当 `std::isfinite(offset_) && offset_ == 0` 时才走 TPL_OFFSET_ZERO；ascend950 编译通过，TTK int8/fp8 修复前 FAIL→修复后 PASS。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/merge_requests/18693
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: '`AscendQuant` 的 arch35 tiling 在 `CalcTilingKey()` 里用 `IsFloatEqual(offset_, 0.0f)` 判断是否走 `TPL_OFFSET_ZERO`，该模板会在 kernel 编译期裁剪掉 `Adds`。`IsFloatEqual` 对 inf 只比较符号位，`+inf` 与 `+0.0` 同号，于是被判为相等，选择 ZERO 模板，`y = round(x*scale + offset)` 退化为 `y = round(x*scale)`，+inf offset 被静默丢弃；`|offset| <= FLT_EPSILON(1.19e-7)` 的极小非零 offset 也会被误判为 0。`offset=+inf` 是合法属性取值，仓库 ST fuzz 用例中也出现过。修复 PR !18693 把条件改为 `std::isfinite(offset_) && offset_ == ZERO` 才裁减，同时补齐 Ascend960DT/960PR 的饱和模式条件编译。ascend950 上编译通过，TTK `x∈(-1,1), scale=1, offset=+inf, int8` 修复前 0% PASS（期望 127，实际 0/1），修复后 100% PASS；fp8_e5m2 同样由 FAIL 转 PASS，offset=-inf 对照前后均 PASS。'
+  source: 来源：cann/ops-nn PR https://gitcode.com/cann/ops-nn/merge_requests/18693 （open，2026-12-05）。
+  behavior: 量化推理使用 AscendQuant 且 offset 设为 +inf 时，输出不再饱和到 int8/fp8 的最大值，而是保留 -1/0/1 这类小幅值；例如 x∈(-1,1)、scale=1 时 golden 应全为 127，实测只得到 0 或 1。接口返回成功，没有报错或 NaN，只有和带 offset 的参考实现比对才能发现。极小非零 offset 被省略时表现为量化结果整体偏移一个很小但系统性的量，短文本生成几乎看不出，长序列会累积成精度退化。
+  trigger_surface: ascend950/960 的 AscendQuant arch35 路径、offset 为 +inf 或 |offset|≤1.19e-7 的非零值、int8/fp8_e5m2 量化；offset 精确为 0 或有限大值时不受影响。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - behavior

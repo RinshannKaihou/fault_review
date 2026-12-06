@@ -1,0 +1,63 @@
+id: TRN-0875
+legacy_ids: []
+slug: cann_moe_distribute_wild_oob_write
+aliases: []
+title: MoeDistribute Dispatch/Combine 野指针写越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MoeDistribute kernel
+  behavior: aclnnMoeDistributeDispatch与CombineV2/V3在2 rank、EP=1的合法参数下，kernel每次调用都向所有具名入参缓冲区之外的GM地址批量越界写。
+effect:
+  objects:
+  - 数值结果
+  - 可用性/进度
+  detail: MoE EP dispatch/combine 每次调用越界写 14336B×18（dispatch）与 15360B×6（combine），落点在入参末端之外 362~626KB；无 sanitizer 时静默破坏相邻分配，可表现为无关算子结果漂移或后续崩溃。
+  visibility: 静默错误
+mitigation:
+  detect: 用 mssanitizer memcheck 跑 2 rank 的 dispatch/combine 两段式调用；或在所有入参后加 guard 区并检查被改写。
+  fix: 待定（#9409、#9410 均 open，2026-12-05；未见修复 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9409
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/issues/9410
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer #9409 与 #9410（均 2026-12-05 open，Ascend 950PR 双卡、rankSize=2、EP=1、CANN 9.3.0.P009、mssanitizer memcheck、aclnn 原生 C 两段式直调）：aclnnMoeDistributeCombineV2/V3 向 GM 越界写 15360B×6 条（3 个地址 × 2 rank，V3 跑了 3/3 个独立进程、V2 跑了 4/4 次），aclnnMoeDistributeDispatch 越界写 14336B×18 条（两个 rank 各 9 条，2 次独立进程逐条一致）。报告者用地址语义与逐地址区间自证：打印的 GM 地址是池内偏移，dispatch 的告警地址全部 ≥0x100000，落在所有具名入参之外 ≥362432B；combine 的落点在最大入参 xOut 末端之外 441344~625664B；不是尾块 off-by-one。所有张量按零余量 dense 分配，形状由文档钉死；负向对照把 globalBs 改为 32 而 expertIds 仍 [8x2] 会在第一段被 561002 拒绝，证明当前参数是被接受的合法形态。文档声明 950PR&950DT 支持这两个接口。'
+  source: 'cann/ops-transformer #9409（Combine V2/V3，open）：https://gitcode.com/cann/ops-transformer/issues/9409 ；#9410（Dispatch，open）：https://gitcode.com/cann/ops-transformer/issues/9410'
+  behavior: MoE 专家并行训练中使用 MoeDistributeDispatch/MoeDistributeCombine 时，kernel 每次调用都会往所有输入输出缓冲区之外的地址写数据（dispatch 约 258KB、combine 约 90KB），没有错误码、两段接口都返回成功；不开 mssanitizer 时完全看不到，被踩坏的是恰好分配在附近的其它张量，表现为毫不相干的算子结果漂移、偶发 NaN 或运行一段时间后崩溃，很难追到 MoE 通信算子头上。
+  trigger_surface: aclnnMoeDistributeDispatch / aclnnMoeDistributeCombineV2/V3，globalBs=16、epWorldSize=1、双 rank、expertIds=[8x2]、xOut=[8x7168] fp16 等文档内合法参数；Ascend 950PR、CANN 9.3.0.P009。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  updates:
+  - date: '2026-12-06'
+    fields:
+    - effect.detail
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    uncertain:
+    - subsystem
+    - title

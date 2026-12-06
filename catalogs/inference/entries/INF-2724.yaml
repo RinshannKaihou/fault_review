@@ -1,0 +1,54 @@
+id: INF-2724
+legacy_ids: []
+slug: te_select_lane_extract_slice_stride_gt2
+aliases: []
+title: TE extract_slice 忽略 strides>2 致切片错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: TE select_extract_slice
+  behavior: 后端把 x[:, ::k] 改写成 k 倍宽连续 load 加 extract_slice(strides=[1,k])；triton-ascend 3.2.x 把 strides>2 当作 1，返回连续 lane，k=4/8 切片错。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend950PR/CANN9.3.0/triton-ascend 3.2.2：x[:, ::4]+1 的 row0 期望 [1,5,9,13,...]，实际 [1,2,3,4,...]；k=2 正确，k=4/8 全错（27 用例中 18 BAD），同源码在 3.6.0 上 0 BAD。
+  visibility: 静默错误
+mitigation:
+  detect: 用 `x[:, ::4]`、`x[:, ::8]` 等跨步切片在 triton_experimental 下与 eager 逐元素比对，覆盖 k=2/4/8 与不同 tile/autotune 配置；同时检查生成的 extract_slice strides 参数。
+  fix: torch_npu 侧按后端版本门控：triton-ascend 3.2.x 只放行 k=2，k=4/8 退回普通 stride-k gather（正确但慢）；3.6+ 放开 k=2/4/8。上游 3.2.x 的 extract_slice 修复未核实。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6659
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-0876
+original:
+  mechanism: '`torch_npu` 的 triton_experimental 后端把用户写的 `x[:, ::k]` 改写成「k 倍宽连续 load + `extract_slice(strides=[1,k])`」，以减少离散访存。triton-ascend 3.2.x 的 `extract_slice` lowering 在 `strides > 2` 时把步长当作 1，返回连续 lane，而不是每隔 k 个元素取值；同一份生成源码在 triton-ascend 3.6.0 上结果正确，说明缺陷在 3.2.x 的 stride lowering。复现环境为 Ascend950PR（A5）、CANN 9.3.0、triton-ascend 3.2.2 / triton core 3.2.0、torch 2.15.0+cpu / torch_npu 2.15.0+git579017b；最小复现 `x = torch.arange(8*64).reshape(8,64); torch.compile(lambda t: t[:, ::4] + 1.0, options={"npu_backend":"triton_experimental"})` 的 row0 期望 `[1,5,9,13,...]`、实际 `[1,2,3,4,...]`。`select_extract_slice_strided=False` 或 `codegen_linearize=False` 均正确，与 autotune、tile 上限、shape 维度无关；27 个用例矩阵中 3.2.2 有 18 个 BAD，3.6.0 为 0。'
+  source: 来源：Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6659 （open，2026-12-05）。
+  behavior: 用 torch.compile 的 triton_experimental 后端跑带跨步切片的模型（如 `x[:, ::4]`、`x[:, ::8]`），k=2 时结果正常，k=4/8 时输出整段取成了连续元素，row0 从期望的 [1,5,9,13,...] 变成 [1,2,3,4,...]；模型不报错、不产生 NaN，精度指标只是下降，单看 loss 或短输出很容易漏检。同一份代码在 triton-ascend 3.6.0 上恢复正常，因此在混合版本集群里表现为部分节点错、部分节点对。
+  trigger_surface: torch_npu triton_experimental 后端、triton-ascend 3.2.x、`x[:, ::k]` 且 k=4/8 的跨步切片、开启 select_extract_slice 优化；k=2 或 3.6+ 不触发。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  updates:
+  - date: '2026-12-06'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

@@ -1,0 +1,59 @@
+id: TRN-0876
+legacy_ids: []
+slug: te_select_lane_extract_slice_stride_gt2
+aliases: []
+title: TE select-lane 切片 stride>2 静默错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: TE extract_slice lowering
+  behavior: triton-ascend 3.2.x 把 extract_slice 的 strides>2 当成 1，返回连续 lane；torch_npu 将 x[:, ::k] 改写后 k=4/8 取错元素。
+effect:
+  objects:
+  - 数值结果
+  detail: torch.compile(npu_backend=triton_experimental) 下 x[:, ::4]/x[:, ::8] 的切片结果静默错误（k=2 正确）：27 个用例中 18 个 BAD、diff 21~441，同一源码不同编译结果还可不一致。
+  visibility: 静默错误
+mitigation:
+  detect: 对含跨步切片（x[:, ::k]，k=4/8）的 torch.compile 图与 eager 逐元素对拍，并固定 TORCHINDUCTOR_CACHE_DIR 复跑检查编译结果一致性。
+  fix: torch_npu 侧按后端能力门控：triton-ascend 3.2.x 只放行 k=2，k=4/8 退回普通 stride-k gather（正确但慢）；3.6.0 上同一份生成源码已正确。issue open，未核实修复补丁号。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6659
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2724
+original:
+  mechanism: 'Ascend/pytorch #6659（2026-12-05，open，Ascend 950PR、CANN 9.3.0、triton-ascend 3.2.2、triton core 3.2.0、torch 2.15.0+cpu、torch_npu 2.15.0+git579017b）：`triton_experimental` 后端把 `x[:, ::k]` 改写为「k 倍宽连续 load + extract_slice(strides=[1,k])」，而 triton-ascend 3.2.x 的 extract_slice 在 strides>2 时按 1 处理，返回连续 lane 而不是每 k 个元素。最小复现 `x[:, ::4] + 1.0`，期望 row0=[1,5,9,13,...]，实际 row0=[1,2,3,4,...]；k=2 正确，k=4/8 全错。27 个用例矩阵在 3.2.2 上 18 个 BAD（diff 21~441），同源码在 3.6.0 上 0 BAD。隔离实验显示 select_extract_slice_strided=False 或 codegen_linearize=False 均正确，与 autotune、tile 上限、shape 维度无关，且存在同源码不同编译结果不一致的非确定性。torch_npu 当前按后端能力门控：3.2.x 只放行 k=2，k=4/8 退回普通 stride-k gather。'
+  source: 'Ascend/pytorch #6659（2026-12-05，open）：https://gitcode.com/Ascend/pytorch/issues/6659 ｜ 推理库同源条目 INF-2724'
+  behavior: 在 NPU 上用 torch.compile（TORCHINDUCTOR_NPU_BACKEND=triton_experimental）编译含跨步切片的函数时，x[:, ::4] 或 x[:, ::8] 这类切片取到的是相邻元素而不是每隔 k 个取一个，结果与 eager 明显不同（k=2 不受影响）；没有报错、没有越界、没有 NaN，单测若只覆盖 k=2 或最内维连续切片会全绿。训练代码里按头/通道做跨步取值的图会静默算错，同一份源码重编译甚至可能给出另一个错法。
+  trigger_surface: torch.compile + npu_backend=triton_experimental，x[:, ::k]（k=4/8）跨步切片；triton-ascend 3.2.x，Ascend 950PR/CANN 9.3.0，torch 2.15.0；3.6.0 不复现。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  updates:
+  - date: '2026-12-06'
+    fields:
+    - effect.objects
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

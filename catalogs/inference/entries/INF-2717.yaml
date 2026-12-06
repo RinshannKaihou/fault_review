@@ -1,0 +1,56 @@
+id: INF-2717
+legacy_ids: []
+slug: shared_expert_dense_mlp_tp_selector
+aliases: []
+title: 共享专家误走 dense MLP 选择器致输出乱码
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: vllm-ascend
+    component: get_parallel_op 共享专家分派
+  behavior: 启用 mlp_tensor_parallel_size 后，共享专家投影未隔离在专用分派分支，落入通用 dense-MLP 选择器；融合 W8A8 runner 直接读该分片并绕过 collective，TP=1 时只算一个分片。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 输出内容
+  detail: DeepSeek V4.1 Flash W8A8 + DSpark，A3 实机各逻辑 rank 的共享专家输出相对 L2 误差 0.968~1.074，生成间歇性错误或乱码文本；修复后 8 个 rank 与 TP1 全权重对照完全一致。
+  visibility: 静默错误
+mitigation:
+  detect: 对比共享专家 Gate-Up/Down 在 mlp_tensor_parallel_size>1 与 TP1 全权重下的逐 rank 输出；检查 get_parallel_op 是否对 shared-expert 层返回通用 MLPColumnParallelOp。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/24735 （open，未合入）：共享专家与通用 dense-MLP 算子分派改为互斥，启用共享专家 TP 组时走专用组，共享专家 DP 时复制权重，否则用标准 TP rank/size；单测 32 passed（vLLM 0.34.0 与 main 各一次）。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/24735
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vLLM-Ascend 在 DeepSeek V4.1 这类带共享专家的 MoE 模型上，`get_parallel_op` 应把共享专家投影交给专用共享专家并行算子，但在启用 `mlp_tensor_parallel_size` 后，共享专家没有与通用 dense-MLP 的行/列选择隔离，落到 `MLPColumnParallelOp` 等通用选择器。融合 W8A8 共享专家 runner 不使用 dense-MLP 的 collective，而是直接读选择器给出的权重分片；标准 TP=1 时它只计算一个分片的贡献，导致共享专家输出缺项。该问题对 layer-index MoE 检测器识别不到的 target 和 DSpark draft 前缀尤其明显。修复 PR #24735 把共享专家与通用 dense-MLP 分派改为互斥，A3/CANN 9.3.0.P257/torch_npu 2.10.0.post7 上用 FRACTAL_NZ 权重实测：未修复时各 shard 相对 L2 误差 0.968~1.074，修复后 8 个逻辑 rank 与 TP1 全权重对照完全一致；单测 32 passed，真实 P/D 服务也有验证。'
+  source: 来源：vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/24735 （open，2026-12-05）。
+  behavior: DeepSeek V4.1 Flash W8A8 开启细粒度 MLP 张量并行（mlp_tensor_parallel_size>1）时，共享专家的 Gate-Up/Down 只按一个分片计算，生成文本间歇性出现错误词句或整段乱码；请求不报错，单看吞吐和显存都正常，只有对比 TP1 全权重输出或人工看文本才能发现。TP=1 且未启用细粒度 MLP TP 的部署不受影响。
+  trigger_surface: DeepSeek V4.1 Flash W8A8、DSpark draft、mlp_tensor_parallel_size 开启、共享专家启用；A3/950 上的融合 W8A8 共享专家路径。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 隐状态
+        to: 数值结果

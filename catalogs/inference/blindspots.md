@@ -38,3 +38,8 @@
 - [Ascend/msprobe #744](https://gitcode.com/Ascend/msprobe/issues/744)：`precision="high"` 且 Tensor 为 BF16 时本应升精到 FP32 再算 mean/norm，实际直接跳过，精度对比的统计量缺失；属监控数据缺口，不能据此判断模型计算已损坏。
 - [Ascend/msprobe #743](https://gitcode.com/Ascend/msprobe/issues/743)：配置热更新按 `(mtime_ns, size)` 判重，等长改写会静默漏检；包内默认 `config.json` 缺失时仅传参构造 `PrecisionDebugger` 直接抛异常。
 - [Ascend/msprobe #741](https://gitcode.com/Ascend/msprobe/issues/741)：`dump_enable` 动态启停非幂等，每次热更新重复 patch 全局方法，Megatron micro-step 计数漂移、配置写坏时 hook 层数无上限叠加；属采集侧自身状态污染。
+
+## IB.6 2026-12-05 批次新增的参考/仿真侧盲区
+
+- [cann/ops-transformer #9395](https://gitcode.com/cann/ops-transformer/issues/9395)：极简 FlashAttention 样例比较器把意外 NaN 判为通过（比较逻辑未把非有限值当作失败），修复 PR [!18654](https://gitcode.com/cann/ops-transformer/merge_requests/18654) 改为显式拒绝非有限输出；样例跑通不代表 kernel 数值正确。
+- [tenstorrent/tt-metal #68556](https://github.com/tenstorrent/tt-metal/issues/68556)：Quasar 仿真器上 `eltwise_unary_typecast` 的 Int32→Int8 对负数返回错误值（golden `-g` 变成 `-(128-g)`，1024 个输出中 489 个错），`ttsim` 又跳过该 `SFP_STOCH_RND instr_mod1=13` 用例；属仿真器实现与覆盖盲区，不能据此判定真机 kernel 已损坏。

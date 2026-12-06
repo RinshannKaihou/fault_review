@@ -1,0 +1,53 @@
+id: INF-2716
+legacy_ids: []
+slug: swa_null_page_nan_draft_logits
+aliases: []
+title: SWA 浮点 KV 空页未清理致 draft 全 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: FIA 滑窗 null page 清零
+  behavior: 浮点滑窗 draft 只保留一块预留页零，启动时清零一次；dummy/idle 执行会把页零写脏成 NaN，之后每次 cached FIA 读的掩码边界 tile 仍会读到该页，未在读取前重新中和。
+effect:
+  objects:
+  - 数值结果
+  - KV状态
+  - 输出分布
+  detail: Qwen3.6-35B-A3B W4A8/C8 的 P/D 服务中 draft 首层 query 有限但 attention 输出 NaN，draft logits 全 NaN，7 个预测全为 token 0、接受率为 0；P 与 D 的可见上下文 KV 一致。
+  visibility: 数值异常
+mitigation:
+  detect: 在每次 cached FIA 前 dump 页零并检查非有限值；用重复污染页零、跨步视图和 KV 共享用例回归，同时核对活跃页逐 bit 未变。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/24779 （open，未合入）：在每次 cached FIA 读前用两次 device fill 中和浮点 SWA null page，图捕获回放同样执行；CPU 回归 20 failed/3 passed→23 passed，NPU 4 failed→4 passed，16/16 长请求恢复，发布未核实。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/24779
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vLLM-Ascend 的浮点滑窗投机 draft 在 KV 池里保留一块预留页（page zero）作为 null page。该页只在启动阶段被清零；之后的 dummy/idle 执行会把页零写成 NaN。FIA 在滑窗边界上按掩码读取 tile，掩码只保证逻辑上不参与注意力的位置不被计入，但 tile 内的物理读取仍覆盖页零，NaN 因此进入注意力输出。复现环境为 Ascend A3、vLLM 0.34.0（62d4bc3c7e33b1b6c906e233e6af2d3506c482ca），Qwen3.6-35B-A3B W4A8/C8 target + RedHatAI DSpark BF16 draft、K7、P PIECEWISE / D FULL_DECODE_ONLY；12 个短请求在未修复时全部零接受率，6 个 16,009-token 样本在修复后接受率 35.14%~59.34%（诊断值，不是精度认证）。修复 PR #24779 在每次 cached FIA 读前中和页零，CPU 回归由 20 failed/3 passed 变为 23 passed，NPU 回归 4 failed→4 passed，另 16/16、并发 16 的 65,536 输入诊断通过。'
+  source: '来源：vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/24779 （open，2026-12-05）。文中引用 #21252 只处理过期 block ID，#17659/#18307 是启动时整体重置 V1 cache，均不覆盖运行期页零被写脏的情况。'
+  behavior: Qwen3.6-35B-A3B W4A8/C8 的 P/D 服务里，draft 第一层 query 全部有限，但 attention 输出变成 NaN；最终 draft logits 全 NaN，7 个投机预测全部退化成 token 0，整批请求接受率为 0，线上表现为输出乱码或空转。P 与 D 之间传输的可见上下文 KV 完全一致，因此问题只在本地预留页。仅启动时清零后，dummy/idle 执行仍可再次污染，重启不能长期规避。
+  trigger_surface: 浮点（bf16/fp16）滑窗 KV、投机 draft、P/D 分离服务；dummy/idle 执行发生在启动之后；FIA 走 cached 路径并读取滑窗掩码边界 tile。整数 KV、full attention、未走 cache 的 prefill 不触发。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: KV状态
+        to: 数值结果

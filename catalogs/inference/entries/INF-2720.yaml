@@ -1,0 +1,56 @@
+id: INF-2720
+legacy_ids: []
+slug: gbsa_union_tnd_srcstride_byte_units
+aliases: []
+title: 块稀疏注意力 TND 连续输出 srcStride 单位错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: GBSA epilogue
+  behavior: UNION TND、KV head=1 连续输出路径中，epilogue 多行搬运的 srcGap 按字节算，而 DataCopyPad 的 srcStride 单位是 32B 块；headDim 非 16 对齐时跨行寻址错位。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Atlas A2/910B、maskType=3 UNION、blockShapeX=8、Q 布局 TND、KV head=1，headDim=80/96/112 等非 16 倍数时 attentionOut 除每块首行外全部错位；非 UNION 或 KV head>1 逐行搬运不触发。
+  visibility: 静默错误
+mitigation:
+  detect: 在 A2 UNION TND、KV head=1 下用 headDim=80/96/112 与参考实现逐元素比对 attentionOut，重点看每块第二行起的偏移；同时覆盖非 UNION/BNSD/KV head>1 对照。
+  fix: PR https://gitcode.com/cann/ops-transformer/merge_requests/18657 （merged）：srcGap 改为 `(embedRound - embed) / (32U / sizeof(ElementOutput))`，按 32B 块单位计算；9.3.0 同步 !18671 亦 merged，发布版本未核实。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9399
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/merge_requests/18657
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: TRN-0874
+original:
+  mechanism: '`generic_block_sparse_attention` 在 Atlas A2（Arch22）的 UNION 模式下，Q 布局为 TND、KV head 数为 1（GQA 全头共享单 KV 组）时走连续输出路径。epilogue 的 `CopyOToGm` 一次 DMA 搬运多行，源步长 `srcGap` 由 `block_epilogue_rescale_o.hpp` 按字节计算，但 `DataCopyPad` 的 `srcStride` 参数单位是 32 字节数据块。当 headDim 不是 16 的倍数（如 80/96/112）时，按字节算出的 srcGap 换算成块单位后跨行地址错位，除每块首行外 O 输出全部写到错误位置。非 UNION 路径 tiling 强制 `blockShapeX=1`，每次只搬一行，srcStride=0，不触发；BNSD/BSND 或 KV head>1 也走逐行搬运。修复把 srcGap 改为 `(embedRound - embed) / (32U / sizeof(ElementOutput))`，并指出同目录 `block_epilogue_rescale_o_low_prec.hpp` 存在同型旧公式，但当前 REDtype 恒为 float、低精度特化不可达。'
+  source: 来源：cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9399 （closed，2026-12-05）；修复 PR https://gitcode.com/cann/ops-transformer/merge_requests/18657 （merged），9.3.0 同步 PR !18671 亦 merged。
+  behavior: Atlas A2/910B 上跑块稀疏注意力，Q 用 TND 布局、UNION 掩码、KV head=1、headDim 取 80/96/112 这类非 16 对齐值时，attentionOut 每个 block 的第一行正常，第二行起整体错位，与参考实现逐元素比对大面积失败；没有报错、没有 NaN，单看数值范围也像正常 attention 输出。非 UNION 掩码、BNSD/BSND 布局或 KV head>1 时不复现，因此容易被误判为模型或 mask 问题。
+  trigger_surface: Atlas A2/910B（Arch22）、maskType=3（UNION）、blockShapeX=8、Q 布局 TND、KV head=1 的连续输出路径、headDim 非 16 的倍数。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  updates:
+  - date: '2026-12-06'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

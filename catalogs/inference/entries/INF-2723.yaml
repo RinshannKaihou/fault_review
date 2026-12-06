@@ -1,0 +1,60 @@
+id: INF-2723
+legacy_ids: []
+slug: sglang_qwen3moe_fused_expert_skip
+aliases: []
+title: Qwen3-MoE 融合专家 checkpoint 被静默跳过
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: sglang
+    component: Qwen3Moe.load_weights
+  behavior: transformers 5 的融合 experts.gate_up_proj/down_proj 布局在 mlp.experts 守卫处被 continue 跳过；分专家映射不匹配，专家权重静默不加载。
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: Qwen3-30B-A3B 经 transformers 5 save_original_format=False 导出后，SGLang 启动正常且无缺失参数 warning，但每个 MoE 层专家权重未初始化，生成从首个 token 起乱码或重复噪声；同一目录 vLLM 加载正常。
+  visibility: 静默错误
+mitigation:
+  detect: 加载后用 `experts.w13_weight/w2_weight` 与源 checkpoint 的 `gate_up_proj/down_proj` 逐元素比对，或检查加载日志中缺失参数；对 transformer 5 融合导出目录跑一次短生成并与原格式对照。
+  fix: 待定（issue 2026-12-05 open，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/55479
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-1125
+pattern: PAT-INF-0034
+original:
+  mechanism: 'transformers 5 在 `save_pretrained(..., save_original_format=False)` 时把 Qwen3-MoE 专家保存为融合布局：`model.layers.N.mlp.experts.gate_up_proj` 形状 `[num_experts, 2*moe_intermediate_size, hidden_size]`、`down_proj` 形状 `[num_experts, hidden_size, moe_intermediate_size]`。SGLang 的 `Qwen3MoeForCausalLM.load_weights`（`python/sglang/srt/models/qwen3_moe.py`）按旧的分专家命名 `experts.<i>.up_proj.` 匹配：名称先命中 `stacked_params_mapping` 的 `up_proj` 子串，但 `if "mlp.experts" in name: continue` 直接跳过；`expert_params_mapping` 又没有能匹配融合名的条目，`is_expert_weight` 保持 False；名称不在 `params_dict`（实际参数名是 `experts.w13_weight`）时走到 `continue`，`logger.warning("Parameter ... not found")` 分支从未执行。`down_proj` 走同一路径。模型因此带着未初始化的专家权重启动并生成乱码。vLLM 的 `qwen3_moe.py` 已有融合 checkpoint 分支，所以同一导出目录在 vLLM 上正常，问题只在 SGLang 加载器。'
+  source: 来源：SGLang issue https://github.com/sgl-project/sglang/issues/55479 （open，2026-12-05）。同机制旧条目见 INF-1125（compressed-tensors run_compressed=False 解压漏映射融合专家）。
+  behavior: 把 Qwen3-30B-A3B 用 transformers 5 的 `save_original_format=False` 导出后交给 SGLang 启动，服务能正常起来、不打印任何缺失参数 warning，但每个 MoE 层实际使用的是未初始化专家权重，生成文本从第一个 token 起就是乱码或重复噪声；短 prompt 与长 prompt 都一样。把同一目录交给 vLLM 则输出正常，因此容易被误判为模型文件损坏。
+  trigger_surface: SGLang Qwen3-MoE 模型、transformers 5 融合格式 checkpoint（save_original_format=False，或复合模型中 model_type 无转换映射时自动写出）、未走分专家命名；vLLM 加载同一目录不受影响。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  updates:
+  - date: '2026-12-06'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

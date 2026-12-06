@@ -1,0 +1,54 @@
+id: TRN-0874
+legacy_ids: []
+slug: gbsa_union_tnd_epilogue_srcstride_units
+aliases: []
+title: BSA UNION TND epilogue 源步长单位错致 O 错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: BSA CopyOToGm
+  behavior: epilogue CopyOToGm 多行批量搬运把 srcGap 按字节计算，而 DataCopyPad 的 srcStride 以 32 字节数据块为单位；headDim 非 16 对齐时 DMA 跨行寻址错位。
+effect:
+  objects:
+  - 数值结果
+  detail: UNION 模式、blockShapeX=8、Q 布局 TND、KV head=1 且 headDim 为 80/96/112 等非 16 倍数时，除每块首行外 attention 输出整行错位；其他布局或非 UNION 路径不触发，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 固定 commit 对比 aclnnGenericBlockSparseAttention 与参考实现的 attentionOut，覆盖 headDim 非 16 对齐的 UNION TND 形状。
+  fix: issue 正文给出修复：srcGap 改为 (embedRound - embed)/(32U/sizeof(ElementOutput))；同目录低精度特化存在同型旧公式（当前 REDtype 恒为 float，暂不可达）。issue 于 2026-12-05 closed，合入版本与 PR 号未核实。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9399
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2720
+original:
+  mechanism: 'cann/ops-transformer #9399（2026-12-05，closed，Atlas A2/910B Arch22，CANN 版本待填）：generic_block_sparse_attention 在 UNION 模式（maskType=3）、Q 布局 TND、KV head=1 的连续输出路径中，block_epilogue_rescale_o.hpp 的 CopyOToGm 每次 DMA 搬运多行，源步长 srcGap 被按字节计算，而 DataCopyPad 的 srcStride 单位是 32 字节数据块。headDim 非 16 对齐（80/96/112 等）时错误的源步长使 DMA 跨行寻址错位，除首行外 O 输出全部异常；非 UNION 路径 tiling 强制 blockShapeX=1、每次只搬一行，其他 UNION 布局（BNSD/BSND 或 KV head>1）走逐行搬运（srcStride=0），均不触发。issue 给出修复后 srcGap=(embedRound-embed)/(32U/sizeof(ElementOutput)) 精度恢复，并指出 block_epilogue_rescale_o_low_prec.hpp 的 CopyOToGm 存在同型公式，当前 kernel 实例化 REDtype 恒为 float 故不可达。日志只给修复前后描述，未附测试环境版本与完整精度数据。'
+  source: 'cann/ops-transformer #9399（2026-12-05，closed）：https://gitcode.com/cann/ops-transformer/issues/9399 ｜ 推理库同源条目 INF-2720'
+  behavior: 训练或推理使用 BlockSparseAttention 的 UNION TND 连续输出路径时，只要 headDim 不是 16 的倍数（如 80/96/112），attention 输出除每个块的首行外整行错位，与参考实现精度比对失败；普通 dense attention 或非 UNION 路径完全正常，也没有任何报错或 NaN，只有逐元素对拍才能看出。长序列稀疏注意力训练若用这些 headDim，前向隐状态从第一层起就是错的。
+  trigger_surface: cann/ops-transformer generic_block_sparse_attention，maskType=3（UNION）、blockShapeX=8、Q 布局 TND、KV head=1、headDim 非 16 对齐；Atlas A2/910B Arch22，CANN 版本待填。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  updates:
+  - date: '2026-12-06'
+    fields:
+    - effect.objects
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

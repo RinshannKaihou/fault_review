@@ -1,0 +1,56 @@
+id: TRN-0873
+legacy_ids: []
+slug: msswift_grpo_real_loss_invalid_group_denominator
+aliases: []
+title: ms-swift GRPO REAL loss 分母计无效组
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: ms-swift
+    component: grpo_trainer real loss
+  behavior: loss_type='real' 先用 valid_mask 过滤掉全对/全错组，分母却仍用 group_rewards.size(0) 的总组数，无效组不贡献分子但继续占分母。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  detail: 混合 batch 中有效组比例变化时，loss 与梯度被静默乘 n_valid/n_total（2 有效/4 组实测 0.5 倍），等效学习率随 batch 组成漂移；无报错、无 NaN。
+  visibility: 静默错误
+mitigation:
+  detect: 构造含全对/全错组的 batch，比较 loss_type='real' 的 loss 与 valid_mask.sum() 归一化的参考值；监控有效组比例与 loss 量级的联动。
+  fix: '待定（issue open 2026-12-05；建议分母改为 valid_mask.sum().clamp(min=1)，作者指出竞争 refactor PR #10683 仍用总组数）'
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10688
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'modelscope/ms-swift #10688（2026-12-05，open，ms-swift main ece3bcc6，torch 2.7.0+cu128/RTX 5090）：swift/rlhf_trainers/grpo_trainer.py 的 loss_type=''real'' 分支在 :1105 用 `valid_mask=(pos_mask.sum(dim=1)!=0)&(neg_mask.sum(dim=1)!=0)` 过滤出同时含正负样本的有效组，:1110 取 `batch_scores=group_scores[valid_mask]`，但 :1125 的 `loss=(neg_loss+pos_loss).sum()/group_rewards.size(0)` 仍除以总组数。无效组（全正或全负）贡献零分子却占分母，loss 与梯度被缩成 n_valid/n_total。作者给出纯 tensor 复现：4 组 K=4、2 个有效组时当前实现 1.2628、正确值 2.5256，恰为 0.5 倍；并指出竞争 refactor PR #10683 的 compute_real_loss() 仍使用 `/ group_rewards.size(0)`，未修此分母。'
+  source: 'modelscope/ms-swift #10688（2026-12-05，open）：https://github.com/modelscope/ms-swift/issues/10688'
+  behavior: 用 ms-swift 跑 GRPO 且 loss_type='real' 时，只要一个 batch 里出现全部答对或全部答错、没有正负对比的组，这些组不产生任何学习信号，却仍然摊薄 loss 和梯度：4 组里 2 组有效时更新量只有正确值的一半。训练日志里的 loss 看起来平滑正常、没有 NaN 或报错，但有效学习率随全对/全错题的比例随机变化，模型在该学的题上更新不足，调参时很难归因到 loss 归一化。
+  trigger_surface: ms-swift GRPO loss_type='real'，batch 内存在全正或全负（无对比）组；ms-swift main ece3bcc6、torch 2.7.0。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: RL训练回路
+        to: 损失计算

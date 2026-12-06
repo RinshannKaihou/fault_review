@@ -1,0 +1,60 @@
+id: INF-2719
+legacy_ids: []
+slug: hicache_pp_hf3fs_eic_key_collision
+aliases: []
+title: HiCache PP 各 stage 共用 L3 键互读对方 KV
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sglang
+    component: HF3FS / EIC L3 storage 键
+  behavior: HiCache页键各rank相同，HF3FS/EIC仅用tp_rank；PP>1且TP=1或各stage的TP rank相同时，未加pp_rank，致共用同一文件与元数据表，后写覆盖或跳过并读到别stage层。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: PP=2、TP=1 时两个 stage 都用 hicache.0.bin / rank0 元数据；本地元数据下互相覆盖页面，全局元数据下第二 stage 跳过写入并读回第一 stage 的页，前缀命中后模型无报错输出错误。
+  visibility: 静默错误
+mitigation:
+  detect: PP>1 + HiCache 时在 L3 对象名/文件名中核对是否含 pp_rank；对同一前缀分别由各 stage 写入后读回，比对各层 KV 的 layer 归属与内容。
+  fix: '待定（issue 2026-12-05 open；正文称 NIXL 同类问题见 #54230，HF3FS/EIC 尚未修复）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/55639
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-0517
+pattern: PAT-INF-0230
+original:
+  mechanism: HiCache 的页键是 token hash，所有 rank 相同；按设计各后端必须自行把 rank 加进对象名或文件名。`file`、`fast_file`、`mooncake` 后端使用带 pp_rank 的后缀，HF3FS 与 EIC 只用 `tp_rank`：EIC 的 `eic_prefix` 是 `{model}_mha_attn_{layout}_{rank}_{world_size}_@sglang`（MLA 路径甚至不带 rank），HF3FS 用 `{file_path_prefix}.{rank}.bin` 加每 rank 元数据表。PP=2、TP=1 时两个 pipeline stage 都得到 rank 0，写入同一个 `hicache.0.bin` 和同一张元数据表。单机本地元数据下，两个 stage 各自在进程内对同一文件分配 slot，互相覆盖页面（即使 prompt 不同）；使用全局元数据服务器时，第二 stage 发现 key 已存在就跳过写入，后续读取直接拿到第一 stage 的层，层数与内容都不匹配。HiCache 设计文档明确要求 PP 下使用 pp_rank 后缀，但这两个后端没有实现，也没有在 `--pp-size>1` 时拒绝启动。
+  source: 来源：SGLang issue https://github.com/sgl-project/sglang/issues/55639 （open，2026-12-05）。同机制旧条目见 INF-0517（Mooncake SSD 路径各 rank 共用）。
+  behavior: SGLang 以 `--pp-size 2` 加 HiCache 和 HF3FS 或 EIC L3 后端服务时，首个请求可能正常，后续命中前缀缓存后模型输出错误内容；没有异常、没有 NaN，日志里前缀命中率甚至正常。单机本地元数据时不同 prompt 的页面会互相覆盖，表现为结果随机漂移；接全局元数据服务器时固定读到另一个 pipeline stage 的层，错误可稳定复现。TP-only 或使用 file/fast_file/mooncake 后端的部署不受影响。
+  trigger_surface: SGLang HiCache + HF3FS 或 EIC L3 后端、pipeline parallel size>1、TP=1 或各 stage TP rank 相同；MLA 与 MHA 布局均受影响。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  updates:
+  - date: '2026-12-06'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

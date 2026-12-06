@@ -87,6 +87,8 @@
 
 2026-12-05 同族新增：[#740](https://gitcode.com/Ascend/msprobe/issues/740)（open）缓存长度恰为 flush 阈值整数倍时，`update_data` 对重复 key 置脏且长度不变，`flush_data_periodically` 的取模判断再次命中，产生重复全量写盘并阻塞训练线程的同步 IO；[#745](https://gitcode.com/Ascend/msprobe/issues/745) / [#746](https://gitcode.com/Ascend/msprobe/issues/746)（open）图模式低精采集把 fp8 存成 `Float8_e4m3fn`，`torch.load` 读取失败，fp8 张量无法回读。前者是采集开销/重复写，后者是 fp8 dump 不可用。
 
+2026-12-06 同族新增（DeepInfer 整网采样面）：[#747](https://gitcode.com/Ascend/msprobe/issues/747)（open）无法 dump 出 DeepEP 仓自定义算子（class 类对象接口）；[#748](https://gitcode.com/Ascend/msprobe/issues/748)（open）对 `deep_gemm.bf16_gemm_nt` 这类 output 内置在入参里的接口采集不到输出；[#749](https://gitcode.com/Ascend/msprobe/issues/749)（open）整网 dump 需手工配置算子 API 路径；[#750](https://gitcode.com/Ascend/msprobe/issues/750)（open）不同模式 dump 方式不一致；[#751](https://gitcode.com/Ascend/msprobe/issues/751)（open）不支持在注册属性之前 import 属性。五条都使 DeepSeek-V4.1 Flash 整网精度 FAIL 的定位链缺层或缺算子，属采集覆盖面缺口，不转述为模型计算已损坏。
+
 ## B.15 torchtitan SDCReplayer 不覆盖模块自管反向状态，重放梯度乘 (k+1) 且签名不报
 
 `pytorch/torchtitan #6411`（open，2026-11-26）：`torchtitan/observability/sdc_replayer.py` 的 `SDCReplayer` 只快照/恢复/哈希 RNG 状态、已注册 `module._buffers` 和标准 `parameter.grad`。对 host-offload 的稀疏 embedding、外部 FP32 梯度缓冲或自定义 backward 累加器，模块自管状态（如 `self._pending_sparse_grad`）既不重置也不计入 `_signature()`。设 `num_replays=k`：参考执行累加 G，每次重放又累加一份 G，`optimizer.step()` 前变成 `(k+1)G`；`_signature()` 看不到这份状态，`SDCReplayMismatch` 不会触发。CPU 最小复现（`CustomGradModule`，`num_replays=2`）期望 `[2,2,2,2]`，实际 `[6,6,6,6]`，无异常。SparseAdam/Adam 等尺度不变优化器会把 `(k+1)x` 梯度吸收成短跑中约 1e-4 的 loss 漂移，常规测试很难发现。属可靠性工具对自定义反向状态的漏检面，按口径记盲区，不占故障条目。

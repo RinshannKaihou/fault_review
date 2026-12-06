@@ -1,0 +1,53 @@
+id: INF-2715
+legacy_ids: []
+slug: vllm_flex_attention_nan_unwritten_kv_tail
+aliases: []
+title: FLEX_ATTENTION 未写 KV 尾部 NaN 经 0×NaN 扩散
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm
+    component: flex_attention backend
+  behavior: flex_attention 的 mask 把 seq_len 之后的 slot 分数置 -inf，但 p@v 仍遍历整个 V block；0×NaN=NaN，最后一块未写槽位里的 NaN/Inf 进入输出。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: B200、block128/16，只在每请求最后一块seq_len后写NaN：FLEX_ATTENTION small_decode/small_prefill/mixed_small 3/3非有限；TRITON_ATTN/FLASH_ATTN在block16下0/6；同组请求也被污染。
+  visibility: 数值异常
+mitigation:
+  detect: 复用 vLLM _test_backend_correctness，向每请求最后 KV 块的 seq_len 之后填 NaN，分别跑 FLEX_ATTENTION 与 TRITON_ATTN/FLASH_ATTN 对照，检查输出是否 finite。
+  fix: 待定（issue https://github.com/vllm-project/vllm/issues/71782 open，2026-12-04；候选：FLEX_ATTENTION 层存在时扩展 needs_kv_cache_zeroing 清零新块，或由 torch flex 模板按 seq_len 裁剪 V 加载）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-04'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/71782
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM main 800c5749fe（main 9bf39207 未变）的 FLEX_ATTENTION 后端在 B200、torch 2.14.0+cu130、Triton 3.8.0 上，对每个请求最后一块 KV 中 slot >= seq_len 的未写位置处理错误。flex_attention.py:442 的 mask 把这些 slot 标记为无效，torch flex 模板把 score 置为 -inf（common.py.jinja:104），但它仍对整个 V block 计算 p@v（:135-137），而 0×NaN=NaN，因此尾部 NaN/Inf 字节进入输出。block list 又按 16-query 组归并（:780-789），一个 query 会读同组其他请求的尾部，所以连 seq_len 无未写槽的请求也会被污染。新块只有在 needs_kv_cache_zeroing（模型含 Mamba 层或混合精度 KV）时才清零；复用块保留前一个 owner 的尾部字节。报告者用 vLLM 自带 _test_backend_correctness（Qwen3-0.6B shape）复现：只向每请求最后一块 seq_len 之后写 NaN，FLEX_ATTENTION 在 block 128 与 16 下 small_decode/small_prefill/mixed_small 均 3/3 非有限；TRITON_ATTN 与 FLASH_ATTN 在 block 16 下 0/6。修复方向一为在有 FLEX_ATTENTION 层时清零新块（扩展 needs_kv_cache_zeroing，复用 KVBlockZeroer；#39283/#43741 对全注意力模型，#59896 草稿对所有模型）；方向二为改 torch flex 模板按 seq_len 裁剪 V 加载。来源 https://github.com/vllm-project/vllm/issues/71782（open，2026-12-04）。
+  source: 2026-12-04 每日扫描（GitHub 已认证检索）。https://github.com/vllm-project/vllm/issues/71782
+  behavior: 用 vLLM 的 FLEX_ATTENTION 后端做推理时，只要有 NaN/Inf 字节落在某个请求最后一块 KV 的未写尾部（复用块残留上一个请求的数据、或别的路径往块里写过非有限值），该请求的输出就会变成 NaN 或 Inf；同一个 batch 里其他请求也可能被带崩，因为 block list 按 16 个 query 一组归并，会顺带读它们的尾部。TRITON_ATTN 和 FLASH_ATTN 在同一份 KV 上保持有限，所以容易误判成模型或采样问题。短请求恰好对齐块边界时不触发，长 prompt 或混合 batch 下出现，服务不报错但输出全是 nan。
+  trigger_surface: vLLM FLEX_ATTENTION 后端；KV 块尾部 slot >= seq_len 含 NaN/Inf（复用块残留或跨路径写入）；block 128/16；B200、torch 2.14、Triton 3.8；FLEX_ATTENTION 与 TRITON_ATTN/FLASH_ATTN 对照
+  discovery: 2026-12-04 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-04'
+  audit:
+    round: daily-audit-2026-12-06
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
