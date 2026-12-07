@@ -31,6 +31,8 @@ evidence:
   kind: gitcode_issue
 - url: https://gitcode.com/Ascend/pytorch/merge_requests/49537
   kind: gitcode_pr
+- url: https://gitcode.com/Ascend/pytorch/issues/6435
+  kind: gitcode_issue
 relations: []
 original:
   mechanism: 'Ascend/op-plugin #694（2026-11-09 open）+MR 6179（open）：Ascend950PR_9589、torch_npu 2.13.0、CANN 9.2.0-beta.2。950 上 aclnn fused attention v3 不可用（npu_fusion_attention_v3 直接 RuntimeError: Ascend950 not support），SDPA 在 ScaledDotProductAttentionKernelNpuOpApi.cpp 回落 v1 npu_fusion_attention；v1 schema 返回 (Tensor×4, int seed, int offset, int numels)，其 meta 实现（_meta_registrations.py）把三个 int 写死 0；torch.compile 的 AOTAutograd 用 meta/fake 值追踪反向图，int 返回值无法携带运行时值→反向图 npu_fusion_attention_grad 不带 seed/offset/numels（取默认 0）→反向用 seed=0/offset=0 重新生成 dropout 掩码，与 forward 真实掩码不同→梯度错。对照 910B3 走 v3（seed/offset 是 Tensor 输出、经 getitem 串入反向图）8/8 组合通过。图级证据：950 反向图为 npu_fusion_attention_grad.default(..., scale_value, keep_prob) 无 seed/offset；910B3 为 npu_fusion_attention_grad_v3.default(..., seed=getitem_4, offset=getitem_5)。影响 950 上所有 SDPA+dropout>0+反向+torch.compile 训练；前向逐位一致故推理/数值用例无法发现。修复 MR 6179 新增 tensor RNG 包装算子对（forward 把 v1 int 以 int64 Tensor 暴露、backward 内部还原），Python 同语义原型验证 aot_eager/inductor×dynamic 4 组合梯度 max_abs=0。'
@@ -40,6 +42,7 @@ original:
   discovery: 2026-11-10 每日扫描
   notes:
   - 2026-11-13 回访：回访：torch_npu 侧修复 MR !49537（open）出现，改 tensor-RNG 包装并接线 apply_sdpa_950_dropout_fix，安全子集（950+4D BNSD+fp16/bf16/fp32+无 mask+非 causal+dropout>0+grad）路由到 InductorNpuAttentionFunction，TORCH_NPU_SDPA_950_FIX=0 可关；op-plugin !6179 状态未变。机制判定不变。
+  - 2026-12-07 同一机制的新入口：Ascend950PR/torch_npu 2.15.0+git9aefd8c/CANN 9.2.0，npu_fusion_attention 与 F.sdpa(bool attn_mask / is_causal=True) 在 aot_eager 与 inductor 下前向逐位一致、q/k/v 梯度 max_abs 73.3/76.7/2.15，op-plugin meta 把 int RNG 写死为 0，AOTAutograd 反向取 seed=0 重建 dropout mask；跟踪 MR !49537。
 migration:
   method: scan
   scanned: '2026-11-10'
@@ -57,4 +60,8 @@ migration:
     - original.notes
   - date: '2026-11-17'
     fields:
+    - original.notes
+  - date: '2026-12-07'
+    fields:
+    - evidence
     - original.notes

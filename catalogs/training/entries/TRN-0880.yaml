@@ -1,0 +1,51 @@
+id: TRN-0880
+legacy_ids: []
+slug: dvm_spec_reduce_overwrites_aliased_accumulator
+aliases: []
+title: DVM spec 归约覆盖别名累加器输入
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: pytorch
+    component: DVM spec 归约融合
+  behavior: spec 两阶段归约把第一阶段中间值写进输出 buffer，而输出与第二阶段仍需读旧值的 accumulator 是同一 primals_6，旧值被覆盖后重复累加
+effect:
+  objects:
+  - 数值结果
+  - 指标/日志
+  detail: 辅助损失累加器 eager 2.2566e-4→DVM 0.6538；单独损失仍为 2.2566e-4；同 buffer 对照 0.54419416→128.04419；无报错
+  visibility: 静默错误
+mitigation:
+  detect: 对 out 与旧 accumulator 同 buffer 的归约图做 A/B；禁止 reduction 与 mutation 垂直融合后对比数值
+  fix: 报告者本地在 NpuDvmScheduling.can_fuse_vertical 拦截「mutation 目标是仍需读旧值的实际输入」的 reduction+mutation 融合；issue open，master 5148ffb 未见同样保护
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/4958
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-1522
+original:
+  mechanism: 'Ascend/pytorch #4958（2026-09-20，open；910B2 / torch 2.12.0+cpu / CANN 9.1.0 / torch_npu 从 v2.12 分支 commit f38033913dbefc3a74dbdc4d4838794790d834f8 构建，真实 DVM 后端）：在适配 DeepSeek V4 indexer 辅助损失时，DVM 编译后原地累加出现静默错值。生成 kernel dvm_fused_add_copy__div_mean_mul_squeeze_5 被 k.spec_next() 分成两阶段，调用时旧 accumulator 与输出是同一个 primals_6（run(buf29, buf33, primals_6, primals_6)）：第一阶段把归约中间值 128 写进输出 buffer，覆盖了第二阶段 add 仍需读取的旧 accumulator，随后 add 用被覆盖的值再累加。单独算出的辅助损失在 DVM 与 eager 下相差约 1.46e-11，说明归约本身正确；错的是归约结果与原地累加的融合。历史 A/B：eager 累加器 0.00022566445113625377，DVM 未保护 0.6538197994232178，加入别名融合保护后 0.000225664465688169；直接调用历史 kernel，初始 accumulator=0.5、本次应加约 0.04419417，独立输出得 0.54419416，输入输出同 buffer 得 128.04419。报告者本地在 NpuDvmScheduling.can_fuse_vertical 中拦截该融合，并指出 master 5148ffb 的 mlir_fusion.py 未见同样保护、disable_post_reduce_fusion 默认关闭；该问题在 2026-08-21 实测后于 2026-12-06 重新核对，尚未在最新配套上重跑。'
+  source: Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/4958 （open，2026-09-20，2026-12-06 更新；含生成代码、A/B 数据与本地规避）
+  behavior: 在 DVM 后端上编译带原地累加的计算图（把归约结果加进已存在的累加器，且输出和累加器是同一块 buffer），累加后的数值会明显偏大：日志里的辅助损失从 2.26e-4 变成 0.65，看起来像 loss 突然跳了几万倍。单独算这个损失又是对的，carrier 输出与梯度差为 0，所以很容易误判成训练不稳定而不是编译器错值；把输出换成独立 buffer 或禁掉这处融合就恢复正常。除辅助损失日志外，任何 `dst.add_(x.sum())` 式原地累加若命中同一别名都可能静默错值。
+  trigger_surface: DVM 后端 + spec 分阶段归约 + 输出与原 accumulator 别名（dst.copy_(x.sum()) 这类只写不读旧值的对照不触发）；配套版本未知
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

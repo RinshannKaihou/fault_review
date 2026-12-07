@@ -1,0 +1,53 @@
+id: TRN-0881
+legacy_ids: []
+slug: opsnn_kl_div_loss_grad_broadcast_scaling
+aliases: []
+title: kl_div_loss_grad 广播时 mean 缩放取错 shape
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: cann
+    component: kl_div_loss_grad tiling
+  behavior: reduction=mean/batchmean 的除数按 input(self) shape 计算而非 broadcast 后输出 shape；self 被 target 放大时梯度缩放系数偏大
+effect:
+  objects:
+  - 梯度
+  - 训练轨迹
+  detail: self 与 target 广播后，KL 反向梯度按 self 元素数而非输出元素数归一，短 self 场景梯度被放大；正向 loss 正常、无报错
+  visibility: 静默错误
+mitigation:
+  detect: 构造 self broadcast 到 target 的 KLDivLoss(reduction='mean'/'batchmean')，与 fp64 手算梯度对拍；检查 out=broadcast(self,target)
+  fix: 修复 MR !18293（open，2026-12-02）：缩放系数改按输出 y shape，输出契约改为 broadcast(self,target)，UT 108/108
+labels:
+  stage:
+  - sft
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/merge_requests/18293
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-nn 的 aclnnKlDivLossGrad / kl_div_loss_grad 在 arch35 tiling 中，reduction=mean/batchmean 的缩放系数 CalcReductionCof 原先按 input(self) 的 shape 计算：mean 取 self 元素总数、batchmean 取 self 第 0 维。但正向 KL loss 的输出是 broadcast(self,target)，当 target 把 self 放大时，除数应取输出 y 的元素数；原实现除数偏小，反向梯度被系统性放大。PR !18293 还指出输出 shape 契约此前被限定为与 self 相同，self 与 target 放大方向广播时直接拒绝，正确契约应为 out=broadcast(self,target)。修复把 CalcReductionCof 入参改为输出 y shape、infershape 改为 BroadcastShape(self,target)，并在 infershape/tiling/aclnn 三层统一校验 self/target/gradOutput 的广播关系，golden 与 ST executor 也按 broadcast 后的叶子张量求梯度。验证：op_host UT 108/108 通过，golden 用 numpy/torch 全 reduction × log_target 组合比对通过；新增 mean=1/(2048×96) 的缩放正向用例。
+  source: cann/ops-nn 修复 MR https://gitcode.com/cann/ops-nn/merge_requests/18293 （open，2026-12-02；PR 描述含根因、契约修正与 UT 结果；无独立 issue）
+  behavior: 在 NPU 上用 nn.KLDivLoss(reduction='mean' 或 'batchmean') 做蒸馏/RL 的 KL 正则，且 self 与 target 形状不同、需要 broadcast（常见是 self 少一维或被 target 放大）时，正向 loss 看起来正常，反向梯度却按 self 的元素数而不是输出元素数归一，短 self 场景梯度会被放大若干倍。训练不报错、loss 曲线正常，只有与 fp64/CPU 梯度对拍或看梯度范数才会发现；同一机制在 batchmean 下按 self 第 0 维取除数，batch 维广播时同样错。
+  trigger_surface: cann/ops-nn kl_div_loss_grad arch35；reduction=mean/batchmean；self 与 target 发生放大方向 broadcast；aclnn 两段式或 PyTorch KLDivLoss 反向
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

@@ -1,0 +1,57 @@
+id: TRN-0883
+legacy_ids: []
+slug: verl_triton_lce_ignore_index_uninit
+aliases: []
+title: verl Triton LCE 对 -100 读未初始化并产生伪梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: verl
+    component: linear CE triton 后端
+  behavior: triton 后端不把 labels<0 并入 mask；_logprobs 用 empty 分配且掩码位置从不写入，_store_selected_logprobs 无条件 load，反向对 -100 注入 probs 梯度
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  detail: labels=-100 时：sum/mean loss 可能 NaN 或看似有限；reduction='none' 时 logprob 为 -lse 或未初始化垃圾，2D labels 下可写入 -lse；反向仍注入非零梯度，实测 hidden.grad norm 30.7。
+  visibility: 静默错误
+mitigation:
+  detect: 对含 -100 的 labels 用 triton 后端与 liger/F.cross_entropy 对拍 logprob 与梯度；出参预填 poison 内存检测未写位置
+  fix: 待定（issue open，2026-12-06；liger 后端已正确传 ignore_index=-100，triton 后端尚未修）
+labels:
+  stage:
+  - rl
+  - sft
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/9064
+  kind: github_issue
+relations: []
+original:
+  mechanism: verl 0.11.0.dev0（main acaee214）的 linear_cross_entropy(impl_backend='triton')（verl/workers/kernel/linear_cross_entropy/triton/lce_cuda.py）未处理 ignore_index。efficient_entropy_forward 在 lce_cuda.py:652/681 用 torch.empty 分配 _logprobs；efficient_entropy_kernel_general_mainloop:370-374 的 mask=(labels>=vocab_left_idx)&(labels<vocab_right_idx) 对 labels=-100 恒 False，_logprobs[token_idx] 从不写入；_store_selected_logprobs:381 仍无条件 tl.load 该未初始化内存并加到归约结果，reduction=sum/mean 可得到 NaN 或 allocator 残留值。2D labels + reduction='none' 时 _logprobs 初值为 0.0，_store_selected_logprobs 写入 0.0-lse；efficient_entropy_backward:836-837/985/1639 的 global_ids==labels 对 -100 恒 False，把 -d_logprobs*probs 注入 d_hidden 与 d_weight。对照 liger 后端在 lce_kernel.py:175/185 正确传 ignore_index=-100。最小复现：hidden(2,8,128) bf16、weight(256,128)、前 4 列 labels=-100，sum 返回 nan；reduction='none' 时掩码 token logprob 为 -30.2/-27.1/-35.9/-29.5，hidden.grad 掩码位置 norm 30.67。
+  source: verl issue https://github.com/verl-project/verl/issues/9064 （open，2026-12-06，含自包含 CUDA 复现与源码行号）
+  behavior: 在 verl 的 SFT/RL 训练里用 triton 后端的 fused linear cross entropy 且 labels 含 -100（prompt/padding mask）时，reduction=sum/mean 的 loss 可能直接是 NaN，也可能只是看似正常的有限值；reduction=none 时被掩码 token 的 logprob 是 -lse 或未初始化垃圾，反向仍给这些位置注入非零梯度（实测 hidden.grad norm 30.7）。训练不报错、loss 曲线未必异常，但 prompt/padding 位置在被监督，梯度被污染。
+  trigger_surface: verl main acaee214；linear_cross_entropy(impl_backend='triton') / fused_causal_lm_forward 路径；labels 含 -100 或其他负 ignore_index
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - visibility

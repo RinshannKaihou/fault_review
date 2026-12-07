@@ -43,3 +43,13 @@
 
 - [cann/ops-transformer #9395](https://gitcode.com/cann/ops-transformer/issues/9395)：极简 FlashAttention 样例比较器把意外 NaN 判为通过（比较逻辑未把非有限值当作失败），修复 PR [!18654](https://gitcode.com/cann/ops-transformer/merge_requests/18654) 改为显式拒绝非有限输出；样例跑通不代表 kernel 数值正确。
 - [tenstorrent/tt-metal #68556](https://github.com/tenstorrent/tt-metal/issues/68556)：Quasar 仿真器上 `eltwise_unary_typecast` 的 Int32→Int8 对负数返回错误值（golden `-g` 变成 `-(128-g)`，1024 个输出中 489 个错），`ttsim` 又跳过该 `SFP_STOCH_RND instr_mod1=13` 用例；属仿真器实现与覆盖盲区，不能据此判定真机 kernel 已损坏。
+
+## IB.7 2026-12-06 批次新增的测试/工具判定盲区
+
+- [cann/ops-math #5792](https://gitcode.com/cann/ops-math/issues/5792) / [!8764](https://gitcode.com/cann/ops-math/merge_requests/8764) / [!8766](https://gitcode.com/cann/ops-math/merge_requests/8766)：`torch_extension_ut_runner.py` 在测试文件加载失败时仍以退出码 0 结束，CI 把未执行的用例当通过。
+- [cann/ops-transformer #9415](https://gitcode.com/cann/ops-transformer/issues/9415) / [!18720](https://gitcode.com/cann/ops-transformer/merge_requests/18720) / [!18724](https://gitcode.com/cann/ops-transformer/merge_requests/18724)：`convert_yaml.py` 在输入缺失、YAML 解析失败或写输出失败时返回 0，构建步骤假成功。
+- [cann/ops-nn !18904](https://gitcode.com/cann/ops-nn/merge_requests/18904)：`CrossEntropyLoss` UT 的 `verify.py` 未校验元素数量，广播后的错误 shape 也能通过比较。
+- [cann/ops-nn #12059](https://gitcode.com/cann/ops-nn/issues/12059)：`install_deps.sh` 依赖命令失败时返回成功，环境缺依赖被掩盖。
+- [cann/ops-math #5791](https://gitcode.com/cann/ops-math/issues/5791) / [!8763](https://gitcode.com/cann/ops-math/merge_requests/8763) / [!8767](https://gitcode.com/cann/ops-math/merge_requests/8767)：`insert_kernel_src.py` 在 ALL fallback 紧跟芯片专属项时重复插入 `kernelSrc.value`，编译配置重复但构建不报错。
+- [cann/ops-transformer #9414](https://gitcode.com/cann/ops-transformer/issues/9414) / [!18719](https://gitcode.com/cann/ops-transformer/merge_requests/18719) / [!18725](https://gitcode.com/cann/ops-transformer/merge_requests/18725)：`gen_coverage.py` 的 `-f` 多值只保留首个、空参数触发 IndexError，覆盖率统计漏掉过滤组。
+- [vllm-ascend #24781](https://github.com/vllm-project/vllm-ascend/pull/24781)：`spec_acceptance` 检测器只校验单字段范围，`low_threshold > high_threshold` 时低侧对健康流量持续误报、高侧永不触发；`accepted_token_num` 超过 `draft_len+1` 时接受率可大于 1 并误触高侧阈值。属监控读数/告警判定缺陷，不代表投机解码计算错误。

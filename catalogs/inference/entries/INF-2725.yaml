@@ -1,0 +1,57 @@
+id: INF-2725
+legacy_ids: []
+slug: compressed_tensors_hadamard_reload_skips_norm
+aliases: []
+title: Hadamard 权重 reload 后漏除 sqrt(N) 致错算
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: HadamardTransform
+  behavior: 类级 scaled_data_ptrs 以 data_ptr 记录已归一化缓冲且从不清空；reload 原地覆写同地址权重后仍被判已归一化，process_weights_after_loading 跳过 1/sqrt(N) 缩放。
+effect:
+  objects:
+  - 模型权重
+  - 输出分布
+  - 输出内容
+  detail: reload_weights（direct/layerwise）或同进程反复实例化模型且复用同一data_ptr（含CUDA caching allocator复用地址）后，随机Hadamard变换少乘1/sqrt(N)，N=4096偏差64倍；无报错但输出整体错乱，重启恢复。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 未核实：issue 报告者给出根因与最小复现，未见修复 PR；需按模型实例清空/重建 scaled_data_ptrs 或在 reload 后强制重算归一化。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: 与 INF-1837（sleep/wake 后 DSA Hadamard 全零）同组件但机制不同：本条是归一化标志跨 reload 残留，不建立 var。
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/72241
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'vLLM main 698c955d（vllm/model_executor/layers/quantization/compressed_tensors/transform/module.py:34、75-85）中，HadamardTransform 用进程级类变量 scaled_data_ptrs: set[int] 记录已经除过 1/sqrt(N) 的共享权重缓冲，键是 partition.data.data_ptr()。process_weights_after_loading 只在 data_ptr 不在集合时才执行 partition.data.div_(sqrt(partition.data.size(0)))。该集合从不清空：direct reload 模式把 checkpoint 里的未归一化 Hadamard 矩阵原地 copy_ 进同一块 partition.data 存储，data_ptr 不变；layerwise reload 模式又把 HadamardTransform 放进 SKIP_MODULES，data_ptr 同样不变。重载后再次执行 process_weights_after_loading 时，data_ptr 已命中集合，归一化被跳过，所有变换矩阵保持未缩放。作者还指出同进程释放模型后再实例化、CUDA caching allocator 复用同一地址时，冷启动也会被误判为已归一化。最小复现用 16x16 Hadamard，冷启动得到 1/sqrt(16)=0.25，reload 后保持 1.0（应为 0.25）；N=4096 时偏差 64 倍。报告中给出 direct/layerwise 两种 reload 的代码路径与可运行 CPU/CUDA 复现脚本，环境为 vLLM 698c955d、PyTorch 2.14.1+cu126、RTX A6000；issue 为 open，未见修复 PR。'
+  source: 2026-12-06 每日扫描。GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/72241 （open，2026-12-06，含源码定位、最小复现与两种 reload 模式分析）
+  behavior: 使用 compressed-tensors 随机 Hadamard 变换（如 QuIP/旋转量化类 checkpoint）的服务，在调用 reload_weights 做权重热更新、或在同一进程内重建模型后，模型仍能正常启动、不报错、权重统计量也正常，但每次前向的 Hadamard 变换少乘 1/sqrt(N)（N=4096 时相当于放大 64 倍）。结果表现为量化模型输出整体错乱、logits 与 warm 基线明显偏离，长生成出现重复或乱码；重新启动进程才能恢复。RL 权重热更新场景每次同步后都会命中，属于静默的数值损坏。
+  trigger_surface: compressed-tensors 随机 Hadamard 变换 + reload_weights（direct 或 layerwise），或同进程反复实例化模型且复用同一 data_ptr；vLLM 698c955d、PyTorch 2.14.1+cu126、RTX A6000 实测，其他版本未核实。
+  signature: reload 后 Hadamard partition.data 的范数相对冷启动偏大 sqrt(N) 倍；以 N=16 复现时冷启动 0.25、reload 后 1.0。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - effect

@@ -1,0 +1,54 @@
+id: TRN-0879
+legacy_ids: []
+slug: qwen3_base_im_end_untrained_tied_row_lora
+aliases: []
+title: Qwen3-Base 终止符与起始符共享未训练嵌入行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 分词/模板
+    stack: transformers
+    component: Qwen3-Base 特殊 token 嵌入
+  behavior: <|im_end|> 与 <|im_start|> 共用同一条未训练的 tied embedding 行（norm 0.35），LoRA 冻结该行，两 logit 恒等，贪心解码总选低 id 的 <|im_start|>
+effect:
+  objects:
+  - 输出内容
+  - 训练轨迹
+  detail: LoRA SFT 后 1319 题仅 0.9% 回答能结束回合，strict 1.0%/lenient 39.7%；全参需足够步数才拆开 tie；将 im_end 行初始化为 endoftext 后 98% 正常结束
+  visibility: 质量退化
+mitigation:
+  detect: 训练前检查特殊 token 嵌入行范数与 tie；用 stop 条件统计结束率，不要只看 loss
+  fix: 规避：训练前 weight[im_end]=weight[endoftext]（实测 LoRA 51.0% strict、98% 结束）；TRL/模型侧修复未见 PR
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8827
+  kind: github_issue
+relations: []
+original:
+  mechanism: Qwen/Qwen3-0.6B-Base 与 Qwen3-1.7B-Base 的 tokenizer 中 <|im_end|>（151645）与 <|im_start|>（151644）指向同一条 embedding 行，且该行在预训练中未被训练（norm 0.35，普通 token 约 1）；config.tie_word_embeddings=True，输出层与输入 embedding 共享权重，因此两个 token 的 logits 恒等，贪心解码按 id 较小者选中 <|im_start|>。LoRA SFT 只更新 attention/MLP 的 LoRA 参数，这条 embedding 行被冻结，tie 永远不会被打破；TRL SFTTrainer 只在克隆 chat template 并新增 token 时才把 token 设为 trainable（sft_trainer.py:881-901），而这里 token 已存在，不会处理。复现：TRL da1fb9522/transformers 5.19.0.dev0/PEFT 0.21.0，Qwen3-0.6B-Base + LoraConfig(r=16, target_modules='all-linear') 在 GSM8K 上训练，vLLM 贪心解码 stop=<|im_end|>，1319 题仅 0.9% 结束，strict 1.0%、lenient 39.7%；lr 1e-4/3e-4/1e-3 下 strict 0.2/0.2/3.0%。全参训练可以拆 tie 但需要足够 update（169 步 lr 1e-5 时结束率 42-86%）；训练前把 im_end 行赋成 <|endoftext|> 行后 LoRA strict 51.0%、98% 结束。
+  source: TRL issue https://github.com/huggingface/trl/issues/8827 （open，2026-12-06，含 tokenizer/embedding 检查、GSM8K 实测与规避方法；有社区成员认领修复）
+  behavior: 在 Qwen3-0.6B/1.7B-Base 上用 LoRA 做 SFT，loss 正常下降、训练无报错，但模型永远学不会结束回答：<|im_end|> 与 <|im_start|> 共享一条未训练的 tied embedding 行，LoRA 冻结该行后两个 logit 恒等，贪心解码总输出 <|im_start|> 开启新回合。GSM8K 1319 题中只有 0.9% 的回答能正常结束，strict 准确率仅 1.0%（lenient 39.7%）；换成全参训练或先把 im_end 行初始化为 endoftext 行才恢复。
+  trigger_surface: Qwen3-0.6B/1.7B-Base；tie_word_embeddings=True；LoRA SFT（embedding 行冻结）；chat template 用 <|im_end|> 作为回合终止符
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem

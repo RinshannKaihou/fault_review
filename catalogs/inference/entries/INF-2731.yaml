@@ -1,0 +1,49 @@
+id: INF-2731
+legacy_ids: []
+slug: ascend_310p3_topk_neginf_out_of_range_index
+aliases: []
+title: 310P3 topk 把 -inf 换成最小值并返回越界索引
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: topk/argsort (310P3)
+  behavior: 310P3 的 topk/argsort 排序路径把 -inf 换成 dtype 最小有限值（-3.4e38 / -65504），返回值不再是 -inf，配对索引越出输入长度（长 4 返回 4）。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 310P3、torch_npu 2.10.0.post7：x=[2,-inf,-3,-inf] 的 topk(3) 返回 values [2,-3,-3.4028e38]、indices [0,2,4]；全 -inf 长度 3 返回 [3,4,5]。20 次字节一致，sorted=False 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 未核实：issue 给出手工绕开方案（用原布尔有效掩码 gather、单独拒绝越界索引并写 -1），不是算子修复；报告者仅要求索引落在 [0, n) 并保留 -inf 或明确文档化替代值。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: 与 INF-1386（ttnn.sort NaN 越过 padding 索引泄漏）同属选择/排序算子返回越界索引，但平台、算子与触发值不同，未建立 var。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6660
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend 310P3（Atlas 300I DUO，die 0）、CANN 9.2.1、torch 2.10.0+cpu、torch_npu 2.10.0.post7 的容器中，torch.topk(sorted=True) 对含 -inf 的输入返回两类错误：1) 值被替换为 dtype 最小有限值（FP32 为 -3.4028234663852886e38，FP16 为 -65504），不再保留 -inf；2) 配对索引落在 [0, n) 之外。四元素输入 [2, -inf, -3, -inf] 取 k=3，CPU 返回 values [2,-3,-inf]、indices [0,2,3]，310P3 返回 values [2,-3,-3.4028e38]（FP16 为 -65504）、indices [0,2,4]；全 -inf 的三元素输入取 k=3，310P3 返回 indices [3,4,5]，没有任何合法索引。20 次重复字节一致，说明不是随机抖动；同一环境 sorted=False 返回合法索引并保留 -inf，但对需要排序的调用不是等价替代；六元素混合输入的完整降序 sort 与 argsort 也复现同样症状。影响链：上游 transformers Qwen4 MoE 的 select_topk_indices（modeling_qwen4_moe.py:1104-1113，commit 29794f6）用 top_scores == -inf 把无效 group 转成 -1；现在返回有限最小值，该检查不再命中，无效 group 索引可变成越界 KV 位置。报告者尝试强制连续 score、把下游 cumulative counts 改 int32 均无效。issue 为 open，未定位到具体 kernel 代码路径；未给出 Ascend 官方确认。
+  source: 2026-12-06 每日扫描。GitCode Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6660 （open，2026-12-06，含 CPU/310P3 对照、20 次重复与上游 Qwen4 影响链）
+  behavior: 在 Ascend 310P3 上做 top-k 选择（尤其是分数里带 -inf 的 MoE group 选择、掩码选择或排序）时，torch.topk 不报错，但返回的 values 把 -inf 变成了一个很小的有限数，indices 还可能等于输入长度（越界）。调用方若用 -inf 判断“无效项”，会把这些项当成有效项继续用，越界索引再被拿去 gather/scatter，表现为选到错误专家、写到错误位置，最终输出乱码或崩溃；重复运行结果字节一致，不是偶发。CPU 与 sorted=False 路径正常，容易在对比时误判为数据问题。
+  trigger_surface: Ascend 310P3 / Atlas 300I DUO、CANN 9.2.1、torch_npu 2.10.0.post7、torch.topk(sorted=True) 输入含 -inf；四元素与三元素最小复现，其他 shape/dtype 未穷举。
+  signature: topk 返回 values 含 -3.4028234663852886e38（FP32）或 -65504（FP16），indices 出现 == n 的越界值；sorted=False 不出现。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

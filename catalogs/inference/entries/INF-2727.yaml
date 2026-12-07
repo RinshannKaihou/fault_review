@@ -1,0 +1,67 @@
+id: INF-2727
+legacy_ids: []
+slug: sglang_dual_stream_counts_shared_expert_twice
+aliases: []
+title: 解码双流路径重复计入共享专家致长生成漂移
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: sglang
+    component: DeepseekV2MoE 双流分支
+  behavior: 全量 decode CUDA graph 分支调用 forward_normal_dual_stream 时未转发 skip_shared_experts=True，路由行又跑一遍共享专家；返回后再加本地 S_local，共享贡献被计两次。
+effect:
+  objects:
+  - 隐状态
+  - 输出内容
+  detail: 8×H800 decode worker 全量 CUDA graph 且同开 SGLANG_SHARED_EXPERT_TP1=1、SGLANG_DP_SHARED_EXPERT_LOCAL=1 时，长生成约1–2k token后跑题、破碎英文、多语种混排并出现替换符；关闭局部共享专家后恢复。
+  visibility: 质量退化
+mitigation:
+  detect: 待定
+  fix: 未核实：issue 提出在两条双流 dispatch 分支都传递 skip_shared_experts，尚未见修复 PR；作者给出的规避是 decode worker 关闭 rank-local shared experts。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-06'
+remarks: 与 INF-2639 同属 decode CUDA graph 双流共享专家分支与路由分支整合错误；本条是 skip 标志未传递导致重复相加，不是跨流 WAR 竞争。
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/55799
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-2639
+pattern: PAT-INF-0231
+original:
+  mechanism: SGLang revision 291fbfcc 的 DeepSeek-V4.1 模型代码里，DeepseekV2MoE.forward 入口已带 skip_shared_experts=True（局部共享专家由外层单独计算并保存 S_local）。全量 decode CUDA graph 捕获分支调用 forward_normal_dual_stream 时没有转发该标志，于是 gather 后的路由行上又调度了一次共享专家，返回 R + S_extra；MoeRowTransport.return_output 随后再加已保存的 S_local，每行实际得到 R + S_extra + S_local，共享专家贡献被计两次。报告者在 8×H800 decode worker 上复现：SGLANG_SHARED_EXPERT_TP1=1、SGLANG_DP_SHARED_EXPERT_LOCAL=1、full decode CUDA graphs；同一 93-token astronomy prompt 生成 2048 token，前段正常，随后 reasoning_content 出现破碎英文、多语种混排和替换字符。离线用同一 tokenizer 解码生成的 token IDs 可复现同样文本；关闭 rank-local shared experts 后同请求连续 3 次保持连贯。另一条 _can_dual_stream_graph 的 TRT-LLM runner 分支同样漏传，作者建议分别验证。issue 为 open，未见修复 PR；作者还提出在修正后把共享专家与 gather/路由重叠以收回约 170µs。
+  source: 2026-12-06 每日扫描。GitHub sgl-project/sglang issue https://github.com/sgl-project/sglang/issues/55799 （open，2026-12-06，含源码定位、复现文本与开关对照）
+  behavior: DeepSeek-V4.1-Flash 一类带共享专家的 MoE 模型，在 decode 阶段同时开启全量 CUDA graph 与 rank-local 共享专家（SGLANG_SHARED_EXPERT_TP1=1、SGLANG_DP_SHARED_EXPERT_LOCAL=1）时，短回答可能看不出问题，但长生成（约 1–2k token 之后）会逐步跑偏：先偏离主题，接着出现不成句的英文、同一句混排多语种字符，最后吐出 � 替换符。服务不报错、不崩溃，吞吐正常，只有输出质量在长上下文中持续恶化；关闭局部共享专家或退回 eager/单流路径即恢复。
+  trigger_surface: SGLang DeepSeek-V4.1-Flash-1017、decode worker 全量 CUDA graph + SGLANG_SHARED_EXPERT_TP1=1 + SGLANG_DP_SHARED_EXPERT_LOCAL=1；8×H800、revision 291fbfcc 实测，其他图模式与后端未核实。
+  signature: 同一步 logits 与关闭 rank-local 共享专家的基线在长生成后分叉；MoE 行输出多出一次共享专家贡献（S_extra）。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  updates:
+  - date: '2026-12-07'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 模型定义
+        to: MoE路由
+    rewritten:
+    - detail
+    uncertain:
+    - effect

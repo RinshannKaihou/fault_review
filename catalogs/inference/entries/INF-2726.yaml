@@ -1,0 +1,51 @@
+id: INF-2726
+legacy_ids: []
+slug: offloading_connector_stale_sw_block_after_reset
+aliases: []
+title: 连接器缓存重置后仍存已释放滑窗块
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: OffloadingConnector
+  behavior: reset_prefix_cache(reset_connector=True) 把 store handler 进度回卷到 chunk 0，却不刷新旧进度之前的滑窗块 ID；下一步 store 按旧 ID 读取已释放并复用的块。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: '运行中重置 connector 缓存后，后续前缀命中可能加载其他位置或其他请求的 KV，输出内容错乱、重复或答非所问；某些时序下同一步骤会因同一块被重复 fence 抛 KeyError: 1，请求中断。'
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 未核实：issue 作者称已有修复（reset 时按 scheduler block table 刷新滑窗块 ID）与回归测试，但尚未见 PR 链接与合入状态。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: 与 INF-1298/INF-1322 的 KV 复用错块机制不同：本条是 connector 重置后 store 进度与块表不一致导致把已释放块写入离线层。
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/72193
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'vLLM main 7898659c22 的 OffloadingConnector + 滑窗 KV 组：释放后又被复用的滑窗块 ID 只在 first_live_chunk_idx 之后被清零。OnComputeStoreHandler.reset() 把进度回卷到 chunk 0，但旧进度之前的块 ID 没有从 scheduler 的 block table 重新读取，于是重启的 store 仍按旧 ID 读取，把已释放并已分配给其他位置的块内容写到 CPU 层，键却是本请求的前缀键。issue 给出单请求最小复现：block size 4、sliding window 8、4 个 GPU block；12-token prompt 先存入，位置 0 的块滑出窗口后被位置 3 复用；此时调用 scheduler.reset_prefix_cache(reset_connector=True)，下一步 store chunk 0 时读到的就是复用块。后果有两种：1) 另一位位置的 KV 以本请求键存进 CPU 层，后续前缀命中会加载错误 KV；2) 若复用块仍被新位置持有，store 会对同一块 fence 两次，_remove_pending_job 抛 KeyError: 1。报告者在 CPU 单测环境复现，未涉及真实 GPU 服务；修复方向是 reset 时从 scheduler block table 刷新滑窗块 ID。issue 为 open，未见 PR。'
+  source: 2026-12-06 每日扫描。GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/72193 （open，2026-12-06，含最小复现与根因链）
+  behavior: '启用 OffloadingConnector 与滑窗 KV 组（sliding-window 模型）时，如果在请求运行期间调用 reset_prefix_cache(reset_connector=True)（例如运维通过 POST /reset_prefix_cache?reset_external=true 清理缓存），服务不会立刻报错，之后的前缀命中却可能拿到其他位置或其他请求的 KV，表现为回答内容错乱、重复或答非所问；某些时序下同一步骤会因同一块被重复 fence 抛 KeyError: 1，请求中断。冷启动或未重置缓存的进程不出现。'
+  trigger_surface: OffloadingConnector + sliding-window KV group + 运行中 reset_prefix_cache(reset_connector=True)；vLLM main 7898659c22 的 CPU 单测环境复现，真实 GPU 服务与发布版本未核实。
+  signature: 'reset 后 store 的 chunk 0 块 ID 与 scheduler block table 不一致；_remove_pending_job 抛 KeyError: 1。'
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

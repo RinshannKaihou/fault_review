@@ -1,0 +1,57 @@
+id: INF-2730
+legacy_ids: []
+slug: dflash2_prefix_hit_acceptance_zero
+aliases: []
+title: DFlash2 前缀命中后 draft 接受率归零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: SlidingWindowManager 命中
+  behavior: DFlash2 且 APC 命中时缺陷机制未合并确认：或为 hit_length 虚高跳过 target 前向，或为非因果滑窗 FIA 缺 mask 读未写块。
+effect:
+  objects:
+  - 性能/资源
+  - KV状态
+  detail: DFlash2 + APC：warm 请求 ≥~3.5k token 接受率从 65–80% 掉到恰好 0%，cold 正常；真实 17–26k agentic 请求持续 0%，输出文本不变、吞吐退化。
+  visibility: 性能退化
+mitigation:
+  detect: 待定
+  fix: '部分修复待核实：PR #24788（backport #19512）改为非因果滑窗缓存 splitfuse mask 并使用 sparse_mode=4，A/B 中 warm 接受率由 0 恢复至 39.9–100%，16 个输出 SHA256 与基线一致；open，未合入。issue #24699 另提出 hit_length 不应计入 null 块。'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: '2026-12-04 曾因根因未定位按投机/性能路径拒收；本日 issue #24699 给出代码级 hit_length 链路，PR #24788 另给出 mask 修复的 A/B 数据，属新增证据，重新收录。与 INF-2716/INF-2610 的 NaN 机制相关但本条主因是命中长度虚高，未建立 var。'
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/24699
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/24788
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vLLM-Ascend 0.32.0rc1 + vLLM 0.32.0、Qwen3.8-27B-W8A8 目标模型 + 外部 DFlash2 drafter（5 层纯滑窗，window=2048）+ --enable-prefix-caching。DFlash2 是 context-anchored：drafter 用 target 的 hidden states 重建自己的上下文 KV（dflash/speculator.py 的 prepare_context_anchor/_prepare_dflash_inputs_kernel）。issue #24699 给出代码级链路：vllm/v1/core/single_type_kv_cache_manager.py 的 SlidingWindowManager._contiguous_blocks_for_hit 用 cdiv(2048-1, 896)=3，再因 use_eagle() 对 method=dflash 返回 True 加一块，共 4×896=3584 token；命中匹配处 del computed[i+num_contiguous_blocks:] 只保留尾部窗口块，其余用 null 填充，但 hit_length = len(computed_blocks[0]) * block_size 把 null 块也算进命中长度，报告约整段前缀。调度器因此认为 cached segment 已算完，跳过 target 在这段上的 forward，drafter 拿不到对应 hidden states，早期位置残留垃圾，ring-clamped block mapping 与实际填充块不一致，所有 draft token 都被拒，接受率恰好 0%。issue 实测：~3085/3375 token warm 接受率 74%/69%，~3520/3810/5840 token warm 掉到 0%，cold 为 65–77%；17–26k 的真实多轮 agentic 请求持续 0%。MTP 方法不受影响（预测头复用 target 全注意力 KV，无 null 填充）。另一条证据 PR #24788（Fixes #24699）把原因归为非因果滑窗 FIA 使用 sparse_mode=0 且无 mask，warm APC 请求读到未写块，attention 输出 NaN、DFlash2 draft 全零；改缓存 splitfuse mask 并用 sparse_mode=4/pre_tokens=next_tokens=W-1 后，A/B（Qwen3.8-27B-W8A8、TP2、K=7、APC）warm tok/s 与接受率从 0 恢复到 39.9–100%，16 个输出 SHA256 与基线一致。两条解释尚未合并：issue 归因于 hit_length 虚高跳过 target 前向，PR 归因于 FIA mask 缺失读未写块，均未由维护者确认；收录时并列记录，不把任一推断当作已定论。'
+  source: '2026-12-06 每日扫描。GitHub vllm-project/vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/24699 （open，2026-12-04 创建，含代码级 hit_length 分析与 cold/warm 实测）· 修复 PR https://github.com/vllm-project/vllm-ascend/pull/24788 （open，2026-12-06，backport #19512，含 A/B 接受率与输出哈希）'
+  behavior: 使用 DFlash2 外部 drafter 并开启前缀缓存（vLLM 0.32 默认开启）的推理服务，同一长 prompt 第一次（cold）接受率正常在 65–80%，重复请求命中前缀缓存后接受率直接掉到恰好 0%：每个 draft token 都被拒、meanlen=1.00，吞吐明显下降，但最终输出文本与 cold 一致，也不报错。阈值约 3.5k token，真实多轮 agentic 请求（17–26k）会长期停在 0%，而冷启动 benchmark 看不出问题。关掉 APC 或改用 MTP 方法后恢复正常。
+  trigger_surface: vLLM-Ascend 0.32.0rc1 + vLLM 0.32.0、DFlash2 外部 drafter（sliding_window=2048）+ --enable-prefix-caching、cached prompt 超过 ~3.5k token；A3/TP2、Qwen3.8-27B-W8A8 实测，其他长度与模型未核实。
+  signature: warm 请求 vllm:spec_decode_num_accepted_tokens_total 增量为 0、meanlen=1.00；cold 同 prompt 正常；关闭 APC 或切 MTP 后恢复。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: KV状态
+        to: 性能/资源
+    rewritten:
+    - behavior

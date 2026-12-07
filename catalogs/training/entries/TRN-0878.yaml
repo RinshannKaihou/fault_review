@@ -1,0 +1,56 @@
+id: TRN-0878
+legacy_ids: []
+slug: msswift_weight_sync_invents_param_names
+aliases: []
+title: ms-swift 权重同步反向改名虚构参数名
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: ms-swift
+    component: _build_reverse_renamings
+  behavior: 别名表先于 model._weight_conversions 生效，空列表又被当无转换而落到 get_model_conversion_mapping；反向改名给视觉塔/text-only 键硬加 language_model 前缀
+effect:
+  objects:
+  - 模型权重
+  - 训练信号
+  detail: Qwen3.5-0.8B 多模态 153 键被改成模型不存在的名字（tiny 21/35）；vLLM 权重同步缺视觉权重，rollout 与训练权重不一致且无报错
+  visibility: 静默错误
+mitigation:
+  detect: 对 revert_runtime_names_to_checkpoint 输出与 model.state_dict() 键集合做双向差集；重点检查 _weight_conversions 为空的多模态模型
+  fix: issue 2026-12-06 以 completed 关闭；修复提交/PR 未在正文给出，未核实
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10709
+  kind: github_issue
+relations: []
+original:
+  mechanism: ms-swift main e4de633 的 swift/rlhf_trainers/utils.py 中 _build_reverse_renamings 不再把模型自带 _weight_conversions 当权威：_CONVERSION_MODEL_TYPE_ALIASES 查找先于读取 model._weight_conversions，且 `if weight_conversions is None` 改成 `if not weight_conversions`，导致 from_pretrained 后 _weight_conversions == [] 的 Qwen3.5 模型被当成无转换而落到 get_model_conversion_mapping。Qwen3_5/3_5_MoE/Qwen4Exp 多模态模型走别名路径，把 model.visual.patch_embed.proj.weight 改名成 model.language_model.visual.patch_embed.proj.weight；text-only 模型则给 embed_tokens 和每个 decoder layer 加 model.language_model. 前缀。tiny 配置实测 35 个 runtime key 中 21 个被改成不存在名字（多模态三族）或 14 个中 13 个（text-only），Qwen3.5-0.8B 多模态计数 153。反向改名规则中的负向前瞻 (?!language_model\.) 只防双重前缀，不排除视觉塔或 text-only 模型自身的 model.* 键；transformers 自己的 revert_weight_conversion 在同一 state_dict 上改名 0 个键，证明这是 swift 侧逻辑错误。
+  source: ms-swift issue https://github.com/modelscope/ms-swift/issues/10709 （closed completed，2026-12-06，含 CPU-only tiny 复现；受影响的是 main/nightly e4de633 之后，4.6.1 发布版不含）
+  behavior: 用 ms-swift main/nightly 做 Qwen3.5 多模态 RL 训练时，训练本身正常，但把权重同步到 vLLM rollout 引擎前会经过反向改名：视觉塔参数被改成模型里不存在的 model.language_model.visual.*。同步日志不报错，rollout 引擎却拿不到正确的视觉权重（或权重名对不上而静默跳过），rollout 与训练模型悄悄分叉，GRPO/PPO 的 logprob、reward 和梯度都建立在错误权重上；text-only 模型也会被加上多余 language_model 前缀，只是 vLLM 会剥回，症状较轻。
+  trigger_surface: ms-swift main/nightly e4de633 之后；Qwen3.5/3.5-MoE/Qwen4Exp from_pretrained（_weight_conversions == []）；多模态 RL 的 vLLM weight sync
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 权重/检查点
+        to: RL训练回路

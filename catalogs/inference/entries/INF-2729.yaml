@@ -1,0 +1,60 @@
+id: INF-2729
+legacy_ids: []
+slug: ascend_fused_mc2_idle_dummy_changes_peer_logprob
+aliases: []
+title: 融合 MC2 空闲 rank dummy 行改变他 rank logprob
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: dispatch_ffn_combine BF16
+  behavior: BF16 融合 MC2 分支调 aclnnDispatchFFNCombineBF16 漏传 x_active_mask，空闲 DP rank 的 dummy 行进入 EP collective，embedding 复用前请求缓冲。
+effect:
+  objects:
+  - 输出分布
+  - 数值结果
+  - 跨请求/跨样本数据
+  detail: A3 双机 DP4/TP8/EP32、BF16 DeepSeek-V4.1-Flash、enable_fused_mc2=1：DP3 前序请求 World→Hello，DP1 同一贪心请求 29 个 token ID 不变但 29 个 logprob 全变，max|Δ|=0.415。
+  visibility: 不可复现
+mitigation:
+  detect: 待定
+  fix: 未核实：issue 给出两处可核实的输入侧原因（dummy embedding 复用、BF16 分支漏传 x_active_mask）与对照实验，但 EP32 输出分歧的内核步骤仍未闭合；关闭 enable_fused_mc2 或清零 dummy embedding 可规避。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-06'
+remarks: 与 INF-2698（MC2 就绪标志后读旧槽位）、INF-1389（MC2 容量截断）机制不同：本条是空闲 rank dummy 行进入 EP collective 改变他 rank 数值。
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/24808
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM 5df63a72 + vLLM-Ascend fd4be4db 的 A3 双机部署：DP4（local DP2）、TP8、EP32、BF16 DeepSeek-V4.1-Flash（384 routed experts、top-6）、V2 model runner、VLLM_BATCH_INVARIANT=1、enable_fused_mc2=1。issue 报告者用固定种子、temperature=0 的同一 prompt，先在 DP3 发一条只生成 1 token 的请求（World 或 Hello），再在 DP1 发目标请求，用 X-data-parallel-rank 钉住 DP rank。结果：DP3 的前序请求由 World 改 Hello 后，DP1 目标请求 29 个 token ID 完全相同，但 29 个 selected-token logprobs 全部变化，max|Δ|=0.415；把前序请求改回 World，logprob 向量逐位还原。对照：关闭 enable_fused_mc2 后 DP0–3 全部逐位一致；保留 fusion 但把空闲 worker 的 dummy input embedding 清零后，DP1 的 World/Hello/World 也逐位一致。张量哈希显示：DP3/TP0 上 shape [1,5120] 的 dummy embedding 与它前一条真实请求的 embedding 相同，其 layer-0 hidden、expert IDs、routing weights 随前序请求变化改变；DP1/TP2、TP3、TP6 的 layer 0 真实行 hidden/expert IDs/routing weights/MC2 mask 逐位一致，但 dispatch_ffn_combine 输出不同。源码上 vllm/v1/worker/gpu/model_states/default.py:94 的 dummy run 返回可复用 embedding buffer 的切片，vllm_ascend/ops/fused_moe/moe_comm_method.py:605 传了 x_active_mask，而 csrc/mc2/dispatch_ffn_combine/dispatch_ffn_combine_torch_adpt.h:76 的 BF16 分支调用 aclnnDispatchFFNCombineBF16 时没有转发该 mask。另一个两 rank BF16 算子探针显示：真实输入每本地专家贡献 32 条路由，peer mask 全 false 时返回每专家 64 条（把 peer 行也算进来），但该探针里真实输出仍逐位稳定；EP32 下内部 kernel 哪一步放大成 logprob 分歧仍未定位。issue 为 open。
+  source: 2026-12-06 每日扫描。GitHub vllm-project/vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/24808 （open，2026-12-06，含双机复现、逐张量哈希、源码定位与算子探针）
+  behavior: 多机 DP+EP 部署下开启 enable_fused_mc2 与 batch invariance 后，同一个 DP rank 上完全相同的 prompt/seed/解码参数，会因为另一个空闲 DP rank 上一条已经结束的请求内容不同而得到不同 logprobs：token 序列通常不变，但 selected-token logprob 每次相差可达 0.4 以上，重复前一条请求又能复现原值。对依赖 logprob 的评测、RL rollout 或一致性校验，这表现为同一输入跨请求不可复现、分数漂移；服务本身不报错。
+  trigger_surface: A3 双机、DP4/local DP2、TP8、EP32、BF16 DeepSeek-V4.1-Flash、VLLM_BATCH_INVARIANT=1、enable_fused_mc2=1、V2 model runner；vLLM 5df63a72 + vLLM-Ascend fd4be4db 实测，其他并行配置未核实。
+  signature: 同 prompt 的 token IDs 不变而 logprob 向量随空闲 rank 前序请求变化；关闭 fused MC2 或清零 dummy embedding 后消失。
+  discovery: 2026-12-06 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-06'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 数值结果
+        to: 输出分布
+      visibility:
+        from: 静默错误
+        to: 不可复现

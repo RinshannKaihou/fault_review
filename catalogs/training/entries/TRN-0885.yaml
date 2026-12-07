@@ -1,0 +1,54 @@
+id: TRN-0885
+legacy_ids: []
+slug: opsnn_dynamic_quant_arch35_pos_neg_row_scale
+aliases: []
+title: DynamicQuant arch35 全正/全负行 scale 错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: dynamic_quant pertoken
+  behavior: 尾块 Max/Min 用默认 ZEROING 掩码把掩码外 lane 清零；随后全 lane Reduce 时 0 参与比较，全负行 max 被抬到 0、全正行 min 被压到 0
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 全正/全负行的 scale/offset 错，量化 y 整体偏移；950PR 定向验证 [2,100000] fp16 pertoken 修复后与参考一致，原实现无报错
+  visibility: 静默错误
+mitigation:
+  detect: 构造全正/全负行（如 [2,100000] fp16 pertoken）与参考 scale/offset 及反量化 y 对拍，覆盖尾块与多核
+  fix: 修复 MR !18883（open，2026-12-05）：Max/Min 改 MaskMergeMode::MERGING 保住已累积值；host UT 118/118，NPU 定向验证通过，待全量泛化
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/merge_requests/18883
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-nn 的 arch35 DynamicQuant pertoken 路径（quant/dynamic_quant/op_kernel/arch35/dynamic_quant_regbase_pertoken_large_multicore.h）在尾块处理时对 Max/Min 使用默认 ZEROING 掩码模式，掩码外的 lane 被清零；后续全 lane Reduce 时这些 0 参与比较，导致全负行的 max 被抬到 0、全正行的 min 被压到 0，行 scale/offset 计算错误。修复 PR !18883（open，2026-12-05）把 Max/Min 改为 MaskMergeMode::MERGING，保留尾块之前已累积的 max/min，对称与非对称分支同步修改。该 PR 同时修复 DynamicBlockQuant AutoTiling 空切分越界（allTiling 为空仍访问 [0]）和跨核归约接收队列固定 256B 在 65/72 核场景写越界，但本条只记录 pertoken 行 scale 机制。PR 验证：host UT 118/118 通过；NPU Ascend950PR_9589 上 DQ-30 [2,100000] fp16 全负/全正行修复后 scale/offset 与参考一致、y 最大偏差 1（舍入）；待全量功能/精度/性能泛化。
+  source: cann/ops-nn 修复 MR https://gitcode.com/cann/ops-nn/merge_requests/18883 （open，2026-12-05；PR 描述含根因、NPU 定向验证与 UT 结果；无独立 issue）
+  behavior: 在 Ascend 950/3510 等 arch35 设备上做动态量化（pertoken）时，如果某一行全是正数或全是负数，量化 scale/offset 会算错：全负行把 max 当成 0、全正行把 min 当成 0，整行量化值整体偏移，反量化后数值不对。算子正常返回、无 NaN、无日志，只有把 scale/offset 和反量化结果与浮点参考对拍才会发现；小规模、行内正负混合的用例往往正常，尾块和 1M 级长行更容易命中。
+  trigger_surface: cann/ops-nn arch35 DynamicQuant pertoken（Ascend 950/3510/9201/9202）；行内全正或全负；尾块/长行多核路径
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-07
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail
