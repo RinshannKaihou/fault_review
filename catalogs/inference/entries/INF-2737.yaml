@@ -1,0 +1,62 @@
+id: INF-2737
+legacy_ids: []
+slug: npu_gmm_a16w4_msd_skewed_grouplist_a2_offset
+aliases: []
+title: GMM A16W4 偏斜 groupList 第二块 a2 读错行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: GMM A16W4 MSD
+  behavior: A16W4 MSD 展开缓冲第二块 a2 源偏移用 mL1Size 而非该组实际 mSize，mSize>32 时 C1/C2 行错配，该组输出静默错值。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  detail: A3/CANN 9.2.1，m=120、groupList={64,8,...} 首组 64 行全部偏离参考、其余组正确；balanced 每组 15 全对，rc=0 且无 NaN。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出代码级根因与修复方向（按组实际 mSize 计算 a2 基址，或与写侧 UnfoldAMatrix 布局对齐）；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9447
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-0887
+original:
+  mechanism: GroupedMatmulV5/GroupedMatmul 的 A16W4 伪量化 + MSD 模板按组把 A 展开为 a1/a2 两块存放在展开缓冲中，cube 侧 LoadAUnfoldS8ToL1 的第二个 DataCopy 源偏移写成 curOffsetParam.mOffset*kSize + kGmOffset + curOffsetParam.kOffset + curOffsetParam.mL1Size*kSize，用 mL1Size 而不是该组实际 mSize 计算 a2 基址。当组内 mSize<=32 时 mL1Size==mSize，恰好正确；当某个 group 的 mSize>32 时 mL1Size 被钳在 32（或尾块），第二块 a2 读到的行与第一块不匹配，C1/C2 配对错乱，该组输出静默错值。controller 用 mBlockNum=CeilDiv(mSize, BASE_ML1_SIZE=32) 循环多个 M block，说明 mSize>32 是设计内场景；CheckA16W4MsdEnable 只校验 avgMSize=mSize/groupNum_<=16，不限制单个 group 的 mSize，groupList={64,8,8,8,8,8,8,8} 的 avg=15 会通过门控并自动进入 MSD，用户无需设置。报告者在 Atlas A3（Ascend 910_93）、CANN 9.2.1 商用包与按仓库源码自编译包上均复现：balanced groupList（每组 15）全对，skew 首组 64 时首组 64 行全部偏离参考、其余组正确；算子返回 rc=0，无 ACL 错误、无 NaN。
+  source: 2026-12-07 每日扫描。GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9447 （open，2026-12-07，含源码行、门控分析与 A3 实测）
+  behavior: MoE 推理里用 W4A16（int4-group32）的 GroupedMatmul 时，只要路由偏斜让某个专家分到超过 32 个 token，该专家的输出 logits 就会整体算错，而算子返回成功、没有 ACL 错误也没有 NaN。表现是同一 prompt 下答案质量突然下降、长尾专家相关的事实答错，离线用 balanced 分组做精度测试却全部通过，很难在日常回归里发现。
+  trigger_surface: Atlas A3（Ascend 910_93）、CANN 9.2.1、GroupedMatmul A16W4 伪量化 + MSD 模板自动开启；groupList 中存在单个 group mSize>32 且 avgMSize<=16；DSV3/K2 一类 W4A16-int4-group32 MoE decode。
+  signature: skew groupList 下仅 mSize>32 的组输出偏离参考，balanced 分组全对；rc=0、无 NaN。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  updates:
+  - date: '2026-12-08'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 量化

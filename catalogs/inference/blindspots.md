@@ -53,3 +53,9 @@
 - [cann/ops-math #5791](https://gitcode.com/cann/ops-math/issues/5791) / [!8763](https://gitcode.com/cann/ops-math/merge_requests/8763) / [!8767](https://gitcode.com/cann/ops-math/merge_requests/8767)：`insert_kernel_src.py` 在 ALL fallback 紧跟芯片专属项时重复插入 `kernelSrc.value`，编译配置重复但构建不报错。
 - [cann/ops-transformer #9414](https://gitcode.com/cann/ops-transformer/issues/9414) / [!18719](https://gitcode.com/cann/ops-transformer/merge_requests/18719) / [!18725](https://gitcode.com/cann/ops-transformer/merge_requests/18725)：`gen_coverage.py` 的 `-f` 多值只保留首个、空参数触发 IndexError，覆盖率统计漏掉过滤组。
 - [vllm-ascend #24781](https://github.com/vllm-project/vllm-ascend/pull/24781)：`spec_acceptance` 检测器只校验单字段范围，`low_threshold > high_threshold` 时低侧对健康流量持续误报、高侧永不触发；`accepted_token_num` 超过 `draft_len+1` 时接受率可大于 1 并误触高侧阈值。属监控读数/告警判定缺陷，不代表投机解码计算错误。
+
+## IB.8 2026-12-07 批次新增的监控/测试判定盲区
+
+- [Ascend/msprobe #752](https://gitcode.com/Ascend/msprobe/issues/752)：monitor 动态启停三处语义失效——运行中写 `dynamic_on: false` 被静默忽略（只处理 true 分支）、`collect_times=0` 因先写数据后判停而多采一步、提前停止后配置把 `collect_times=0` 留在用户文件里，按文档只改 `dynamic_on=true` 重启只采一步又停。监控开关的实际覆盖与文档承诺不一致。
+- [cann/ops-nn #12129](https://gitcode.com/cann/ops-nn/issues/12129)：Ascend950 Median 系列 OOM 插桩读取 Tiling 尾部偏移错误，观测到的显存读数与实际分配不对应；属监控插桩缺陷，不能据此判定算子真实 OOM 行为。
+- [cann/ops-nn #12117](https://gitcode.com/cann/ops-nn/issues/12117)：`add_layer_norm_quant` 的 `golden.py` 未声明 int8 量化容差，ST 精度用例大面积失败；属测试基线缺省导致的 false red，不代表 kernel 计算已损坏。

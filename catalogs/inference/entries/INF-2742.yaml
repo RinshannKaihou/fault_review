@@ -1,0 +1,59 @@
+id: INF-2742
+legacy_ids: []
+slug: vllm_kv_cache_ops_missing_slot_upper_bound
+aliases: []
+title: vLLM KV 写/搬运算子缺 slot 上界致静默越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: vLLM cache ops
+  behavior: KV 写入/搬运族只跳过负 slot，slot_mapping/block_table/block_mapping 无上界校验，地址按 slot*num_heads*head_size 直算，越界值静默读写缓冲外。
+effect:
+  objects:
+  - KV状态
+  - 跨请求/跨样本数据
+  detail: A100/vLLM 0.34.0 哨兵实验：block_table 越界一页时 cp_gather_cache 读回 7777 哨兵 16 行，swap_blocks 越界写 4096 个 1.5，进程无 CUDA 错误。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出可复现哨兵实验与修复方向（统一给 slot/block 加下界与上界校验）；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-07'
+remarks: 与 INF-1985 同机制：paged KV 写入只跳过负 slot、不做上界拒绝；INF-1985 为 CANN ScatterPaKvCache，本条为 vLLM GPU KV 写/搬运算子族，且有哨兵越界实测。
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/70761
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-1985
+pattern: PAT-INF-0185
+original:
+  mechanism: vLLM 0.34.0 的 KV-cache 写入/搬运算子族（_C_cache_ops.reshape_and_cache、cp_gather_cache、swap_blocks 等）只对索引做下界处理：slot_idx<0 按文档约定跳过（padding），但 slot_mapping、block_table、block_mapping 的取值没有任何上界校验，地址直接按 cache_ptr + slot*num_heads*head_size 计算。越界 slot 因此变成静默的线性越界写/读：不 crash、不报 CUDA error，数据落在相邻张量上。报告者在 A100 80GB、vLLM 0.34.0 上用 sentinel-canary 实验验证：把 cache 缓冲两侧填 7777 哨兵，cp_gather_cache 传 block_table=[[0,NB]]（NB 越界）后 dst 的 16 行读回 7777；swap_blocks 传 block_mapping=[[0,NB]] 后哨兵区被写入 4096 个 1.5；进程无任何错误。该问题影响所有依赖 block_table/slot_mapping 的 KV 写入路径，错误发生在算子内部，Python 层无法感知。
+  source: 2026-12-07 每日扫描。GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/70761 （open，2026-11-30，含自包含哨兵复现）
+  behavior: 长时间运行的推理服务里，只要 block_table 或 slot_mapping 出现一个越界值（例如调度器/前缀缓存状态错乱、手工构造的 block 映射、复用已释放块），KV 写入算子就会把 K/V 写到分配缓冲之外：进程不崩溃、没有 CUDA 错误，被覆盖的可能是别的请求的 KV、workspace 或普通张量。表现是某些请求的回答突然跑题、同一 prompt 前后不一致、或无关请求的 KV 被污染，定位时在算子层看不到任何日志。
+  trigger_surface: vLLM 0.34.0、所有走 block_table/slot_mapping 的 KV 写入与搬运路径；A100 80GB 实测，其他 GPU 未核实。
+  signature: 哨兵值出现在 dst 或哨兵区出现源块数据；无 CUDA error、无日志。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  updates:
+  - date: '2026-12-08'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

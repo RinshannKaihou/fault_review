@@ -1,0 +1,53 @@
+id: INF-2736
+legacy_ids: []
+slug: npu_gathernd_mixkernel_int32_xshape_truncation
+aliases: []
+title: gather_nd 多维大维 int32 截断输出全零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: gather_nd MixKernel
+  behavior: MixKernel 索引位宽只按 indicesNum/outputSize 选 int32，xShape/stride 强转 int32 回绕为负，越界比较恒真，偏移置 -1 后整块写 0。
+effect:
+  objects:
+  - 数值结果
+  detail: arch35 MixKernel rank>1：x维恰为2^31、c>1、indicesNum/outputSize均<2^31、gatherSize*xDtypeSize≤SIMD_THRESH且indicesNum≥MIN_INDICES_NUM时，成功但输出全0；仅CANN9.3.0实测。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出源码定位与修复方向（按 x 维度绝对值选 T3、stride/偏移改 64 位）；未见修复 PR，截至 2026-12-07 未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12091
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: GatherNd（aclnnGatherNd）在 arch35 MixKernel 路径下，tiling（index/gather_nd/op_host/arch35/gather_nd_tiling_arch35.cpp:682-683）只用 indicesNum_ > INT32_MAX || outputSize_ > INT32_MAX 选择索引位宽 T3，没有考虑 x 侧维度大小。当 x 含 2^31（2147483648）元素的维度而 indicesNum/outputSize 都小于 2^31 时 T3 被定为 int32_t；kernel 在 gather_nd_mix.h:275 用 (T3)(tilingData_->xShape[i]) 把 uint64 的 2^31 强转成 int32，回绕为 -2147483648。随后 gather_nd_mix.h:144-146 的越界上界比较 index >= (int32)2^31 恒为真（连合法索引 0 也判越界），偏移在 :154 置 -1，MixSimt 在 :61-62/:74-75 对 rowStart<0 的行走 yAddr[idx]=0，最终整个输出为 0。连带缺陷：:280 的 strideShape 同款截断、:126-129 的 T2=int64 索引只取低 32 位，以及 960DT 的 DMA 路径 gather_nd_simd_dma.h:244/248 同型 cast。rank=1、c=1 的扁平路径使用无符号 T3 与 int64 索引，同样 2^31 元素下输出正确，说明问题只在 rank>1 && gatherSize_*xDtypeSize_ <= SIMD_THRESH && indicesNum_ >= MIN_INDICES_NUM 进入 MixKernel 的多维场景。报告者在 Ascend950PR（CANN 9.3.0 weekly.20261118.01、Ascend-950-ops 9.3.0）用 TTK v3.0.0 aclnn binary_equal 跑了 2 个边界用例、主跑加 3 轮重试共 4 次，均稳定复现。
+  source: 2026-12-07 每日扫描。GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12091 （open，2026-12-07，含源码定位、环境与 4 次复跑）
+  behavior: 在 Ascend NPU 上对含超大维度（2^31 元素）的张量做多维 gather_nd 时，调用返回成功、没有错误码，输出却整块全是 0；例如按 indices 从一张 2^31 行的大表里取 embedding 或特征行，取出来的向量全为零，后续模型仍继续计算，表现为检索/推荐/embedding 结果整体失效而不报错。把同一数据压成 rank=1 的扁平 gather 或减少索引深度后结果正确，因此很容易被误判为数据问题。
+  trigger_surface: arch35（Ascend950PR）MixKernel 路径；x 某维恰为 2^31 元素、indices depth c>1、indicesNum 与 outputSize 均 <2^31；gatherSize*xDtypeSize<=SIMD_THRESH 且 indicesNum>=MIN_INDICES_NUM；CANN 9.3.0 weekly.20261118.01 实测，其他版本未核实。
+  signature: 同 shape 下 rank=1 扁平 gather 正确、rank>1 多维 gather 全 0；4 次复跑稳定。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

@@ -1,0 +1,59 @@
+id: INF-2740
+legacy_ids: []
+slug: npu_matmul_v3_fma_bias_tile_cross_read
+aliases: []
+title: mat_mul_v3 FMA 后续 tile 读到下一 tile bias
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: block_mmad_fma_mul bias
+  behavior: bias 行只有一份 UB 缓冲且只插 MTE2→V，缺 V→MTE2 反依赖，下一 tile 的 CopyInBias 覆盖当前 tile 尚未读完的 bias 行。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950 fp32 高精度模式 opImplMode=0x20、N=11792/baseN=256 时同核首 tile 正确、后续 tile 全错，误差约 25.5%，等效 bias 等于下一 tile。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出修复方向（bias 行补 V_MTE2(0x3) 事件：构造 Set、CopyInBias 前 Wait、BiasFillVfT 后 Set、析构 Wait，仅 hasBias 路径）；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: 与 INF-1909 同属 V→MTE2 反向依赖缺失类；INF-1909 记录 synccheck 对同类 FlatQuantBnn 竞争漏报，本条是 matmul bias 缓冲上的新实例。
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12097
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-0886
+original:
+  mechanism: mat_mul_v3 在 fp32 高精度模式（opImplMode=0x20，对应 aclnn addmm/matmul 的 cubeMathType=USE_FP32_ADD）下路由到 FMA 模板（TO_FMA_MUL）且带 bias 时，bias 行只有一份 UB 缓冲 ubOffsetBias_：每个 tile 入口的 CopyInBias（MTE2）会覆盖它，随后 BiasFillVfT（Vector）把它读进寄存器。A/B 乒乓都有 V_MTE2 保护（Process 读完才允许下一轮 CopyInA/B 覆盖），但 bias 只有 MTE2_V，没有 V_MTE2 反依赖。于是同一核上下一个 tile 的 CopyInBias 可能在当前 tile 的 BiasFillVfT 读完前覆盖 bias 行，当前 tile 实际用了下一个 tile 的 bias。复现条件：A/B 为 ND 连续、bias 为 (n,) 或 (1,n)、opImplMode=0x20 且 tiling 路由到 FMA，并让同一核处理 >=2 个 tile（N=11792、baseN=256 时 nTileNum=47，64 核下 tile t 与 t+64 同核，n 索引相差 64 mod 47=+17）。报告者在 Ascend950（DAV_3510）、ops-nn master 46d8dcc29c 上实测：每个核的第一个 tile 正确，后续 tile 全错，等效 bias 等于同一核下一个 tile 的 bias，逐列比对全部吻合，误差约 25.5%。修复方向是给 bias 行补 V->MTE2 反依赖，使用独立事件 V_MTE2(0x3)：构造时 Set、CopyInBias 前 Wait、BiasFillVfT 之后 Set、析构时 Wait，仅 hasBias 路径生效。
+  source: 2026-12-07 每日扫描。GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12097 （open，2026-12-07，含 buffer 生命周期分析、复现 shape 与逐列比对）
+  behavior: 在 Ascend950 上开启 fp32 高精度模式（cubeMathType=USE_FP32_ADD / opImplMode=0x20）做带 bias 的 matmul/addmm，当矩阵 N 较大、同一 AI core 需要处理多个 tile 时，每个核处理的第一个 tile 结果正确，后面所有 tile 都用错了 bias——用的是同一核下一个 tile 的偏置列，实测误差约 25.5%。算子返回成功、无 NaN、无日志，普通小 shape 或每核单 tile 的回归用例完全正常，只有大 N 的逐元素比对才会发现整段输出偏移，下游表现为某些通道整体加错常数。
+  trigger_surface: Ascend950（DAV_3510）、ops-nn master 46d8dcc29c、fp32 高精度模式 opImplMode=0x20、ND 连续 A/B + (n,)/(1,n) bias、tiling 进 FMA 模板且同一核处理 >=2 个 n-tile（如 N=11792/baseN=256）。
+  signature: 同核首 tile 与 golden 一致、后续 tile 的等效 bias 等于 nTile=(t+17) mod 47 的下一 tile；误差约 25.5%。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  updates:
+  - date: '2026-12-08'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - component

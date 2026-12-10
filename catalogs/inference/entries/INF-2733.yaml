@@ -1,0 +1,54 @@
+id: INF-2733
+legacy_ids: []
+slug: sglang_dcp_lse_combine_out_lse_stride_mismatch
+aliases: []
+title: DCP LSE combine 用错 stride 写 out_lse 越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sglang
+    component: dcp_lse_combine_triton
+  behavior: kernel 不接收 out_lse stride，按 recv_lse 的 B/H stride 存 out_lse；recv_lse 为转置或带间隔视图时写错位并越界。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  detail: SGLang DCP：recv_lse 为 view/permute 非连续视图时，转置视图把 out_lse 写转置，stride_H=2 时奇数槽未写且越界写到 out_lse 末尾之外，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出最小复现与修复方向（kernel 增传 out_stride_B/H，仿照同文件 correct_attn_out 的显式布局处理）；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/56044
+  kind: github_issue
+relations: []
+original:
+  mechanism: SGLang 的 dcp_lse_combine_triton（python/sglang/kernels/ops/attention/dcp_kernels.py:711-737）分配连续输出 out_lse，shape (B,H_local)、stride (H_local,1)，但 _dcp_lse_combine_kernel 不接收 out_lse 的 stride，直接用 recv_lse 的 stride 计算写出偏移：out_lse_offset = batch_idx*recv_lse_stride_B + head_idx*recv_lse_stride_H。生产调用方 python/sglang/srt/layers/dcp/comm.py（685、746 行）传入的 recv_lse 是非连续视图（recv_combined.view(torch.float32)[:,:B,:,D//lpd] 以及 stats_out[...,0].permute(2,0,1)）。recv_lse 为转置视图（如 stride (N*H*B,1,B)）时 out_lse 被按转置写；为带间隔视图（recv_lse_stride_H=2）时奇数槽不写、并向 out_lse 末尾之外越界写。同文件的 correct_attn_out（401-403）显式处理了布局，_dcp_lse_combine_kernel 对 out 也传了 out_stride_B/H/D，唯独 out_lse 没有。issue 给出最小复现：构造 recv_out/recv_lse 与 FP32 参考对比，非连续输入下结果错位。
+  source: 2026-12-07 每日扫描。GitHub sgl-project/sglang issue https://github.com/sgl-project/sglang/issues/56044 （open，2026-12-07，含 kernel 行号、生产调用点与最小复现）
+  behavior: 使用 SGLang 的 DCP（decode context parallel）长上下文推理时，LSE 合并内核在 recv_lse 是转置或带间隔的非连续视图时会静默写错 out_lse：轻则 LSE 与 attention 输出对不上、合并后的 logits 偏移，重则把 out_lse 缓冲区后面的内存写坏。请求不报错，表现为长上下文回答质量下降、同一 prompt 不同并发下结果不一致，偶发 illegal memory access 只在越界严重时出现。
+  trigger_surface: SGLang DCP（decode context parallel）、dcp_lse_combine_triton、recv_lse 为 view/permute 得到的非连续视图；正常连续输入不触发。
+  signature: 同输入 contiguous recv_lse 正确，转置/间隔视图下 out_lse 错位或尾部越界；无报错。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

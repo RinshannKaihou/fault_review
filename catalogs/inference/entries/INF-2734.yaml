@@ -1,0 +1,51 @@
+id: INF-2734
+legacy_ids: []
+slug: triton_kernels_reduce_contiguous_singleton_broadcast_oob
+aliases: []
+title: triton_kernels reduce 单例维广播被判非广播越界读
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: triton
+    component: triton_kernels.reduce
+  behavior: 广播只按 stride==0 判定，contiguous 的 (B,M,1)/(1,M,N) 单例维 stride 非零被当实维，forward/backward 沿该维越界索引并静默算错。
+effect:
+  objects:
+  - 数值结果
+  detail: triton_kernels：mask/scale 为 contiguous (B,M,1) 或 (1,M,N) 时 reduce_forward/backward 结果错误且无报错；低秩 (N,) 直接 assert，双维广播触发 CompilationError。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出根因与修复方向（按 shape 而非仅 stride==0 判定广播，或先把单例维归一为 stride=0 视图）；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/issues/13150
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'triton_kernels.reduce.reduce_forward/reduce_backward 文档说 mask 和 scale 可以是与 x 同形或可广播的形状，reduce_torch 用标准 PyTorch 广播（torch.where(mask, x*scale, 0).sum(dim)），但 Triton 实现只按 stride==0 判定广播维：BROADCAST_R=(stride_mr==0)、SCALE_BROADCAST_S1=(stride_s1==0) 等；_get_strides 断言 t.ndim==3 并返回原始 t.stride()。PyTorch 中 contiguous 的单例维（shape (B,M,1)、(1,M,N)、(B,1,N)）在单例维上的 stride 不是 0（例如 (8,16,1) 的 stride=(16,1,1)），因此传 contiguous 的单例维 mask/scale 时广播标志为 False，_reduce_forward/_reduce_backward 沿该维越界索引，静默算出错误结果；传低秩 (N,) 会在 _get_strides 的 assert t.ndim==3 直接失败；当两个非归约维同时广播（如 (B,1,1) 且 dim=0）时 m_ptrs/s_ptrs 变成标量指针而 tl.load 传 2D block mask，触发 Triton CompilationError: Mask arg must be scalar。报告者给出最小复现，reduce_forward 与 reduce_backward 均受影响。'
+  source: 2026-12-07 每日扫描。GitHub triton-lang/triton issue https://github.com/triton-lang/triton/issues/13150 （open，2026-12-07，含广播判定源码与最小复现）
+  behavior: 调用 triton_kernels 的 reduce（例如对 attention 输出做 masked/scale 归约）时，如果 mask 或 scale 是普通的 contiguous 单例维张量（shape (B,M,1) 或 (1,M,N)，不是 .expand() 出来的 stride=0 视图），函数正常返回但归约结果整体算错，因为内核把单例维当成真实维度、越界读了相邻内存。把它换成 .expand() 的广播视图或先 squeeze 才正确；传 (N,) 形状则直接 assert 失败。表现为 loss/归一化统计量偏差、下游缩放错误，且没有越界报错。
+  trigger_surface: triton_kernels.reduce 的 mask/scale 为 contiguous 单例维（stride 非 0）或低秩 (N,)；reduce_forward 与 reduce_backward 均受影响。
+  signature: 同值改 .expand() 后结果正确，contiguous 单例维版本错值且无报错；(N,) 形状 assert 失败。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

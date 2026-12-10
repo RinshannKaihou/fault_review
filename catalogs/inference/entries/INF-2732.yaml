@@ -1,0 +1,53 @@
+id: INF-2732
+legacy_ids: []
+slug: npu_batchnormstats_high_offset_mean_precision
+aliases: []
+title: BatchNormStats 高偏置 FP32 均值精度退化
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: ReduceVar two-pass arch35
+  behavior: ReduceVar 两遍归约对高偏置、小残差 FP32 输入未先中心化再双缩放，累加高偏置时吃掉残差有效位，导致 mean 系统性精度退化。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950PR arch35，偏置 4096/8192/16384、残差 ±0.0078~0.0156：高偏置 FP32 族失败 13/46，RMSE 比 GPU 1.504x–2.511x，invstd 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出根因（reduce_var_twopass.h 未中心化双缩放）与 A/B 对照数据；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/5815
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: aclnnBatchNormStats 在 Ascend950PR（arch35）经 IsRegBase() 分支调用 math/reduce_std_with_mean，底层是 L0 算子 ReduceVar（math/reduce_var/op_kernel/arch35/reduce_var_twopass.h）的两遍归约。对高偏置、小残差的 float32 输入（偏置 4096/8192/16384，通道内残差幅值 ±0.0078125~±0.015625），两段接口都返回 0、invstd 正常，但 mean 出现系统性精度退化：两遍归约没有先做中心化再双缩放，累加高偏置时把残差的有效位吃掉，均值按带偏置的量计算。报告者在 1000 例正式全量测试中高偏置 FP32 族失败 13/46（28.26%），NPU mean 相对 FP64 真值的 RMSE 达同精度 GPU FP32 的 1.504x–2.511x（超过 L1<=1.5 阈值），单通道最大偏离最近 FP32 2 ULP（单用例最多 8/65 通道偏离>=2 ULP）。A 与 B1 使用完全相同的 (7,65,3) 残差张量、仅叠加常数偏置：offset=0 时 RMSE 3.15e-11，offset=8192 时升到 4.53e-4（GPU 2.90e-4），比值 1.56 FAIL；B2 (3,8,5) offset=8192 比值 2.51、B3/B4 也在 2.06~2.08。
+  source: 2026-12-07 每日扫描。GitCode cann/ops-math issue https://gitcode.com/cann/ops-math/issues/5815 （open，2026-12-07，含 1000 例全量与 NPU/GPU A-B 对照表）
+  behavior: 用 BatchNormStats 统计高偏置、小波动的 FP32 特征（例如传感器或 embedding 每通道带几千的常数偏置、通道内只变化百分之几）时，接口成功返回、invstd 看起来正常，但输出的 mean 与 FP64/GPU 参考相比系统性偏大或偏小；单通道可差 2 ULP，RMSE 是同精度 GPU 的 1.5~2.5 倍。下游归一化因此带固定偏差，短输入看不出，长序列或大 batch 的统计量会持续偏移，评测指标缓慢退化而不报错。
+  trigger_surface: Ascend950PR、arch35 RegBase、aclnnBatchNormStats（ReduceVar TwoPass）；输入 FP32、通道常数偏置 4096~16384、残差幅值约 ±0.008~0.016；GPU 同精度对照时 L1 阈值 1.5。
+  signature: offset=0 时 RMSE 正常（3e-11 级），offset 升高到 8192/16384 后 mean RMSE 与 GPU 比值 >1.5；invstd 不受影响。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

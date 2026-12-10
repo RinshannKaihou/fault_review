@@ -1,0 +1,52 @@
+id: INF-2738
+legacy_ids: []
+slug: npu_mqsmla_int8_swa_padded_page_stride_zero_rows
+aliases: []
+title: MQSMLA INT8 滑窗填充页表窄窗行残留零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MQSMLA INT8 SWA
+  behavior: fast-drain 跳过窄窗查询后因 padded stride 走 fallback，回拉条件限定 !fallback，被跳过的窄窗查询未重放，输出停在初始零值。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: A2/A3 INT8 纯 SWA + PA_BBND、页 stride=129×608、窗宽 121~127 与 128 混合：窄窗行输出全零 5376/23040，avg_re 远超阈值。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出修复（回拉条件改为 if (hasRamp)）并称新增 device 侧 padded 页表测试修复前 FAIL/修复后 fp16+bf16 PASS；未见 PR 链接，未核实合入版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9478
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: MQSMLA 在 A2/A3（arch22）的 INT8 纯 SWA + 页表注意力（layout_kv=PA_BBND）场景下，checker（mixed_quant_variant_checker.cpp）允许页表第 0 维 stride >= block_size*record_bytes 且 32B 对齐，即调用方可以合法传入页间填充（padded）布局；但 kernel 的 CanPrepareQuery() 仍要求 params.oriStride == ob*RECORD_BYTES 精确相等，padded 布局会走动态 fallback。fast-drain 阶段遇到窄窗查询（窗宽<128）会先 ramp-skip，之后遇到满窗查询时因 padded stride 触发 fallback；fallback 后的通用尾部本应从第一个被跳过的窄窗查询开始重放，但实现里 if (hasRamp && !fallback) 只在非 fallback 时回拉 resume 点，fallback 场景下 resume 停在 fallback 位置，被跳过的窄窗查询永远没有执行，输出停留在初始化的零值。触发需同时满足 ori_mask_mode=4（SLIDING_WINDOW_MASK_MODE，窗口 127/0）、页表 stride 为 129×608 这类非 dense 的 padded 布局、同一核内混合窄窗与满窗查询；dense stride 页表不受影响。复现用例 TND+PA_BBND、B=24/S1=30/S2=150，每 batch 前 7 个查询窗宽 121~127，窄窗行输出全零 5376/23040，与 FP64 oracle 对比 avg_re 远超阈值。issue 给出的修复是把回拉条件改为 if (hasRamp)，并新增 device 侧构造 padded 页表的测试（CPU 上 as_strided 后 .npu() 会把 stride 塌缩成 dense，必须在 device 上构造），修复前该测试 FAIL、修复后 fp16/bf16 双 dtype PASS，全量 INT8 pytest 216 passed 无回归。
+  source: 2026-12-07 每日扫描。GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9478 （open，2026-12-07，含 kernel 路径、触发条件、复现与修复说明）
+  behavior: 在 A2/A3 上用 INT8 滑窗注意力（SWA）并开启 PageAttention 时，如果调用方按合法约定传入带页间填充的页表（每页 128 行后跟 1 行 padding），同一 batch 里窗宽略小于 128 的那些查询行会输出全零，满窗行正常。请求不报错，只是这些位置的 attention 输出为 0，生成结果局部退化或困惑；dense 页表看不出问题，所以只有比对 FP64 参考或做 padded 布局专项测试才会暴露。
+  trigger_surface: A2/A3（arch22）INT8 纯 SWA + PA_BBND + padded 页表（页 stride 129×608 类）+ ori_mask_mode=4 窗口 127/0，同核混合窗宽 121~127 与 128 查询；dense stride 不触发。
+  signature: 窄窗查询行输出精确为 0，满窗行正常；dense 页表同输入无零行。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

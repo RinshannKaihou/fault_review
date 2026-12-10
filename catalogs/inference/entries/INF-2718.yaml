@@ -1,0 +1,60 @@
+id: INF-2718
+legacy_ids: []
+slug: dspark_zero_mass_fallback_bos
+aliases: []
+title: DSpark 概率采样零质量回退输出 token 0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm-ascend
+    component: 采样与重采样 kernel
+  behavior: FP32 舍入使 threshold 超过块质量和，或尖锐 top_p 分布的残差质量全词表下溢为 0 时，采样回退到零质量尾块或固定 index 0；TP>1 各 rank 还可能采出不同 draft token。
+effect:
+  objects:
+  - 输出内容
+  - 输出分布
+  detail: 概率 draft 且 top_p 使分布尖锐时，Ascend 上生成中途静默插入 token 0（<bos>）；TP>1 复制式顺序 draft 时各 rank 可能采出不同 draft token，导致验证步 embedding 错位、整段输出崩坏。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 target_prob==draft_prob==1.0 的尖锐 post-top_p 分布、uniform=1.0 的尾块边界与 vocab_size 非块整数倍用例，检查是否输出 token 0；TP>1 时比对各 rank 每步 draft token 是否一致。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/24719 （open，未合入）：尾块回退到最后正质量块、token 钳到 vocab_size-1、零总质量回退 greedy_token，并在 TP>1 复制式顺序 draft 时广播 rank-0 token；Triton CPU 解释器与 E2E 已验证，发布未核实。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-05'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/24719
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-1045
+pattern: PAT-INF-0208
+original:
+  mechanism: 'vLLM-Ascend 的 DSpark 概率投机解码用三个 Triton kernel 完成分块 categorical 采样与拒绝重采样。`categorical_sample` 在 FP32 舍入使 `threshold >= sum(block_mass)`（或 `fine_prefix <= block_threshold`）时，`tl.minimum(tl.min(candidate_blocks), num_blocks-1)` 落到 `num_blocks-1`，可能是零质量尾块/填充块；`fine_base + selected_offset` 未钳到 `vocab_size-1`，`has_total_mass == False` 时直接输出 token 0。`resample` 的 `_resample_kernel` 在拒绝分支不保存 `local_argmax/local_max`，当 post-top_p 分布尖锐到 `target_prob == draft_prob == 1.0` 时残差质量全词表下溢为 0，`_categorical_finalize_kernel` 的 `zero_mass_fallback` 输出 token 0。另有 TP>1 时 `AscendDSparkSpeculator.supports_batch_sharded_draft_logits()` 返回 False，顺序 draft 在各 rank 复制执行，浮点归约顺序差异导致同一步采出不同 draft token，后续 `VocabParallelEmbedding` 被污染。修复 PR #24719 统一改为回退最后正质量块/`target_argmax_token`/`greedy_token`，并在复制式顺序 draft 时广播 rank-0 token；Triton CPU 解释器单测覆盖 137/77/5/19 等边界 token，4×950PR 上 DeepSeek-V4.1-Flash FP8 + DSpark MTP-5 的 TVD 0.0333，与 greedy draft 0.0331 相当。'
+  source: 来源：vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/24719 （open，2026-12-05）。同机制旧条目见 INF-1045（SGLang seeded 采样空分布输出 token 0）。
+  behavior: DSpark 概率投机解码在 Ascend NPU 上生成中途突然插入一个 token 0（<bos>），前后文本语义断裂；客户端看到的是无意义特殊 token，日志无报错。分布越尖锐（top_p 后 target_prob 与 draft_prob 都等于 1）越容易触发；TP>1 时不同 rank 可能采出不同 draft token，导致验证步的 embedding 错位，整段输出崩坏。TP=1、greedy draft 或未启用概率 draft 的配置不触发。
+  trigger_surface: DSpark `draft_sample_method=probabilistic`、temperature>0 且 top_p 使分布尖锐、vocab_size 非块大小整数倍、TP>1 复制式顺序 draft；Ascend 950PR/910 系列。
+  discovery: 2026-12-05 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-05'
+  updates:
+  - date: '2026-12-06'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

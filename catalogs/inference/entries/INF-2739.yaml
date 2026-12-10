@@ -1,0 +1,60 @@
+id: INF-2739
+legacy_ids: []
+slug: torch_npu_triton_safe_softmax_full_neg_inf_nan
+aliases: []
+title: triton_experimental 全掩码行 softmax 变 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: inductor decomposition
+  behavior: triton_experimental backend 下，_override_safe_softmax_decomp 把 aten._safe_softmax 注册成普通 aten._softmax，丢掉全 -inf 行返回 0 的守卫。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  detail: A5/Ascend950DT、torch_npu 2.15.0、triton_experimental 默认开：x=[[-inf,-inf,-inf],[1,2,3]] 时 eager 首行全 0、compiled 全 NaN。
+  visibility: 数值异常
+mitigation:
+  detect: 待定
+  fix: issue 给出最小复现与修复方向（保留 where(all(row==-inf),0,softmax) 守卫，或关闭 safe_softmax_aclnn_fallback）；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6681
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-0890
+original:
+  mechanism: torch_npu/_inductor/decomposition.py 的 _override_safe_softmax_decomp()（master L809、wheel L634）在 triton_experimental backend 下把 aten._safe_softmax 注册成普通 aten._softmax：_safe_softmax_to_softmax 直接 return aten._softmax(x, dim, False)，丢掉 torch 分解里 where(all(row == -inf), 0, softmax) 的守卫。该覆写在 _register_triton_experimental_decompositions()（master L1441、wheel L1136）中注册，由 triton_experimental/config.py:298 的 safe_softmax_aclnn_fallback=True 默认打开；default backend 只走 _register_triton_decompositions()，不受影响。_safe_softmax 与 _softmax 的唯一语义差就是全 -inf 行的守卫，删掉后只要某一行全为 -inf，eager 得到 0，compiled 得到 NaN。docstring 假设输入域不会整行全 -inf（causal 保对角线、transformers 经 _unmask_unattended 重写），但 aten._safe_softmax 是公开算子，契约本身就要求全 mask 行返回 0；torch 自己的 safe_softmax 分解也保留守卫。报告者在 A5（Ascend950DT）、torch 2.15.0+cpu / torch_npu 2.15.0（wheel 内 decomposition.py md5 db7d1694b05e5346107e4532651ad78f）、CANN 9.2.1 上给出最小用例：x=[[-inf,-inf,-inf],[1,2,3]] 时 torch.compile 后首行全 NaN，eager 首行全 0。
+  source: 2026-12-07 每日扫描。GitCode Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6681 （open，2026-12-07，含源码行号、wheel md5 与最小复现）
+  behavior: 用 torch.compile + triton_experimental backend 跑带 attention mask 的模型时，只要某条 query 对所有 key 都被 mask（整行 -inf，常见于 packed 序列尾部、变长 batch 的 padding 行或 prefix-LM 的双向 mask），eager 模式下这一行 softmax 输出 0，编译后却变成 NaN。NaN 会沿着 attention 输出、残差和后续层扩散，最终整条样本的输出变成 NaN 或空；接口不报错，只有对比 eager 或检查张量时才能发现，默认配置下该覆写是开启的。
+  trigger_surface: Ascend950DT（A5）、torch_npu 2.15.0、triton_experimental backend 且 safe_softmax_aclnn_fallback 默认 True；任一 attention 行 mask 后全为 -inf；default backend 不受影响。
+  signature: 同一输入 eager 全 -inf 行 softmax=0，torch.compile 后该行 NaN；切回 default backend 消失。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  updates:
+  - date: '2026-12-08'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

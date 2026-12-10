@@ -1,0 +1,48 @@
+id: INF-2735
+legacy_ids: []
+slug: vllm_poolside_v1_nonstream_arg_wipe
+aliases: []
+title: PoolsideV1 非流式解析把工具参数清空
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 输出解析
+    stack: vllm
+    component: PoolsideV1ToolParser 非流式
+  behavior: 非流式用非贪婪正则 <tool_call>.*?</tool_call>，字符串参数内含字面 </tool_call> 时提前截断，找不到完整参数对，返回 name + arguments={}。
+effect:
+  objects:
+  - 输出内容
+  detail: vLLM 0.32.0、Qwen2.5-0.5B、poolside_v1：command 含 printf '<tool_call>not-a-call</tool_call>' 时 HTTP 200 返回 arguments {}，必填参数全丢；stream=true 同输入完整。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出离线/在线复现与修复方向（非流式改有状态扫描，或忽略字符串参数内的 </tool_call>）；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-07'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/72306
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM 0.32.0 的 PoolsideV1ToolParser（--tool-call-parser poolside_v1）在非流式（stream:false）解析时用无状态非贪婪正则 <tool_call>.*?</tool_call> 切分调用块。coding-agent 场景里字符串参数（文件内容、shell 命令）可能包含字面量 </tool_call>，例如 run_command 执行 printf '<tool_call>not-a-call</tool_call>'；非贪婪正则在字符串内部的闭合标签处提前截断，截断后的片段里找不到完整的 <arg_key>...<arg_value>...</arg_value> 对，解析器返回 ToolCall(name='run_command', arguments='{}')，所有参数（包括必填参数）被清空，HTTP 仍返回 200，不抛错也不回退。流式路径（stream:true）使用有状态扫描器 self._streaming_string_value=True，在字符串参数内只查找 </arg_value>，能提取完整参数。报告者在 vLLM 0.32.0（5df63a72）、Qwen2.5-0.5B-Instruct、RTX 5880 Ada 上用 --enable-auto-tool-choice --tool-call-parser poolside_v1 做了离线与在线 HTTP 复现，同一 prompt/工具在 stream=true 下参数完整、stream=false 下 arguments 变成 {}。
+  source: 2026-12-07 每日扫描。GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/72306 （open，2026-12-07，含离线复现脚本与在线 HTTP 证据）
+  behavior: 用 vLLM 的 poolside_v1 tool-call parser 做编码 agent 时，如果工具参数字符串里本身包含 </tool_call> 字样（写文件、执行 shell、打印解析器示例都很常见），非流式请求会返回 HTTP 200 但 tool_calls 的 arguments 变成空对象 {}，所有参数丢失；客户端拿到一个没有参数的调用，执行失败或做了错误的默认操作。流式请求同一输入正常，所以只有关掉流式或某些 SDK 默认非流式时才复现，日志里没有任何解析错误。
+  trigger_surface: vLLM 0.32.0、--tool-call-parser poolside_v1、stream:false、字符串参数内含字面 </tool_call>；stream:true 不受影响。
+  signature: 同输入 stream=true arguments 完整、stream=false arguments={} 且 HTTP 200；无解析错误日志。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

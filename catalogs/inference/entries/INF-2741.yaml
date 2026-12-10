@@ -1,0 +1,58 @@
+id: INF-2741
+legacy_ids: []
+slug: flashinfer_triton_rmsnorm_noncontiguous_inner_stride
+aliases: []
+title: FlashInfer Triton RMSNorm 非连续内维写坏输出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: flashinfer
+    component: triton rms_norm kernel
+  behavior: kernel 沿 hidden 维硬编码单位 stride，wrapper 只传 row stride 且不校验 stride(-1)==1；非连续视图按连续地址读写，写穿视图外元素。
+effect:
+  objects:
+  - 数值结果
+  detail: B300/SM103、flashinfer Triton norm：x/out 为 buf[:,::2]（stride=(128,2)）时结果错且视图间隔哨兵被覆盖，16×64 fp16 最小复现，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 给出根因与修复方向（按 stride(1) 寻址或显式拒绝 stride(-1)!=1）；未见修复 PR，未核实已发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-07'
+remarks: 与 INF-2550 同机制：host 只传行 stride、kernel 假定最内维连续，非连续视图静默错写；本条位于 flashinfer Triton 实现，且写侧越界覆盖视图外数据。
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/issues/10476
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-2550
+pattern: PAT-INF-0205
+original:
+  mechanism: flashinfer.triton.norm.rms_norm 与 rms_norm_add_residual 的 Python wrapper 只把行 stride（stride(0)）传给 rms_norm_kernel，kernel（flashinfer/triton/kernels/norm.py）沿 hidden 维硬编码单位 stride（+ offsets），对 x、residual、weight 以及 out/x_out 都按连续地址寻址，wrapper 也不校验 stride(-1)==1。当任一参数是非连续视图且 stride(-1)!=1（例如 buf[:, ::2]、buf.T、列切片的 w_table[:,0]）时：写侧 tl.store(o_row+offsets) 和 tl.store(r_row+offsets) 连续写到 0..n-1，而不是按 o.stride(1)/r.stride(1) 跳步，静默覆盖视图中交错排列的调用方数据（如 out_backing[:,1::2]）；读侧 tl.load(x_row+offsets) 和 tl.load(w_ptr+offsets) 读到相邻元素而不是按 stride 取值，结果本身也算错。报告者在 B300（SM103）、flashinfer 源码 checkout 0ad3ea0a 上给出 16x64 fp16 最小复现：out 为 stride=(128,2) 的视图、间隔位置填哨兵，调用后哨兵被覆盖，且与按 stride 计算的参考不一致；全程不报错。FlashInfer 0.7.x 的 CUDA norm 路径不受影响，问题只在 Triton 实现。
+  source: 2026-12-07 每日扫描。GitHub flashinfer-ai/flashinfer issue https://github.com/flashinfer-ai/flashinfer/issues/10476 （open，2026-12-07，含 kernel 源码与最小复现）
+  behavior: 调用 flashinfer.triton.norm 的 RMSNorm（含 add_residual 变体）时，如果传入的张量是转置、列切片或隔列视图（stride(-1)!=1），函数正常返回、没有异常，但输出的数值是错的，还会把视图间隔里的其他数据覆盖掉。典型表现是归一化后某些通道整体错乱、残差缓冲里别的张量被悄悄改写，后续层输出漂移；调用方改用 .contiguous() 后结果立刻正确。
+  trigger_surface: flashinfer Triton norm（非 CUDA 路径）、x/residual/weight/out 任一为非连续视图且 stride(-1)!=1；B300 SM103 实测，其他 GPU 未核实。
+  signature: 同数据 contiguous 输入正确、隔列/转置视图错值且间隔哨兵被改写；无报错。
+  discovery: 2026-12-07 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-07'
+  updates:
+  - date: '2026-12-08'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-08
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
