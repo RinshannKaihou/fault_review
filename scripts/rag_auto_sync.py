@@ -121,6 +121,26 @@ def publish_index_artifacts(wt_dir: Path, rag_root: Path) -> None:
             atomic_relocate_text(src_txt, rag_root / "data" / txt_file, old_p, new_p)
 
 
+def publish_worktree_commit(wt_dir: Path, rag_root: Path, *, push: bool) -> tuple[bool, str]:
+    """Push committed worktree HEAD to origin/main (when push=True) and fast-forward rag_root.
+
+    Because wt_dir is a linked worktree sharing rag_root's object store and refs, fast-forwarding
+    directly to wt_sha avoids a redundant network fetch after push (which could fail transiently
+    and strand local HEAD and data/ behind origin/main).
+    """
+    wt_sha = git(wt_dir, "rev-parse", "HEAD").stdout.strip()
+    if push:
+        push_res = git(wt_dir, "push", "-q", "origin", "HEAD:main", check=False, timeout=180)
+        if push_res.returncode != 0:
+            return False, push_res.stderr.strip()[:250]
+    git(rag_root, "merge", "--ff-only", "--quiet", wt_sha)
+    if push:
+        remote_ref = git(rag_root, "rev-parse", "origin/main", check=False)
+        if remote_ref.returncode != 0 or remote_ref.stdout.strip() != wt_sha:
+            git(rag_root, "fetch", "--quiet", "origin", "main", check=False)
+    return True, wt_sha
+
+
 def read_rc_var(name: str) -> str:
     """Safely read an exported variable from user/root .bashrc without shell eval."""
     val = os.environ.get(name, "").strip()
@@ -1184,6 +1204,9 @@ def _run_sync_locked(
             return 1
         fetch_res = git(rag_root, "fetch", "--quiet", "origin", "main", check=False)
         if fetch_res.returncode != 0:
+            time.sleep(3)
+            fetch_res = git(rag_root, "fetch", "--quiet", "origin", "main", check=False)
+        if fetch_res.returncode != 0:
             print(f"❌ RAG 每日同步阻塞：git fetch origin main 失败（{fetch_res.stderr.strip()[:200]}）")
             return 1
         head_sha = git(rag_root, "rev-parse", "HEAD").stdout.strip()
@@ -1430,16 +1453,10 @@ def _run_sync_locked(
             return 1
 
         git(wt_dir, "commit", "-q", "-m", commit_msg)
-        if not args.no_push:
-            push_res = git(wt_dir, "push", "-q", "origin", "HEAD:main", check=False, timeout=180)
-            if push_res.returncode != 0:
-                print(f"❌ RAG 每日同步失败：git push origin HEAD:main 失败（{push_res.stderr.strip()[:250]}）")
-                return 1
-            git(rag_root, "fetch", "--quiet", "origin", "main")
-            git(rag_root, "merge", "--ff-only", "--quiet", "origin/main")
-        else:
-            wt_sha = git(wt_dir, "rev-parse", "HEAD").stdout.strip()
-            git(rag_root, "merge", "--ff-only", "--quiet", wt_sha)
+        ok_pub, pub_info = publish_worktree_commit(wt_dir, rag_root, push=not args.no_push)
+        if not ok_pub:
+            print(f"❌ RAG 每日同步失败：git push origin HEAD:main 失败（{pub_info}）")
+            return 1
 
         # Atomic swap of data/ artifacts (embeddings.npy FIRST, rewriting wt_dir paths to rag_root)
         publish_index_artifacts(wt_dir, rag_root)

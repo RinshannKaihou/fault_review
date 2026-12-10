@@ -328,6 +328,44 @@ class RagAutoSyncTests(unittest.TestCase):
         self.assertEqual(len(res), 1)
         self.assertGreaterEqual(len(res[0]), 1)
 
+    def test_publish_worktree_commit_fast_forwards_without_network_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            origin = base / "origin.git"
+            live = base / "live"
+            wt = base / "wt"
+
+            subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(origin)], check=True)
+            _init_git_repo(live)
+            subprocess.run(["git", "-C", str(live), "checkout", "-q", "-b", "main"], check=True)
+            (live / "a.txt").write_text("v1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(live), "add", "a.txt"], check=True)
+            subprocess.run(["git", "-C", str(live), "commit", "-q", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", str(live), "remote", "add", "origin", str(origin)], check=True)
+            subprocess.run(["git", "-C", str(live), "push", "-q", "-u", "origin", "main"], check=True)
+
+            # Simulate broken HTTPS fetch url while SSH pushurl remains reachable
+            subprocess.run(["git", "-C", str(live), "remote", "set-url", "--push", "origin", str(origin)], check=True)
+            subprocess.run(
+                ["git", "-C", str(live), "remote", "set-url", "origin", str(base / "unreachable.git")],
+                check=True,
+            )
+
+            subprocess.run(["git", "-C", str(live), "worktree", "add", "--quiet", "--detach", str(wt), "HEAD"], check=True)
+            try:
+                (wt / "a.txt").write_text("v2\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(wt), "add", "a.txt"], check=True)
+                subprocess.run(["git", "-C", str(wt), "commit", "-q", "-m", "sync"], check=True)
+
+                ok, wt_sha = RAS.publish_worktree_commit(wt, live, push=True)
+                self.assertTrue(ok)
+                self.assertEqual(RAS.git(origin, "rev-parse", "refs/heads/main").stdout.strip(), wt_sha)
+                self.assertEqual(RAS.git(live, "rev-parse", "HEAD").stdout.strip(), wt_sha)
+                self.assertEqual(RAS.git(live, "rev-parse", "origin/main").stdout.strip(), wt_sha)
+                self.assertEqual((live / "a.txt").read_text(encoding="utf-8"), "v2\n")
+            finally:
+                subprocess.run(["git", "-C", str(live), "worktree", "remove", "--force", str(wt)], check=False)
+
 
 if __name__ == "__main__":
     unittest.main()
