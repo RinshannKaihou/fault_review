@@ -1,0 +1,51 @@
+id: TRN-0895
+legacy_ids: []
+slug: cann_embedding_dense_grad_v2_cross_core_merge_tail_columns
+aliases: []
+title: EmbeddingDenseGradV2 核间合并漏尾部列
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: EmbeddingDenseGradV2 核间合并
+  behavior: 列不分块路径 ProcessNotSplitEltwiseAxis 只让 blockIdx_==0 执行核间合并；一行分成多个列块时，0 号核只合并第一块，后续列块保留单核部分和。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: Ascend950PR/CANN 9.3.0，列不分块且同一索引跨多核、656 列超过 UB 单次搬运量时，尾部列梯度偏小；9918×656、indices 全 1074 应为 -99.18，第 296–655 列仅 -1.92；1024/256 列对照正常，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 同一索引重复多次、列数跨过 elewiseDimLastPerUbProcessNum（如 656 列）时，逐列比较 aclnnEmbeddingDenseBackward 输出与 float64 golden；与 1024/256 列对照。
+  fix: issue 建议把 blockIdx_==0 改为 blockIdx_ < blockNumForLastProcess（与列分块路径一致），或 tiling 侧限制列不分块条件；未见修复 PR。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12366
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn 的 embedding_dense_grad_v2 在 Ascend950PR（CANN 9.3.0，commit feee0c0d4f）上分两阶段：各核先累加自己负责的行，把跨核同一索引的首尾部分和存入 workspace；再由核间合并阶段 ProcessGradBetweenBlock() 加回输出。列分块路径（tiling key 1000001/1000011）让 blockIdx_ < blockNumForLastProcess 的核都执行合并；列不分块路径（1000000/1000010）的 ProcessNotSplitEltwiseAxis() 只让 0 号核合并（blockIdx_ == 0）。当 elewiseDimSize > elewiseDimLastPerUbProcessNum、一行需要多个列块时，0 号核只处理第一个列块，后续列块未合并，尾部列只剩某一个核的部分和。该回归由 commit 4d51de8280（2026-11-17，自适应放大单次列搬运粒度）引入。
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12366 （open，2026-12-10，含 aclnn/e2e-torch/geir 多通路用例与逐列分析）
+  behavior: 训练词表 embedding 反向时，如果同一个索引在当前 batch 出现很多次、需要多个 AI Core 处理，且隐维不是 256/1024 这类能整块装下的列数（如 656），该索引对应权重行的尾部列梯度会明显偏小：9918×656、indices 全 1074 时正确值是 -99.18，实测第 296–655 列只有 -1.92，约正确值的 1/52。接口返回成功、没有 NaN/日志；只有与 float64 golden 逐列对拍，或发现 embedding 行尾部维度长期更新不足才会发现。1024/256 列对照正常，geir/V1 内核也正常。
+  trigger_surface: EmbeddingDenseGradV2（aclnnEmbeddingDenseBackward V2 内核，tiling key 1000000/1000010 列不分块路径）+ Ascend950PR/CANN 9.3.0；同一索引跨多核、elewiseDimSize 超过单次 UB 列搬运量（实测 656 列）
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

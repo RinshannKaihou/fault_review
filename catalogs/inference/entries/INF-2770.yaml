@@ -1,0 +1,60 @@
+id: INF-2770
+legacy_ids: []
+slug: transformers_compressed_cache_rollback_stale_rows
+aliases: []
+title: 压缩缓存回滚按旧 batch 行恢复尾部
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: transformers
+    component: 压缩层 rollback 行索引
+  behavior: crop(-1) 回滚用记录时的旧 batch 行索引恢复压缩尾部，reorder/select/repeat 后 KV 已按新行排列，尾部仍来自旧顺序。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: 7 个 batch 变换用例全部失败：普通 KV 跟随新行、压缩尾部留旧行；select/repeat 后尾部 batch 尺寸与 KV 不同，缓存内部不一致。
+  visibility: 静默错误
+mitigation:
+  detect: 对 DynamicCompressedLayer/StaticCompressedLayer 先记录压缩历史，再做 reorder_cache/batch_select_indices/batch_repeat_interleave，然后 crop(-1)，比较尾部与“先 rollback 再做变换”的参考。
+  fix: 待定（issue closed；未核实修复 PR 与包含修复的发布版本）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/issues/51964
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-2401
+pattern: PAT-INF-0236
+original:
+  mechanism: transformers 5.28.0.dev0（upstream main 2bfa714533f1fdbdf34fbc4c579852543a50ad51）的压缩缓存层 `DynamicCompressedLayer` / `StaticCompressedLayer`：调用 `crop(-1)` 时，压缩尾部（compression tail）的回滚按记录压缩历史时的旧 batch 行索引恢复；如果中间做过 `reorder_cache`、`batch_select_indices` 或 `batch_repeat_interleave`，普通 keys/values 已按新 batch 行排列，而尾部仍从旧行取数，缓存内部状态不一致；在 select（行子集）或 repeat 之后，尾部 batch 尺寸甚至与 KV 不同。复现用 Cache + DynamicCompressedLayer/StaticCompressedLayer，group size 4（Qwen4 默认 indexer 压缩比），两行各一组 4 token；分别做 reorder([1,0])、reorder([1,1])、select([1,0])、select([1])、repeat_interleave(2) 后 crop(-1)，7 个用例全部与“先 rollback 再变换”的参考不一致，普通 KV 对照一致。相关但不同的旧条目 INF-2401 是 DeepSeek-V4 beam search 的 HCA/CSA reorder_cache 未随 beam 重排；本条是 crop 回滚在 batch 变换后仍用旧行索引，触发面与操作不同。来源 https://github.com/huggingface/transformers/issues/51964 （closed，2026-12-10）。
+  source: 来源：huggingface/transformers issue https://github.com/huggingface/transformers/issues/51964 （closed，2026-12-10）。同机制旧条目见 INF-2401（DeepSeek-V4 beam search 压缩缓存未随 beam 重排）。
+  behavior: 使用者在 transformers 里用带压缩缓存的模型做批量生成：先记录压缩历史，再对缓存做 reorder（beam/调度换序）、select（取子集）或 repeat（复制行），然后因为回退而调用 crop(-1)。返回不报错，但压缩尾部仍来自旧 batch 顺序：普通 KV 行已经是新顺序，尾部却是旧行，二者对不上；select/repeat 后尾部的 batch 尺寸还可能与 KV 不同。后续 attention 读到的压缩状态与当前请求错配，输出质量下降或与无缓存 forward 不一致，而 shape、dtype、返回码全部正常，需要专门做“变换与回滚可交换”的测试才能发现。
+  trigger_surface: transformers 5.28.0.dev0、DynamicCompressedLayer/StaticCompressedLayer、group_size 4；先记录压缩历史，再做 reorder_cache/batch_select_indices/batch_repeat_interleave，随后 crop(-1) 回滚。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility

@@ -1,0 +1,50 @@
+id: INF-2750
+legacy_ids: []
+slug: aclnn_masked_fill_scalar_int64_binary64_truncation
+aliases: []
+title: MaskedFill INT64 大标量经 binary64 静默截断
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MaskedFillScalar 标量转换
+  behavior: ConvertToTensor(value, self dtype) 把 ACL_INT64 标量先落到 double 再转回 int64，|value|>2^53 且非 binary64 可表示时按 53 位尾数舍入，两段接口仍返回 0。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4/CANN 9.3.0：2^53+1 填成 2^53（差 -1）、-2^53-1 填成 -2^53、1234567890123456789 变 ...6768（差 -21）；ATK 1000 例 20 个 INT64 用例失败，其他 dtype 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 用 aclCreateScalar(..., ACL_INT64) 构造 2^53+1、-(2^53+1)、1234567890123456789 等非 binary64 可表示整数，填充后逐元素与数学真值比对；覆盖 fp32/fp16 对照。
+  fix: issue 定位到 op_api 的 ConvertToTensor 经 double 中转，建议 INT64 标量走原生 int64 转换；未见修复 PR，未核实发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: 与 INF-2294（aclnnShrink 标量 dtype 未校验被静默截断）同属标量转换链截断，但算子与转换路径不同。
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/5922
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-math aclnnInplaceMaskedFillScalar，Ascend 910B4，CANN 9.3.0（9.0/9.1/9.3 四镜像一致）。入口 conversion/masked_fill/op_api/aclnn_masked_fill_scalar.cpp:160 用 uniqueExecutor->ConvertToTensor(value, selfRef->GetDataType()) 把 aclScalar* 转成张量；对 ACL_INT64 标量，该路径先以 double 承载再转回 int64，只有 53 位尾数精度。|value|>2^53 且不能被 binary64 精确表示时即按最近偶数舍入：2^53+1→2^53、-(2^53+1)→-2^53、1234567890123456789→1234567890123456768（-21）。INT64_MAX 与 INT64_MIN 恰好可精确表示或按饱和处理，所以只有中间大值暴露。ATK 正式集 1000 例中 980 通过/20 精度失败，20 个失败全部是 INT64 且填 2^53+1 或 -(2^53+1)；两段接口均返回 0。
+  source: 2026-12-10 每日扫描。GitCode cann/ops-math issue https://gitcode.com/cann/ops-math/issues/5922 （open，2026-12-10，含 ATK 统计与 4 镜像原生 aclCreateScalar 实测）
+  behavior: 在 910B 上用 masked_fill 填一个很大的 INT64 标量（超过 2^53 且不能被 double 精确表示），比如 2^53+1 或 1234567890123456789，接口返回成功、没有报错，但写进张量的值会被悄悄改成最近的 binary64 可表示值：2^53+1 变成 2^53，1234567890123456789 变成 ...6768，差 1 到 21。INT64_MAX/INT64_MIN 这类端点反而正常，所以只在中间大值上出现，靠随机测试或对账才能发现。
+  trigger_surface: aclnnInplaceMaskedFillScalar/aclnnMaskedFillScalar + INT64 张量 + ACL_INT64 标量绝对值 >2^53 且非 binary64 可精确表示；Ascend 910B4/CANN 9.3.0。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

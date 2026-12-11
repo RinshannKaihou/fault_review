@@ -1,0 +1,65 @@
+id: TRN-0905
+legacy_ids: []
+slug: triton_ascend_950_loop_carried_state_tile_nan
+aliases: []
+title: 950 循环携带状态 tile 被编译器破坏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: 950 动态循环状态 tile
+  behavior: 16-bit 输入 + gate decay + 动态循环跨≥2 chunk 且 T 非 chunk 整数倍、≥2 program 时，循环内正确的 fp32 状态 tile 在循环后读出 NaN。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  - 隐状态
+  detail: 950PR + triton-ascend 3.6.0.post2：最小复现 H=2、K=64、BT=64、T=65，ht 中 NaN 数 4975~6120/8192；循环内快照干净，循环后读同一 b_h 为 NaN；fp32 输入、无 gate、T 整除、单 program 不触发，无报错。
+  visibility: 数值异常
+mitigation:
+  detect: 在 950 上构造 16-bit 输入 + gate + 动态循环 + partial tail chunk（如 T=65/BT=64）+ ≥2 programs 的 state-recurrence kernel，检查循环前/中/后 b_h 与最终 ht 的 NaN 数；与 fp32 / T 整除对照。
+  fix: 规避：b_h+0.0、tl.debug_barrier、把 store 移入循环、num_stages=1、workspace_multibuffer 均无效；issue open，无修复。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3807
+  kind: github_issue
+relations:
+- kind: cross
+  target: INF-2768
+original:
+  mechanism: triton-ascend 3.6.0.post2 在 Ascend 950PR（Ascend950PR_9579，driver 25.7.rc1，torch_npu 2.10.0.post7）上编译带动态循环的线性注意力 state-recurrence kernel 时，循环携带的 fp32 状态 tile b_h 生命周期被破坏：循环体内读取 b_h 正确，循环结束后读取同一 tile 得到 NaN。触发条件为 16-bit 输入、gate decay、动态循环跨≥2 个 chunk 且 T 不是 chunk_size 整数倍（partial tail chunk）、≥2 个 program；fp32 输入、无 gate、T 整除、单 program 均不触发。最小复现 H=2、K=64、BT=64、T=65：ht 中 NaN 数 4975~6120/8192，历史观测 256/8192；循环内快照干净。源码级 workaround（b_h+0.0、tl.debug_barrier、把最终 store 移入循环、两操作数 dot+add、num_stages=1）无效，workspace_multibuffer 只改变损坏出现位置。
+  source: GitHub triton-lang/triton-ascend issue https://github.com/triton-lang/triton-ascend/issues/3807 （open，2026-12-10，含最小复现与无效 workaround 列表）
+  behavior: 在 Ascend 950PR + triton-ascend 3.6.0.post2 上跑 FLA 的 chunked 线性注意力状态递推 kernel（16-bit 输入、带 gate、序列长度不是 chunk 整数倍且有多个 program）时，循环内部算出的中间状态都是对的，但循环结束写出的最终状态 ht 会大面积变成 NaN：T=65、BT=64 时 8192 个元素里 4975~6120 个是 NaN。fp32 输入、去掉 gate、T 能整除 chunk 或只用一个 program 都不会触发，训练脚本本身不报错，只有检查最终状态/后续 loss 才发现状态已污染；同一源码在 A3/GPU 上正常。
+  trigger_surface: Ascend 950PR + triton-ascend 3.6.0.post2 + torch_npu 2.10.0.post7；16-bit 输入 + gate decay + 动态循环跨≥2 chunk + T%chunk_size≠0 + ≥2 programs
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 数值结果
+        to: KV状态
+    rewritten:
+    - detail

@@ -1,0 +1,50 @@
+id: INF-2764
+legacy_ids: []
+slug: hans_encode_magic_atomic_accumulate
+aliases: []
+title: HansEncode 多核原子累加把 header magic 写成核数倍
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: hans_encode header 写出
+  behavior: Sync() 把 magic=12138 与 coreuse=1 放进 SetAtomicAdd 的 512B header，每核各加一次，落盘变成 magic=核数×12138、coreuse=核数。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 2核及以上输入时，N=65536（2核）实测 fixed 头部为 24276,2,1024，与 golden 的 12138,1 不一致；arch35 decode 校验 magic 后直接早退，输出一个元素都不写，且无异常码、无日志。
+  visibility: 静默错误
+mitigation:
+  detect: 用 2 核及以上输入跑 aclnnHansEncode，读回 fixed 前 16B 的 magic/coreuse；再用 arch35 decode 解码验证是否早退输出全未写。
+  fix: 待定（issue 给出与 arch35 对照的修法：常量字段移出原子累加区，由 block 0 单独写出；未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/5933
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-math 的 `aclnnHansEncode`：`fixed` 出参前 512 字节是 HANS 压缩流公共 header，`hans_encode_base.h` 的 `Sync()` 负责写出。该实现把 `magic` 常量（12138）与 `coreuse`（1）也放进 `SetAtomicAdd<int32_t>()` 覆盖的 512B DMA 区间：每个 AIV 核在自己的 UB 里 `SetValue(0, magicNumber)`、`SetValue(sumUseCoreIndex, 1)`，随后整块 `DataCopyPad` 走原子累加写同一 GM 地址，于是落盘值是“核数 × 原值”。核数由 `hans_encode_tiling.cpp` 的 `GetProcessBlockDim = inputSize / 32768` 决定。实测 Ascend 910B3/Atlas A2、CANN 9.2.0、fp32：N=32768（1 核）header 为 12138,1,512；N=65536（2 核）为 24276,2,1024；N=98304（3 核）为 36414,3,1536；N=196608（6 核）为 72828,6,3072，与 gen_data.py golden 的 12138,1 不一致。arch35 的 `PublishAndAggregateHeader` 已写对：先清空整张表，每核只写独占槽位，再由 core 0 在 SyncAll 后填 MAGIC 与 core count。影响：arch35 decode 在 `hans_decode_simt.h:262` 校验 `magic != MAGIC` 后直接 return，2 核及以上输入会静默输出一个元素都不写；主路径 decode 不校验 magic，但 `coreuse` 被放大成核数后会被当成每核循环量，核数与 loop 数不整除即错位。来源 https://gitcode.com/cann/ops-math/issues/5933 （open，2026-12-10）。
+  source: 来源：cann/ops-math issue https://gitcode.com/cann/ops-math/issues/5933 （open，2026-12-10）。
+  behavior: 使用者调用 aclnnHansEncode 压缩一个大于 32768 元素的张量时，接口返回成功、输出 shape 正常，但压缩流 `fixed` 头部的前 512 字节被写成错误值：magic 变成核数×12138（2 核 24276、3 核 36414），coreuse 也变成核数。用同一套 HANS 解码器（尤其 arch35）读回时，magic 校验失败直接早退，解压结果一个元素都没有写，调用方拿到的是全 0 或旧缓冲区内容；主路径 decode 若不校验 magic，则按错误的 coreuse 切分循环量，在核数与 loop 不整除时错位。整个过程无异常码、无日志。
+  trigger_surface: aclnnHansEncode、fp32 输入、元素数 ≥32768 使 tiling 分出 2 个及以上 AIV 核；Ascend 910B3/Atlas A2、CANN 9.2.0；arch35 decode 校验 magic 时后果为输出全未写。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

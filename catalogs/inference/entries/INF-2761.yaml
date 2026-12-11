@@ -1,0 +1,53 @@
+id: INF-2761
+legacy_ids: []
+slug: ifa_int4_kv_odd_tail_pad_row_not_cleared
+aliases: []
+title: INT4 KV 奇数尾列补位仅清首行污染输出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: IFA INT4 KV 尾列分支
+  behavior: DealKvInt4ColumnOdd 用 repeatTime=1 的 Duplicate 只清 8 个 query head 中首行的 softmax 补位槽，其余 7 行补位未清零，被乘到不可见 V[1]。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: actual_seq_lengths_kv=[1] 时仅翻转不可见 V[1]（+7↔−7）输出最大变化 13.875，按有效长度语义应恒为 0；8 个头中 7 个受影响，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 BF16-Q/INT4-KV 分页 BSH GQA、actual_seq_lengths_kv=[1]，翻转 V[1] 符号比较输出，并覆盖全部 GQA 头。
+  fix: 修复 PR https://gitcode.com/cann/ops-transformer/merge_requests/19373 （open，未合入）：Duplicate 改 repeatTime=dealRowCount 或逐行清零；发布未核实。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9678
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/merge_requests/19373
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-transformer 的 `IncreFlashAttentionAttenSplitBbn2s2Us2::DealKvInt4ColumnOdd`（attention/incre_flash_attention/op_kernel/arch22/incre_flash_attention_split_Bbn2s2_Us2.h）在 INT4 KV 奇数尾列分支用 `Duplicate(mmResUb[offset], FLOAT_ZERO, mask, 1, 1, 8)` 清 softmax 补位槽。8 个 query head 在 UB 中按每行 64 个 FP32 排布，需清槽索引为 1,65,...,449（行距 64 元素 = 8 DataBlock）；dstRepeatStride=8 已是行距，但 repeatTime=1 只清首行，其余 7 行补位未清零，SoftmaxFlashV2 将其变为 exp(-max)，VecMulMat 不清补位，经 MSD 打包进 BMM2 后乘到 V[1]。同目录 Preload/PreloadDD 的同名函数用逐行循环清零，唯独 SplitBbn2s2_Us2 是只清首行的 1 参数形态。实测 910_9362（arch22）、CANN 9.2.1，BF16-Q/INT4-KV 分页 BSH GQA、actual_seq_lengths_kv=[1]：固定其它输入仅翻转 V[1] 全 +7↔全 −7，输出最大变化 13.875；按有效长度语义每个头应精确返回 V[0]，翻转应零变化。上游核对 v9.2.1/v9.2.2/9.3.0/master 均存在缺陷。来源 https://gitcode.com/cann/ops-transformer/issues/9678 （open，2026-12-10），修复 PR https://gitcode.com/cann/ops-transformer/merge_requests/19373 （open，未合入，+11/−6，仅改目标头文件）。
+  source: 来源：cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9678 （open，2026-12-10）；修复 PR https://gitcode.com/cann/ops-transformer/merge_requests/19373 （open）。
+  behavior: 使用者在 910_9362/A2 上跑分页 BSH GQA + INT4 KV 的增量解码，当某个请求的有效 KV 长度很短（例如只有 1 个 token）时，输出会受“不可见”的 V[1] 影响：仅把 V[1] 的符号翻转，回答的最大变化达 13.875，而按有效长度语义应当完全不变。服务不报错、不 NaN、形状正常，只有对比翻转实验或逐位参考才能发现；8 个 query head 里有 7 个中招，长上下文生成会持续带着这份污染。
+  trigger_surface: paged BSH GQA + INT4 KV（BF16 query）、actual_seq_lengths_kv=[1] 的短有效长度、arch22（910_9362）、CANN 9.2.1/9.2.2/9.3.0/master；INT4 奇数尾列分支被触发时。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

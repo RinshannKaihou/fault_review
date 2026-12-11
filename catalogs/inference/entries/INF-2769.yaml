@@ -1,0 +1,53 @@
+id: INF-2769
+legacy_ids: []
+slug: vllm_ascend_allowed_token_ids_concurrent_violation
+aliases: []
+title: Ascend 并发解码静默突破 allowed_token_ids
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm-ascend
+    component: 采样 allowlist 过滤
+  behavior: TP2 并发解码下部分请求流出不在 allowed_token_ids 内的 token；关 MTP、关前缀缓存、mamba_cache_mode=none 后仍复现，根因未隔离到具体过滤环节。
+effect:
+  objects:
+  - 输出内容
+  - 输出分布
+  detail: temperature=0、allowed_token_ids=[300]的32 token流含198/220等非法ID；MTP2 1/96、关MTP 2/96、独立复现2/96；关MTP、关prefix caching、mamba_cache_mode=none的直接TP2 3/96，流正常结束
+  visibility: 静默错误
+mitigation:
+  detect: TP2、temperature=0、min_tokens=max_tokens=32、allowed_token_ids=[300]，并发多流后逐流检查 token ID 集合；同时开/关 MTP 与 prefix caching 对照。
+  fix: 待定（issue 未隔离到采样 kernel，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/25515
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM 0.23.0（commit 0fc695fc6d1d82e9a5ac6835ac8e4e1c83703665）+ vLLM Ascend 0.23.0（5cb98caaadeff42b5b62b996e34bb2aaa29d20fd），Qwen3.5-35B-A3B BF16、TP2、Ascend 910B2，直接调用 `vllm.v1.engine.async_llm.AsyncLLM.generate`（不经 HTTP/Ray Serve 前端）。用 `SamplingParams(temperature=0, min_tokens=32, max_tokens=32, ignore_eos=True, allowed_token_ids=[300], output_kind=RequestOutputKind.DELTA)`，每个生成 token 都应为 300；实测部分流正常结束（32 个 token、HTTP 语义正常）却含 198/220/16/15 等非法 ID：MTP=2 时 96 条受限流 1 条违反，关 MTP 后 2/96，独立初始复现 2/96；另在关 MTP、关 prefix caching、mamba_cache_mode=none 的直接 TP2 运行中 3/96 条违反（一条以 [300,300,300,300,198,220,197,13,...] 开头，另一条在开头全 300 后出现 8 个 198）。可排除 MTP 与 prefix caching 是必要条件，但不能排除采样器在并发/TP 广播路径上的竞争；issue 未隔离到具体 kernel，也未评估当前 main。来源 https://github.com/vllm-project/vllm-ascend/issues/25515 （open，2026-12-10）。
+  source: 来源：vllm-project/vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/25515 （open，2026-12-10）。
+  behavior: 使用者用 vllm-ascend 在 910B2 上做结构化/受限解码，给请求设 allowed_token_ids=[300]、temperature=0，期望每个输出 token 都被钳在允许集合内。并发跑多个流时，少量流（约 1%–3%）会在正常返回的 32 个 token 里混入 198、220 等完全不在允许集合的 ID——请求不报错、不中断，客户端拿到的就是违反约束的文本。关掉 MTP、关 prefix caching 甚至换 mamba_cache_mode 都还能复现，说明不是单一优化项导致；对依赖正则/JSON 约束的下游来说这是静默的格式与安全约束破坏。
+  trigger_surface: vLLM 0.23.0 + vllm-ascend 0.23.0、Qwen3.5-35B-A3B BF16、TP2、Ascend 910B2、temperature=0 + allowed_token_ids 受限采样、高并发多流；MTP/prefix caching 非必要条件。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

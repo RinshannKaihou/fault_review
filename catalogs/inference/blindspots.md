@@ -59,3 +59,10 @@
 - [Ascend/msprobe #752](https://gitcode.com/Ascend/msprobe/issues/752)：monitor 动态启停三处语义失效——运行中写 `dynamic_on: false` 被静默忽略（只处理 true 分支）、`collect_times=0` 因先写数据后判停而多采一步、提前停止后配置把 `collect_times=0` 留在用户文件里，按文档只改 `dynamic_on=true` 重启只采一步又停。监控开关的实际覆盖与文档承诺不一致。
 - [cann/ops-nn #12129](https://gitcode.com/cann/ops-nn/issues/12129)：Ascend950 Median 系列 OOM 插桩读取 Tiling 尾部偏移错误，观测到的显存读数与实际分配不对应；属监控插桩缺陷，不能据此判定算子真实 OOM 行为。
 - [cann/ops-nn #12117](https://gitcode.com/cann/ops-nn/issues/12117)：`add_layer_norm_quant` 的 `golden.py` 未声明 int8 量化容差，ST 精度用例大面积失败；属测试基线缺省导致的 false red，不代表 kernel 计算已损坏。
+
+## IB.9 2026-12-10 第二轮批次的测试/工具判定盲区
+
+- [tt-metal #69256](https://github.com/tenstorrent/tt-metal/issues/69256)：`test_topk.py` 无法覆盖 K=64——测试 kernel 不论 K 大小每行只产出一个 value tile，K=64 的边界路径没有有效用例；属测试覆盖盲区，不能据此判定 topk 实现正确。
+- [flashinfer #10677](https://github.com/flashinfer-ai/flashinfer/issues/10677)：`test_vllm_custom_allreduce.py` 的 1e-3 容差下 1/4096 元素达 0.00146 即整例失败；同一实现其余 4095 个元素一致，属容差与归约顺序敏感导致的 false red，不能作为 allreduce 静默错值的证据。
+- [cann/ops-nn #12343](https://gitcode.com/cann/ops-nn/issues/12343)：`unique_consecutive` Kernel ST 的 8 条整型用例 dtype 与取值域不相交，无法生成有效输入；用例形式存在但实际未覆盖目标分支。
+- [cann/ops-nn #12385](https://gitcode.com/cann/ops-nn/issues/12385)：Ascend C 完整 `-g` 编译时 `.ascendc_tiling.*` 删除失败被静默忽略，调试版与生产版 kernel 布局不一致；属构建工具静默降级，可能让带调试信息的验证结果无法代表发布产物。

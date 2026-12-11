@@ -1,0 +1,57 @@
+id: INF-2756
+legacy_ids: []
+slug: compressor_v2_state_cache_ring_buffer_race
+aliases: []
+title: compressor_v2 环形 state_cache 回绕覆写致偶发精度错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: cann
+    component: compressor_v2 arch35
+  behavior: RING_BUFFER 模式下本步写入回绕覆盖前缀槽位时，首个输出分组仍读该槽位，缺乏跨步历史与当前写入的同步/隔离。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: 950DT/arch35 回绕触发时最小精确例首行输出 -10.0（应 0.0），50/50 失败；大尺寸 50 次重复 29 次失败，请求 0 首组最大绝对误差 4.05（正常 BF16 误差约 0.0088），无报错。
+  visibility: 不可复现
+mitigation:
+  detect: RING_BUFFER + start_pos%cmp_ratio!=0 + prefix_size+min(seqused,block_size)>block_size 的跨步回绕用例，固定输入重复调用并与 FP64/CPU 参考比对首组输出；同时检查多次调用结果一致性。
+  fix: 'issue 指出 #5418/MR !12756 的 state_cache 读写冲突修复仅覆盖 arch22，未同步 arch35；给出 arch35 复现，未见修复 PR。'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: 与 INF-2314（Kimi-K3 FlashKDA NaN 跨请求扩散）同属线性注意力状态池缺陷但机制不同：本条是环形缓冲回绕覆写与首组读取竞争。
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9548
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer experimental/attention/compressor_v2，Ascend950DT（arch35/DAV_3510），CANN 9.2.1，源码 commit d8e5df8b709cfaa02ce0cae783e1a26f9d77d89b。RING_BUFFER 模式下，若请求存在跨步历史前缀（start_pos%cmp_ratio!=0）且本次写入长度触发环形缓冲回绕（prefix_size+min(seqused,block_size)>block_size，prefix_size=start_pos%cmp_ratio），本步尾部 token 会覆盖 slot 0；首个输出分组仍按历史前缀读取同一 slot，读到被本步覆盖后的脏 state_cache，得分/状态聚合错误。该问题与 #5418（MR !12756/commit eb91e133c）修复的 state_cache 读写冲突同源，但当时只修 arch22，arch35 未同步。最小精确例 B=1,H=1024,D=128,block_size=32,cmp_ratio=2,layout=TH,BF16，state_cache 初值 kv_state=+10、score_state=0，x[:,0]=1、wkv[:,0]=-10、wgate=0：不回绕组 50/50 精确 0.0，回绕组 50/50 首行变成 -10.0。大尺寸 H=5120,D=512 lengths=[129,512,257] starts=[1,0,31] 时 50 次重复 29 次失败，请求 0 首组最大绝对误差 4.04739。'
+  source: 2026-12-10 每日扫描。GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9548 （open，2026-12-08，含最小精确值例、大尺寸重复统计与修复历史）
+  behavior: 用 Ascend 950 跑带 compressor_v2 的长序列推理，只要请求有跨步历史前缀并且本步写入刚好回绕环形 state_cache，首个输出分组就会读到被本步 token 覆盖的历史槽位：最小例里首行输出从应为 0.0 变成 -10.0，大尺寸随机输入 50 次有 29 次失败，首组最大绝对误差 4.05（正常 BF16 误差约 0.0088）。同一输入多次调用结果不一致，违反文档的确定性承诺，服务不报错，只有对比参考或复跑才能发现。
+  trigger_surface: compressor_v2 + RING_BUFFER + start_pos%cmp_ratio!=0 + prefix_size+min(seqused,block_size)>block_size；Ascend950DT arch35/CANN 9.2.1。
+  signature: 首组输出出现 -kv_state 量级的固定偏移；同输入重复调用偶发失败；arch22 修复版本不复现。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - subsystem
+    - effect

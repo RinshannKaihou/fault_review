@@ -1,0 +1,58 @@
+id: INF-2752
+legacy_ids: []
+slug: triton_attn_kv_quant_null_block_vscale
+aliases: []
+title: TRITON_ATTN 滑窗误乘 null block V scale
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: TRITON_ATTN 量化滑窗
+  behavior: 滑窗外的整块被替换为 null block 时，kernel 只把 V 清零，却仍对窗口起点 tile 内该块的 slot 应用 per-token-head V scale；非有限 scale 直接进归约。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: B200/vLLM main：TRITON_ATTN对int8/fp8/int4 per-token-head KV启用滑窗，窗口起点tile覆盖null block 0且block 0的V scale非有限时，输出整行或大片NaN；服务不报错；纯BF16或关闭滑窗正常。
+  visibility: 数值异常
+mitigation:
+  detect: 对 int8/fp8/int4 per-token-head KV + sliding window 的请求，构造窗口起点 tile 覆盖 null block 0 的上下文长度，与 fp32 参考比较；检查 null block 的 V scale 是否为非有限。
+  fix: issue 给出修复分支 devanshi-code18/vllm:pth-scale-window-null-block（head 406ac16726），新增测试在 main 上 6 failed、修复后 6 passed；PR 尚未提交。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: 与 INF-2113（ROCM_ATTN 滑窗不 mask V，0×NaN 污染整行）同属“滑窗 mask 只作用于 V 不作用于 V scale”的机制；不同后端/实现，未合并。
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/71781
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM main 800c5749fe/9bf3920799，NVIDIA B200，Triton 3.8.0。TRITON_ATTN 在 per-token-head 量化 KV cache（int8_per_token_head、fp8_per_token_head、int4_per_token_head）下，把窗口外的整块替换为 null block（block 0），而 KV tile 可能同时包含窗口起点前后的 slot。#30887 已把窗口外 key 的 V 行清零（vllm/v1/attention/ops/triton_unified_attention.py:725），但每个 key 的 V scale 仍只用 tile_mask 加载（:657-659），随后乘进 P（:728）；null block 的 scale 从未被写过，若其字节非有限，0×NaN=NaN 进入整行归约。INT4 路径同样（int4_per_token_head.py:626-627）。K scale 安全，因为被 mask 的 score 直接选为 -inf 而不是相乘。实测 window=128/block=16/null-block V scale=NaN：decode 4 请求 1024/2048 输出非有限、prefill 2 chunk 8192/14848 非有限；修复分支后均为 0；BF16 KV 无 per-token V scale，不受影响。
+  source: 2026-12-10 每日扫描。GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/71781 （open，2026-12-04，含 B200 实测表与修复分支）
+  behavior: 在 B200 上用 TRITON_ATTN + per-token-head 量化 KV（int8/fp8/int4）+ sliding window 做推理：只要窗口起点所在的 KV tile 覆盖了 null block 0，而 block 0 里的 V scale 恰好是非有限值（vLLM 零初始化 KV，但只要任何路径往块 0 写过坏字节），输出整行会变成 NaN；实测 decode 4 个请求里 2 个请求一半以上元素非有限，prefill 也大片 NaN。纯 BF16 KV 或关闭滑窗就正常，服务不报错，只有输出 NaN 才暴露。
+  trigger_surface: vLLM TRITON_ATTN + int8/fp8/int4 per-token-head KV + sliding window + 窗口起点 tile 跨 null block 0 + block 0 的 V scale 非有限；B200/Triton 3.8。
+  signature: 输出整行 NaN；null block V scale 行非有限；K scale 非有限不触发。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: KV缓存
+        to: 量化
+    rewritten:
+    - detail

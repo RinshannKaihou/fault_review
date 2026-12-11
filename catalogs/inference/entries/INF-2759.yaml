@@ -1,0 +1,60 @@
+id: INF-2759
+legacy_ids: []
+slug: keypool_layernorm_tmpbuff_ub_overflow
+aliases: []
+title: KeyPool LayerNorm tmpBuff 不足致池化失真与 UB 越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnKeyPool LayerNorm 暂存
+  behavior: D=512 启用 LayerNorm 时每行 2KB，核内 tmpBuff2 固定 64KB；N>32 行即越界写相邻 UB 队列，N≥65 触发 507015；host 侧不校验容量。
+effect:
+  objects:
+  - 数值结果
+  - KV状态
+  detail: 910B4/CANN 9.3.0 上 D=512+LN：64 行时误差 0.49628（无 LN 为 7.7952e-05），尾组恰好 33 行时第 33 行被写成完全错误的值，128 行接口仍返回0但同步报507015；ATK 1000 例 9 精度失败/26 执行错误。
+  visibility: 静默错误
+mitigation:
+  detect: D=512 + normWeightOptional 非空的 KeyPool 用例，对 N=32/33/64/65/128 边界逐档预填金丝雀并比对池化输出；观察 507015 与相邻 UB 缓冲是否被改写。
+  fix: issue 把根因定位到 tmpBuff2 64KB 与 910B 192KB UB 的容量关系，并给出按行分块/扩缓冲的修复方向；未见修复 PR，未核实发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9642
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer aclnnKeyPool（CANN 9.3.0 新增算子），Ascend 910B4（arch22），CANN 9.3.0。D=headDim=512 且启用 LayerNorm（normWeightOptional != nullptr）时，每行待归一化数据为 512×sizeof(float)=2KB，核内 tmpBuff2 固定 64KB，仅容 32 行；但算子按单组/尾组的待归一化行数 N 直接写入。33≤N≤64（66–128KB）时越过 tmpBuff2 写进相邻的 outputQue1/apeBuf，池化输出大幅失真，尾组第 33 行精确写坏；N≥65（如 cmpRatio=128 整组）时直接触发 507015（EZ9999）UB 越界异常及后续流同步失败。ATK 1000 例最终 965 通过/9 精度失败/26 执行错误；纯净镜像原生 libopapi 实测 D=512,R=64,S=64 时 LN=False 误差 7.7952e-05，LN=True 误差 0.49628（放大 6366 倍）。
+  source: 2026-12-10 每日扫描。GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9642 （open，2026-12-10，含 ATK 统计与纯净镜像原生复现）
+  behavior: 在 910B 上用 KeyPool（KV 池化/压缩）且 headDim=512、开启 LayerNorm 时：池化结果从 64 行起误差明显变大（无 LN 的误差是 7.8e-5，开 LN 变成 0.496），尾组恰好 33 行时第 33 行被写成完全错误的值；到 128 行时接口仍返回 0，但同步阶段报 507015 越界。整个过程中 host 参数校验都通过，只有与 CPU/GPU 标杆比对或看同步错误才能发现。
+  trigger_surface: aclnnKeyPool + headDim=512 + 启用 LayerNorm + 单组/尾组行数 N>32；Ascend 910B4（arch22）/CANN 9.3.0。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: KV缓存
+        to: 算子/内核
+      effect:
+        from: KV状态
+        to: 数值结果
+    rewritten:
+    - detail

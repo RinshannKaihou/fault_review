@@ -1,0 +1,54 @@
+id: TRN-0901
+legacy_ids: []
+slug: trl_online_trainers_pad_tokens_prompt_mask
+aliases: []
+title: 在线 trainer 把 prompt padding 当真实 token
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 数据管线
+    stack: trl
+    component: GRPO/RLOO prompt 批处理
+  behavior: Gemma4Processor 默认左 padding；online trainer 直接取 input_ids 作为每条 prompt，忽略 attention_mask，pad 被计入 prompt_mask。
+effect:
+  objects:
+  - 输入编码
+  - 训练样本流
+  - 训练轨迹
+  detail: 两个 77/73 token prompt 同批时，73-token prompt 前 4 个 pad(0) 被标记为真实 prompt；标准 prompt 同样受影响；GRPO/RLOO/Distillation/GOLD/SDFT/SDPO 共用该代码，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 构造长短不一的 prompt 批，检查 _generate_and_score_completions 输出的 prompt_ids/prompt_mask：短 prompt 是否含前导 pad id 且 mask=1。
+  fix: 规避：按 attention_mask 去掉 padding 后再组 batch；issue 建议恢复对 processors 默认 padding 的 unpadding；未见修复 PR。
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8871
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'Gemma 4 的 Gemma4Processor 从 transformers 5.5.0 起默认 text_kwargs={"padding": True}，对一批 prompt 调用 apply_chat_template(..., tokenize=True, return_dict=True) 或 processing_class(text=...) 会返回左 padding 到最长 prompt 的 input_ids，并用 attention_mask 标出 padding。TRL 的在线 trainer（GRPOTrainer、RLOOTrainer、DistillationTrainer、GOLDTrainer、SDFTTrainer、SDPOTrainer）对 batch 内 prompt 一次 tokenize 后直接取 tokenized["input_ids"] 作为每条 prompt 的 token ids，忽略 attention_mask；只有 transformers 5.3.x 的 needs_padding_workaround 分支会 unpad，标准 prompt 从未 unpad。于是一条 73-token prompt 与 77-token prompt 同批时，前者前 4 个 pad id 0 被计入 prompt_mask，作为真实条件 token 参与训练。'
+  source: GitHub huggingface/trl issue https://github.com/huggingface/trl/issues/8871 （open，2026-12-09，含 Gemma4 tiny 模型最小复现与 token 打印）
+  behavior: 用 TRL 的在线 trainer 训练 Gemma 4（或任何默认 padding 的 processor）时，一个 device batch 里 prompt 长度不同是常态。短 prompt 会被左 padding 到最长 prompt，而 trainer 只看 input_ids、不看 attention_mask，于是 pad token 0 被当成真实 prompt 参与条件计算：77 与 73 token 两条 prompt 同批时，73-token 那条前面多出 4 个 0 且 prompt_mask=1。训练不报错、loss 正常，但模型看到的是被 padding 污染的 prompt；标准文本 prompt 与多模态处理器都受影响，GRPO/RLOO/蒸馏等六个 trainer 共用这段代码。
+  trigger_surface: TRL 在线 trainer（GRPO/RLOO/Distillation/GOLD/SDFT/SDPO）+ 默认 padding 的 processor（Gemma 4）；同一 batch 内 prompt 长度不同
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 训练样本流
+        to: 输入编码

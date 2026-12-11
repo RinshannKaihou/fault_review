@@ -1,0 +1,56 @@
+id: TRN-0892
+legacy_ids: []
+slug: verl_delta_loader_nested_exp_mamba
+aliases: []
+title: verl delta 同步把 Mamba A 反复套 exp
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: verl
+    component: sglang delta_loader
+  behavior: _masked_copy 只按 NaN 掩码更新，变换 loader 的第二段 copy_(-exp(param)) 全程无 NaN，导致整张量被再次变换，A=-exp(A_log) 变成 -exp(-exp(A_log))
+effect:
+  objects:
+  - 模型权重
+  - 训练信号
+  detail: 稀疏 delta 同步（encoding=indices）每步把未更新的 Mamba head 再套一层 -exp；rollout 权重与训练侧分叉，logprob/reward 逐步漂移，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue 未给出修复 PR；建议 _masked_copy 区分原始 checkpoint 加载与变换后写入）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-08'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/9065
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'verl/workers/rollout/sglang/utils/delta_loader.py 的 apply_delta 在 encoding=''indices'' 稀疏同步时，把未变化元素填 NaN，然后在 _masked_copy() 上下文中调用 model.load_weights(...)。_masked_copy 把 torch.Tensor.copy_ 替换为 orig_copy(self, torch.where(torch.isnan(cast), self, cast))，本意是只写有值的元素。SGLang 的多段 loader 会先写原始 checkpoint 值、再做变换，例如 Mamba 的 A=-exp(A_log) 通过 composed_weight_loader(sharded_weight_loader(0), lambda x: -torch.exp(x.float())) 实现：第一段 copy_ 写入 0.5 等稀疏值并保留未更新位置的旧 -exp(A_log)，第二段 param.data.copy_(-torch.exp(param.float())) 的输入 -exp(finite) 不含 NaN，masked_copy 因而覆盖整张量，把每个未更新 head 从 -exp(A_log) 变成 -exp(-exp(A_log))；每个稀疏 step 或 MAX_ENTRY_ELEMS 切分都会再嵌套一层。复现：verl 0.11.0.dev0 main@acaee214、SGLang main@1dbd06fc、torch 2.14.1+cu126、RTX A6000；ToyMambaModule 上 apply_delta 后未更新 head 的 A 值逐级嵌套。影响 RL rollout 侧权重：训练侧权重正确，rollout 侧 Mamba/线性注意力参数被反复变换，logprob 与 reward 静默漂移；本 issue 未给出端到端训练指标。'
+  source: 'verl-project/verl issue #9065（open，2026-12-06）：https://github.com/verl-project/verl/issues/9065'
+  behavior: 在 verl 的 SGLang rollout 上启用稀疏 delta 权重同步（encoding=indices）并训练 Mamba/线性注意力模型时，每个同步步都会把没有变化的 head 再套一层 -exp：A=-exp(A_log) 逐步变成 -exp(-exp(A_log))、再嵌套。训练进程日志正常、同步返回成功，但 rollout 侧权重与训练侧静默分叉，采样 logprob、importance ratio 和 reward 随步数漂移；只有直接检查 rollout 模型参数或对比两侧 logprob 才能发现。
+  trigger_surface: verl + SGLang rollout、encoding=indices 的稀疏 delta 权重同步、模型含多段 transform weight loader（Mamba A=-exp(A_log)）、含 MAX_ENTRY_ELEMS 切分
+  discovery: 2026-12-08 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-08'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 权重/检查点
+        to: RL训练回路

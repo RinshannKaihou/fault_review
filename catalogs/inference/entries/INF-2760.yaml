@@ -1,0 +1,51 @@
+id: INF-2760
+legacy_ids: []
+slug: ge_fractal_z_groups_ignored_constant_fold
+aliases: []
+title: GE 常量折叠 NCHW→FRACTAL_Z 漏判 groups 致权重错排
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: cann
+    component: FormatTransferFractalZ
+  behavior: TransFormat 只对 HWCN 判断 dst_sub_format>1，NCHW+groups>1 走无分组路径；depthwise 两种分形总字节相同，shape 校验与 SetData 静默通过。
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: A3 上 Qwen3.5-0.8B 含 18 层 depthwise Conv1d(C=6144,K=4,groups=6144)，OM 内权重分形块错排，真机输出乱码；NCHW 常量 filter 且 groups>1 即触发，CANN 9.2/9.3 均复现。
+  visibility: 静默错误
+mitigation:
+  detect: 对含 groups>1 Conv2D/Conv1d 且 filter 为 NCHW 常量的图，比对 GE 常量折叠前后权重分形块排布或直接跑图与 eager 对照；depthwise 场景优先。
+  fix: issue 给出源码定位与修复方向（NCHW 分支补 dst_sub_format>1 判断后走 TransShapeNchwToFzWithGroups）；未附修复 PR，未核实发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ge/issues/1051
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ge master/develop 与 CANN 9.3.0，Ascend 910_9362（A3），driver 25.5.5。GE 编译期 Host 常量折叠走 compiler/host_kernels/transformation_ops/transdata_kernel.cc → formats::TransDataFormat → FormatTransferFractalZ::TransFormat。TransShape 已正确识别 GetSubFormat(dst_format)>1 并调用 TransShapeNchwToFzWithGroups，但 TransFormat 只在 FORMAT_HWCN 分支判断 dst_sub_format>1，对 FORMAT_NCHW 漏判 groups>1，直接调用无分组的 TransFormatFromNchwToFz。depthwise 卷积 cin_ori=1、cout_ori=1 时，无分组 [K,C1,16,16] 与有分组 [C1*K,1,16,16] 的总字节数完全相同，IsTransShapeDstCorrect 与 SetData 均静默通过，OM 内权重分形块排布错乱。Qwen3.5-0.8B 含 18 层 depthwise Conv1d(C=6144,K=4,pad=3,groups=6144)，A3 真机直接输出乱码。
+  source: 2026-12-10 每日扫描。GitCode cann/ge issue https://gitcode.com/cann/ge/issues/1051 （open，2026-12-09，含源码行号定位与 A3 真机复现）
+  behavior: 模型里有分组卷积（尤其是 depthwise，groups=C）且权重是 NCHW 常量时，GE 编译能正常完成、没有报错，但编译产物里的权重分形块排布是错的；A3 上跑 Qwen3.5-0.8B 的 18 层 depthwise Conv1d 会直接输出乱码，换 CANN 9.2 或 9.3 都一样。NCHW 与 HWCN 的差异在于只有 HWCN 做了分组判断，所以同一模型转成 HWCN 或去掉分组就正常。
+  trigger_surface: CANN GE 常量折叠 + NCHW 常量 filter + Conv2D/Conv1d groups>1（depthwise 最典型）；A3 910_9362，CANN 9.2.0/9.3.0。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

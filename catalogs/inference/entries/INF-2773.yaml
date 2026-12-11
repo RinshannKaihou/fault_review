@@ -1,0 +1,50 @@
+id: INF-2773
+legacy_ids: []
+slug: mindspore_graph_o0_view_alias_lost
+aliases: []
+title: MindSpore O0 编译丢失 View 别名原地写不传播
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: mindspore
+    component: O0 View/reshape 别名分析
+  behavior: jit O0 下 mint.reshape/Tensor.view 生成的别名未被建模，对 View 的原地 mul_ 只更新 View 本身，base Tensor 保持修改前的值。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: x=[1,2,3,4] reshape(2,2) 后 mul_(3)：Eager base=[3,6,9,12]，O0 base=[1,2,3,4]；view 路径同样，910C/MindSpore 2.11/CANN 9.0。
+  visibility: 静默错误
+mitigation:
+  detect: 用 base=x+0、a=base.reshape/view、a.mul_(3)、返回 (base,a) 的最小 Cell 在 PyNative 与 ms.jit(jit_level='O0') 下对比 base 数值。
+  fix: 待定（两 issue 均 open，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://atomgit.com/mindspore/mindspore/issues/29879
+  kind: gitcode_issue
+- url: https://atomgit.com/mindspore/mindspore/issues/29880
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: MindSpore 2.11.0、Ascend 910C、CANN 9.0.0，`ms.jit(jit_level="O0", backend="ms_backend")` 编译含 View 别名的函数时，别名语义丢失。最小例一（#29879）：`base = x + 0; a = mint.reshape(base, (2,2)); a.mul_(3); return base, a`——PyNative 下 base 与 a 共享 storage，原地修改传播到 base（base=[3,6,9,12]）；O0 下只有 reshaped Tensor 被更新，base 仍为 [1,2,3,4]，前向结果与 Eager 不一致。最小例二（#29880）：`a = x.view(-1); a.mul_(3); return x, a`——Eager 与 O0 都返回被乘 3 的值，但之后对 a 再做 mul_(2)，Eager 的 base 同步变成 [6,12,18,24]，O0 的 base 仍是 [1,2,3,4]，说明 O0 编译后 View 与 Base 已完全脱钩。两例均无报错、无 NaN、shape 与返回码正常，属于图模式别名分析未建模的静默错值。来源 https://atomgit.com/mindspore/mindspore/issues/29879 与 https://atomgit.com/mindspore/mindspore/issues/29880 （均 open，2026-12-10）。
+  source: 来源：mindspore/mindspore issue https://atomgit.com/mindspore/mindspore/issues/29879 与 https://atomgit.com/mindspore/mindspore/issues/29880 （均 open，2026-12-10）。
+  behavior: 使用者在 Ascend 910C 上用 ms.jit(jit_level='O0') 编译模型，代码里对 reshape/view 得到的 View 做原地写（mul_、add_ 等）。PyNative 下 base Tensor 会一起变化，O0 下只有 View 变了，base 保持旧值；两种模式返回的 shape 和 dtype 完全一样，也没有任何告警。于是同一份权重/输入在 eager 与编译模式下得到不同前向结果，依赖“原地写会回传到 base”的模型（如 in-place normalization、cache 更新）在 O0 下静默算错，只有逐元素对比才能发现。
+  trigger_surface: MindSpore 2.11.0 + Ascend 910C + CANN 9.0.0；ms.jit(jit_level='O0', backend='ms_backend')；对 mint.reshape 或 Tensor.view 生成的 View 做原地修改后再读 base Tensor。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

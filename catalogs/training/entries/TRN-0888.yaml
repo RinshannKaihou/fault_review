@@ -1,0 +1,54 @@
+id: TRN-0888
+legacy_ids: []
+slug: expm1_decomp_exp_minus_one_cancellation
+aliases: []
+title: expm1 分解为 exp(x)-1 使小值恒为 0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: inductor expm1 分解
+  behavior: 为 aten.expm1 注册 exp(x)-1 分解；fp32 下 |x|<=1e-8 时 exp(x) 舍入为 1，相减精确得 0，与仓库自身「不要分解 expm1」的排除清单直接矛盾
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: A5 三 backend 实测 x=1e-8 时 compiled=0、eager=1e-8（相对误差 100%）；log(expm1(x)) 变 -inf、1/expm1(x) 变 inf、x/expm1(x) 变 NaN，反传梯度同步错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: issue 附带 patch（新增 _expm1_stable helper，3 文件 36 插入；A5 三 backend allclose，max_rel 9.2e-8），未核实合入状态
+labels:
+  stage:
+  - pretrain
+  - sft
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-08'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6675
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend/pytorch 的 torch_npu/_inductor/decomposition.py 为 aten.expm1 注册的分解是 torch.exp(x) - 1。fp32 的 eps=1.19e-7，|x|<=1e-8 时 exp(x) 舍入为 1.0，相减得到精确 0；这不是精度抖动而是有效数字全丢。同一公式在 master 有三处注册：_override_gelu_decomp._expm1（triton_experimental）、_register_mlir_dvm_decompositions 内的 expm1（mlir）、dvm/decomp.py 的 dvm_decompositions（dvm）；2.15.0 发布包的 default backend 在 _register_npu_triton_decompositions 内另有一处，因此三个 backend 全部命中。仓库自己的 npu_decomps_to_exclude、dvm/decomp.py:33、ascend_npu_ir/config.py:326、lowering_fallback_list.py:164-169 都把 aten.expm1 列为不要分解/回退到原生 aclnn，设计意图与实际注册相反。复现：x=torch.tensor([1e-8],dtype=float32,device='npu')，TORCHINDUCTOR_NPU_BACKEND 取 default/triton_experimental/dvm，compiled 均为 0，eager 为 1e-8；x=1e-6 时 compiled 9.536743e-07、相对误差 4.6%。AD 不保序，误差随 1/|x| 放大。训练侧 log-domain 概率、数值稳定的 softplus/log1p 变体与指数衰减项可达，反传同样使用该分解；本 issue 未单独给出训练步实测。
+  source: 'Ascend/pytorch issue #6675（open，2026-12-07）：https://gitcode.com/Ascend/pytorch/issues/6675'
+  behavior: 在 A5 上用 torch.compile 跑 expm1，输入接近 0 时输出恒为 0：x=1e-8 时 eager 给 1e-8、编译后给 0，相对误差 100%；x=1e-6 时仍有 4.6% 相对误差。default、triton_experimental、dvm 三个 backend 都复现，日志无报错；下游 log(expm1(x)) 直接变 -inf、1/expm1(x) 变 inf、x/expm1(x) 变 NaN，训练中表现为小值分支的梯度整段丢失。
+  trigger_surface: Ascend950DT/A5、torch_npu 2.15.0、torch.compile（default/triton_experimental/dvm 任一 backend）、输入 |x|<<1 的 expm1
+  discovery: 2026-12-08 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-08'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

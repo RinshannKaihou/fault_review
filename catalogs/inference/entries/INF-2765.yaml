@@ -1,0 +1,50 @@
+id: INF-2765
+legacy_ids: []
+slug: ascendc_aotfx_cache_key_missing_precision_corelimit
+aliases: []
+title: AscendC 编译缓存键漏 matmul 精度与控核配置
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: pytorch
+    component: AscendC AOT/FX 缓存键
+  behavior: allow_hf32/cube_math_type 与 set_device_limit 核数会改变 CV codegen 产物，但未纳入 AOT/FX 缓存键，也无 Dynamo guard；切换配置后仍命中旧 kernel。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: '#6779 关 HF32 后仍加载 opImplMode=0x40 的 kernel，65533/65536 元素不同、maxdiff 0.0457；#6781 控核 4/8 换 8/16 后 maxdiff 68.6、16961 元素为 0。'
+  visibility: 静默错误
+mitigation:
+  detect: 同一 TORCHINDUCTOR_CACHE_DIR 下按“开精度/关精度”“小控核/大控核”顺序跨进程编译，比较第二次输出与清缓存重编译、eager 的逐元素差异。
+  fix: 待定（两 issue 均给出修复方向：把精度快照与控核状态纳入 AOT/FX 键并注册 Dynamo guard；未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6779
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/issues/6781
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: torch_npu 的 Inductor AscendC 后端把 FX 图编译成 AscendC/CV 融合 kernel，AOT/FX 两层缓存按 FX 图与输入规格做键。NPU 的 `torch.npu.matmul.allow_hf32` / `cube_math_type` 会改变 CV codegen 里固化的精度属性（如 `opImplMode=0x40`），`torch.npu.set_device_limit(device, cube_num, vector_num)` 会改变静态产物的核数预算，但两者都没有进入 AOT/FX 缓存键，也没有对应的 Dynamo guard；底层 GAF tiling key 虽已区分精度配置，上层命中缓存时已跳过重新 codegen。实测（#6779）：A5/32 AIC+64 AIV、CANN 9.3、TorchNPU 2.12.0.post4.dev20261208、FP32、MM fusion 开；先开 allow_hf32 编译 `[128,1024]@[1024,512] -> Abs`，再在独立进程关掉它但保留缓存，仍加载第一轮固定 opImplMode=0x40 的融合 kernel：65533/65536 个元素与清缓存重编译不同，最大绝对差 0.0457057953；清缓存后与 eager 逐 bit 一致。同进程切换也不触发重编译（guard 缺状态）。实测（#6781）：同一结构 `[129,257]@[257,513]`，先 set_device_limit(cube=4,vector=8) 编译，再换 8/16 不清缓存，AOT/FX 均 hit 且仍记录 4/8，与 eager 最大绝对误差 68.632、16961 个输出元素为 0；清缓存重编译后误差 0。来源 https://gitcode.com/Ascend/pytorch/issues/6779 与 https://gitcode.com/Ascend/pytorch/issues/6781 （均 open，2026-12-10）。
+  source: 来源：Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6779 与 https://gitcode.com/Ascend/pytorch/issues/6781 （均 open，2026-12-10）。
+  behavior: 使用者把 torch.compile（AscendC 后端）的缓存目录保留在 CI 或多次实验之间，只改 `torch.npu.matmul.allow_hf32` 或 `set_device_limit` 的核数，再跑同一模型：编译不报错、缓存命中看起来更快，但实际执行的还是上一组配置生成的 kernel。结果是同一份权重、同一输入下输出与 eager 差 0.0457（matmul 精度）或最大 68.6、上万个元素直接变 0（控核），日志无任何提示。清理 TORCHINDUCTOR_CACHE_DIR 后立即恢复正常，因此很容易被误判为“随机数值问题”。
+  trigger_surface: torch.compile + TORCHINDUCTOR_NPU_BACKEND=ascendc、FP32/MM fusion 开、AOT/FX 缓存开启；跨进程或同进程切换 allow_hf32/cube_math_type，或切换 set_device_limit 的 cube/vector 核数；A5（32 AIC/64 AIV）、CANN 9.3、TorchNPU 2.12.0.post4.dev。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

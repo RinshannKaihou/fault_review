@@ -1,0 +1,54 @@
+id: TRN-0891
+legacy_ids: []
+slug: onlinedpo_loss_scaled_after_backward
+aliases: []
+title: OnlineDPO 在 backward 后才除梯度累积步数
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: trl
+    component: OnlineDPOTrainer
+  behavior: training_step 用原始 loss 反传，只对返回的 detached loss 除以 gradient_accumulation_steps；梯度从未归一，Trainer 侧 GAS 又固定为 1
+effect:
+  objects:
+  - 梯度
+  - 训练轨迹
+  detail: gradient_accumulation_steps=N>1 时 N 个 micro-batch 梯度未归一带权相加，等效学习率放大 N 倍、max_grad_norm 裁剪同步放松；日志 loss 仍被除过、看起来正常。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '修复 PR #8772（closed，未 merge；issue 记录回归测试：未除 backward ratio 1.0、正确 0.5、二次除 0.25）'
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-08'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8842
+  kind: github_issue
+relations: []
+original:
+  mechanism: trl/experimental/online_dpo/online_dpo_trainer.py 的 OnlineDPOTrainer.training_step 在末尾执行 loss = losses.mean()，先 self.accelerator.backward(loss, **kwargs) 用未缩放的 loss 反传，再 return loss.detach() / self.args.gradient_accumulation_steps。对 detached 值做除法只影响日志，无法改变梯度。Trainer 构造 Accelerator 时把 gradient_accumulation_steps 固定为 1（GAS 由 Trainer 自己处理），因此非 DeepSpeed 路径没有任何二次补偿；DeepSpeed 路径反而会再除一次，所以修复还要传 scale_wrt_gas=False。结果是 gradient_accumulation_steps=N>1 时 N 个 micro-batch 的梯度直接求和，等效学习率乘 N，max_grad_norm 裁剪阈值相对梯度也放松 N 倍。实测在真实 trainer 上窥探交给 torch.Tensor.backward 的 loss：GA=1 与 GA=2 都是 0.6931，而 GA=2 应为 0.3466。对照：async_distillation_trainer.py 与 async_grpo_trainer.py 都是先除 current_gradient_accumulation_steps 再 backward。该 trainer 是 TRL 中唯一自行覆盖 training_step 并调用 accelerator.backward 的训练器。训练侧为 OnlineDPO/在线偏好优化主路径，日志不显示异常，只有比对参数更新量或梯度范数才能发现。
+  source: 'huggingface/trl issue #8842（open，2026-12-07）：https://github.com/huggingface/trl/issues/8842'
+  behavior: 用 OnlineDPOTrainer 且 gradient_accumulation_steps>1 训练时，日志里的 loss 看起来已经按累积步数缩小，但实际反传的是未缩放 loss：N 个 micro-batch 的梯度直接相加，等效学习率变成 N 倍，梯度裁剪也随之放松。GA=1 与 GA=2 交给 backward 的 loss 都是 0.6931（GA=2 应为 0.3466），没有报错、没有 NaN，只有比较参数更新量或梯度范数才能发现训练动态已被改变。
+  trigger_surface: TRL OnlineDPOTrainer、gradient_accumulation_steps>1、非 DeepSpeed 与 DeepSpeed 两条路径（后者会二次除法）
+  discovery: 2026-12-08 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-08'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

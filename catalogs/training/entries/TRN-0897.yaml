@@ -1,0 +1,55 @@
+id: TRN-0897
+legacy_ids: []
+slug: npu_flexattention_backward_missing_score_mod_marker
+aliases: []
+title: FlexAttention 非 identity score_mod 反向错梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: FlexAttention 反向 lowering
+  behavior: flex_attention 早于 torch_npu wrapper import，反向丢 _NPU_EXPLICIT_SCORE_MOD；非 identity score_mod+BlockMask 误走 mask-out。
+effect:
+  objects:
+  - 梯度
+  - 训练轨迹
+  detail: Ascend950PR/torch_npu2.17，flex_attention早于wrapper导入；非identity score_mod+BlockMask+torch.compile反向，dQ/dK/dV与eager差0.4~0.8，无报错；改eager或wrapper后误差1e-7量级。
+  visibility: 静默错误
+mitigation:
+  detect: torch.compile(flex_attention) 与 eager 在非 identity score_mod + BlockMask 下对拍 dQ/dK/dV；确认 flex_attention 的 import 早于 torch_npu wrapper 时仍保留 score_mod 标记。
+  fix: issue 给出根因与修复后对拍：has_score_mod 应按 score_mod 是否 identity 判定，而不是仅看 _NPU_EXPLICIT_SCORE_MOD；未核实对应 MR 是否合入。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6741
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: torch_npu 的 FlexAttention backward 有 mask-out 与 mask-in 两条路径：mask-out 只为 identity score 生成 dQ/dK/dV，mask-in 才包含 score_mod 的 joint graph。当前代码用 _NPU_EXPLICIT_SCORE_MOD（由 patch_flex_attention() 的 Python wrapper 写入）判断是否需要 mask-in。如果调用方在 torch_npu 安装 wrapper 之前就 from torch.nn.attention.flex_attention import flex_attention，它持有原始函数引用，backward HOP 拿不到该标记，has_explicit_score_mod=False，非 identity score_mod 也被判成 identity，配合稀疏 BlockMask 进入 mask-out，dQ/dK/dV 全部按 identity 计算。torch_npu/_inductor/kernel/flex_attention.py 中 has_score_mod 的判定为 has_explicit_score_mod and not score_mod_is_identity；wrapper 未生效时该式恒为 False。
+  source: GitCode Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6741 （open，2026-12-09，含最小复现与修复前后误差表）
+  behavior: 在 Ascend950PR 上用 torch.compile 训练带非 identity score_mod 的 FlexAttention（例如 score*2 + create_block_mask），编译后的反向 dQ/dK/dV 与 eager 相差 0.4~0.8，数值看似正常、无报错、无 NaN，但梯度方向已被 mask-out 模板按 identity score 计算。训练 loss 仍会下降，只是优化的是错误的注意力函数；同一输入改用 eager 或让 flex_attention 在 torch_npu wrapper 安装后再 import，误差回到 1e-7 量级。
+  trigger_surface: Ascend950PR；torch 2.17 / torch_npu 2.17；flex_attention 在 torch_npu wrapper 安装前 import；非 identity score_mod + BlockMask + torch.compile 反向
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: 编译器
+        to: 算子/内核
+    rewritten:
+    - detail

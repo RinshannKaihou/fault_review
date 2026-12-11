@@ -72,6 +72,8 @@
 
 2026-12-05 同工具新增：[#290](https://gitcode.com/Ascend/mssanitizer/issues/290)（open）解析算子二进制 `.init_array_sanitizer_file_mapping` 段时，`sh_size` ≥4G 会绕过 1GB 保护上限，直接跳过且不产生任何告警。这是检测器对超大段的静默放行，属漏检面。
 
+2026-12-09 同类新增：[#295](https://gitcode.com/Ascend/mssanitizer/issues/295)（open）`fused_floyd_attention_grad` 同步误报；[#296](https://gitcode.com/Ascend/mssanitizer/issues/296)（open，910B/arch22）racecheck 对 FlashAttentionScoreGrad 的清零序列误报 UB-WAR/UB-WAW，竞争双方值均为常量 0、不影响结果；[#297](https://gitcode.com/Ascend/mssanitizer/issues/297)（open）initcheck 把 AscendC::SetSysWorkspace 首次读取 `__BLOCK_LOCAL__` 全局指针 `g_sysWorkspaceReserved` 报为 8 字节 PRIVATE 未初始化读。三条均属检测工具假阳性，不转述为模型计算已损坏。
+
 ## B.14 msprobe 采集链静默丢层/覆盖/错位（CORE 过滤、热更新覆盖、异常不回滚、反向错位）
 
 `Ascend/msprobe` 2026-12-01 一批 open issue，均 CPU 可复现、dump 流程无告警：

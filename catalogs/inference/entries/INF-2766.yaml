@@ -1,0 +1,51 @@
+id: INF-2766
+legacy_ids: []
+slug: a5_inplace_alias_grid_tile_repeat
+aliases: []
+title: A5 原地别名算子按 grid 重复写同一 tile
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: pytorch
+    component: A5 launcher grid/tile 契约
+  behavior: launcher 下发的 grid 与 kernel 实际特化的 tile 数不一致，多个 program 写同一批 tile；rsplit+别名组合既未被 coarsen 覆盖也无 inplace 守卫。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: x.add_(y) 单次调用后元素被写 1–7 次（400k，钉死 autotune）；33.5M 的 x.neg_ 只覆盖前 16,777,216 个元素，后一半完全没执行。
+  visibility: 静默错误
+mitigation:
+  detect: 用 x=0、y=1 预热后复位再单次调用 x.add_(y)，统计每个元素被写次数（期望恒为 1）；同时覆盖 400k/1.5M/16M/33.5M 与 rsplit 非对齐尺寸。
+  fix: 待定（issue 给出方向：核对 launcher recipe 的 XBLOCK 与 kernel 特化同源，并补 rsplit+别名守卫；未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6772
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend950DT_9582（soc 260、A5、64 个 vector core）、torch 2.15.0+cpu / torch_npu 2.15.0+git1634501、triton-ascend 3.6、CANN 9.2.0-beta.2，后端 `TORCHINDUCTOR_NPU_BACKEND=triton_experimental`。!51030 引入核内 group walk（`group_id * K`）后，launcher 的 grid recipe 与实际 kernel 特化仍可能不同源：实测 400k 元素 `x.add_(y)` 单次调用后，元素被写次数呈阶梯（元素 0..65535 写 1 次、65536..131071 写 2 次……到 7 次），说明 program p 负责的 tile 区间随 p 后移、tile j 被 0..j 号 program 各写一次；这是 grid 比 kernel 拥有的 tile 多，而不是 kernel 被 launch 多次。33.5M 的 `x.neg_()` 则是反向症状：只覆盖前 16,777,216 个元素，后一半完全没执行，抓到的 recipe 为 XBLOCK=16384 → x0_blocks=2048 → grid_blocks=128，而 kernel 实际按 8192 特化，覆盖量 = 128×16×8192。!51030 把大尺寸重复倍数从 256~504 降到 16~32（400k 档仍为 7 次），但“每个 tile 恰好执行一次”的不变量仍未成立，且随 autotune winner 变化时好时坏。#6296 不能算关闭；rsplit+别名组合既未被 coarsen 覆盖，也没有 `_npu_inplace_alias` 等价守卫（`_can_hoist_pre_group_load` 只是读侧跳过）。来源 https://gitcode.com/Ascend/pytorch/issues/6772 （open，2026-12-10）。
+  source: 来源：Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6772 （open，2026-12-10）。
+  behavior: 使用者在 Ascend950DT 上用 torch.compile + triton_experimental 编译含原地算子（add_、neg_ 等）的模型，编译与执行都成功，但结果按张量位置出现阶梯式偏差：400k 的 add_ 让前 64K 元素加一次、下一段加两次……最多七次；33.5M 的 neg_ 只处理前一半，后一半保持原值。误差大小随 autotune winner 波动，同一用例有时对有时错，CI 里表现为 flaky 精度失败，关掉 autotune 后才能稳定复现。下游 logits/激活被静默污染，没有 crash 或 NaN。
+  trigger_surface: A5（Ascend950DT）、torch_npu 2.15 + triton_experimental、非 8 对齐或 rsplit 张量尺寸（400k/1.5M/16M/33.5M）、原地别名算子；开/关 autotune 改变复现形态，关 `triton.autotune_pointwise` 可稳定复现。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

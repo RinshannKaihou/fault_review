@@ -1,0 +1,62 @@
+id: INF-2747
+legacy_ids: []
+slug: sglang_npu_moe_inplace_reload_fractal_nz
+aliases: []
+title: SGLang NPU MoE 原地重载权重按 NZ 解释致乱码
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: sglang
+    component: NPUUnquantMoEMethod 权重重载
+  behavior: 首次加载把 w13/w2 打成 FRACTAL_NZ；RL 原地重载按 ND 连续字节覆盖同一 storage，format 标记仍是 NZ，npu_format_cast 同格式早退不回写。
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: NPU 上 slime RL 每轮 rollout 后原地重载权重，MoE kernel 把 ND 字节按 NZ 解释，全部专家权重语义错乱，下一轮起输出乱码；静态服务只加载一次不受影响，无报错。
+  visibility: 质量退化
+mitigation:
+  detect: NPU + 未量化 bf16 MoE + 启动后原地 update_weights_from_tensor：每轮更新后检查权重 format 标记与实际字节布局，或直接跑生成与更新前对照；静态加载与量化 MoE 作对照。
+  fix: 'PR #56550（issue 提出，未核实合入）：重载前把权重恢复为 ND-tagged storage，更新后再调用 process_weights_after_loading 做一次真正的 re-pack。'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-10'
+remarks: 与 INF-1516 共享“FRACTAL_NZ storage 被按 ND 字节直接覆盖、格式转换缺位”的具体机制；触发差异：INF-1516 是 copy_ op_api 的 D2D/H2D，本条是 SGLang NPU MoE 的 RL 原地权重重载。
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/56582
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-1516
+pattern: PAT-INF-0234
+original:
+  mechanism: SGLang NPU 后端 + 未量化（quant_method=NONE）bf16 MoE。NPUUnquantMoEMethod.process_weights_after_loading 在初始加载时用 npu_format_cast 把融合专家权重 w13/w2 从 ND 打成硬件 FRACTAL_NZ 布局，这对只加载一次的静态服务正确。RL 后训练框架（slime）在每次 rollout 后通过 update_weights_from_tensor 原地重载权重：重载路径把 checkpoint/HF 的 ND 线性字节直接写进现有 storage，而 storage 的 format 标记仍是 FRACTAL_NZ，MoE kernel 于是按 NZ 解释 ND 字节，所有专家权重语义变成垃圾，下一次 rollout 起模型输出乱码。事后重跑 process_weights_after_loading 也无效，因为 npu_format_cast 在 format 已是 FRACTAL_NZ 时直接早退（实测 data_ptr 不变）；必须在重载前把 storage 恢复成 ND 标记，更新后再做一次真正的 re-pack。8×Ascend NPU + GLM-4.7-Flash（46 层 MoE、64 专家、bf16）上 100% 复现，修复后 4 次独立运行 19 个连续 rollout 无损坏。
+  source: '2026-12-10 每日扫描。GitHub sgl-project/sglang issue https://github.com/sgl-project/sglang/issues/56582 （open，2026-12-09，含 slime RL 复现与修复 PR #56550）'
+  behavior: 在 Ascend NPU 上用 SGLang 跑未量化 bf16 MoE 的 RL 后训练（slime colocate），第一次权重更新之后模型就开始胡言乱语：每轮 rollout 前调用 update_weights_from_tensor 把新权重原地写进已有 storage，但 storage 仍标着 FRACTAL_NZ，kernel 把 ND 字节当 NZ 用，所有专家权重语义错乱。静态服务只加载一次不受影响，量化 MoE 和 dense 层也不受影响；整个过程没有报错，只有逐轮生成质量突然崩掉。
+  trigger_surface: SGLang NPU 后端 + 未量化 bf16 MoE + 启动后原地 update_weights_from_tensor（RL 每轮重载）；静态加载、量化 MoE、dense 层不受影响。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 质量退化

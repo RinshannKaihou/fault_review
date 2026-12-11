@@ -1,0 +1,56 @@
+id: INF-2746
+legacy_ids: []
+slug: vllm_ascend_cache_block_size_backend_hardcoded_mismatch
+aliases: []
+title: vLLM-Ascend 块大小未对齐后端硬编码致输出与输入无关
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: CacheConfig 与 KV 布局一致性
+  behavior: AscendAttentionBackendImpl 固定按 128 token 分配 KV，CacheConfig.block_size 默认 16 且启动不校验，worker 以 16 计算 slot 偏移。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: IndexTTS-2.5 两阶段服务未显式 block_size 时，prefill 写入 block_table 未引用的物理块，decode 读全零 cache，任意文本都返回同一段约 1.8s 音频；无报错，设 block_size:128 后恢复正常。
+  visibility: 静默错误
+mitigation:
+  detect: 启动时断言 config.cache_config.block_size == get_kv_cache_shape()[1]；或 prefill 后检查 block_table 引用的 KV 非零。
+  fix: issue 建议在 Ascend worker init fail-fast，或由后端发布所需块大小并强制覆盖 CacheConfig；未附修复 PR，未核实发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-10'
+remarks: 与 INF-1842 共享“KV 块粒度两端不一致导致按错偏移读写”；触发差异：INF-1842 是 P/D 两端配置不同，本条是引擎 CacheConfig 默认 16 与 Ascend 后端硬编码 128 不一致。
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/25312
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-1842
+pattern: PAT-INF-0235
+original:
+  mechanism: vllm-ascend 0.30.1.dev0（git c09d3e20b）+ vLLM 0.30.0 + vllm-omni 0.30.0+npu，Ascend 910B2C、CANN 9.2.0。AscendAttentionBackendImpl.get_kv_cache_shape() 始终分配 [num_blocks, 128, heads, dim]（实测 [1418,128,20,64]），块大小硬编码 128；而 CacheConfig.block_size 的 vLLM 默认值是 16，部署 YAML 两个 stage 都未写 block_size 时，InputBatch 按 16 构造 slot_mapping 与 BlockTable。引擎某些路径会把自身 cache config 改成 128，但 worker 侧 BlockTable 仍用 YAML/默认的 16，两侧对同一 KV cache 采用不同块偏移。prefill 写入物理块后，block_table 从未引用这些块；decode 读到的 block_table 区域全为零（作者插桩观测 kv_nonzero=[0,0]）。issue 明确该不一致跨越 vllm 的 CacheConfig 与 vllm-ascend 的 KV 布局，建议在 worker init 断言两侧块大小相等。
+  source: 2026-12-10 每日扫描。GitHub vllm-project/vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/25312 （open，2026-12-09，含 IndexTTS-2.5 两阶段复现、插桩观测与 block_size:128 对照）
+  behavior: 用 vLLM-Ascend 部署两阶段 TTS 服务且部署配置里没有显式写 block_size 时，服务正常启动、接口返回 HTTP 200，但任意文本都生成几乎相同的约 1.8 秒音频（ASR 恒为“好 撕掉”，sha256 相同），模型完全没有看 prompt；把两个 stage 都显式设成 block_size:128 后，不同文本得到不同时长和内容的正确音频。日志里没有任何错误或警告，只有对比输出才能发现。
+  trigger_surface: vllm-ascend Ascend 后端 + vLLM 默认 CacheConfig.block_size=16 + 部署配置未显式 block_size；两阶段/多引擎部署（vllm-omni）更易触发。
+  signature: 同一服务任意 prompt 输出哈希相同、时长固定；block_table 引用区域 KV 全零；显式 block_size:128 后恢复。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

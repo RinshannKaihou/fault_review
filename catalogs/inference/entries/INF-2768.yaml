@@ -1,0 +1,66 @@
+id: INF-2768
+legacy_ids: []
+slug: triton_ascend_950_loop_carried_state_nan
+aliases: []
+title: 950 动态循环携带状态循环后读出 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: 950 动态循环 carry tile 生命周期
+  behavior: 16位输入、gate衰减、动态循环跨度≥2个chunk且T非chunk整数倍、program数≥2时，loop-carried fp32状态tile生命周期被破坏：循环内读正确，循环后读为NaN。
+effect:
+  objects:
+  - KV状态
+  - 隐状态
+  - 数值结果
+  detail: fp16 T=65 时 ht 中 NaN=6120（历史 4975；真实 kernel 256/8192），T=64 与 fp32 全对；循环体内 b_h 快照干净，循环后读同一 tile 为 NaN。
+  visibility: 数值异常
+mitigation:
+  detect: 对线性注意力 chunk 状态核（T 非 chunk 整数倍、16 位输入、带 gate、≥2 program）在循环内逐 chunk dump b_h，并在循环后 store 后比较 NaN 数；fp32 与 T 整除对照。
+  fix: 待定（issue 记录 b_h+0.0、debug_barrier、循环内 store、两操作数 dot、num_stages=1 均无效；只能 host 侧升 fp32 规避）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3807
+  kind: github_issue
+relations:
+- kind: cross
+  target: TRN-0905
+original:
+  mechanism: triton-ascend 3.6.0.post2（BiShengIR 2.0.0、AscendNPU-IR release/v2.0.x @ f94ebe365e88）在 Ascend 950PR（driver 25.7.rc1、torch_npu 2.10.0.post7）上，动态循环里的 loop-carried fp32 状态 tile 生命周期被破坏：循环体内对 `b_h` 的读取正确，循环结束后读取同一 `b_h` 得到 NaN（固定别名形态）。触发条件为 16 位输入 + gate 衰减 + 动态循环跨度 ≥2 个 chunk 且 T 不是 chunk_size 的整数倍（存在 partial tail chunk）+ program 数 ≥2；fp32 输入、无 gate、T 为 chunk 整数倍、单 program 均不触发。最小复现为 FLA chunk_h 状态递推：k 全为 2^-7、g=-0.01、H=2、K=64、BT=64，fp16 T=65 时 `ht` 中 NaN=6120（历史 4975，真实 kernel 形态 256/8192），T=64 与 fp32 全对；循环体内 `b_h` 快照干净，循环后读同一 tile 为 NaN。源码级规避（b_h+0.0 materialize、tl.debug_barrier、把最终 store 移进循环、两操作数 dot+add、num_stages=1）均无效，`workspace_multibuffer` 只改变损坏出现的位置；存在设备缓冲残留依赖，单次运行可能偶然干净。同版本 A3（910，triton-ascend 3.6.0）不复现。来源 https://github.com/triton-lang/triton-ascend/issues/3807 （open，2026-12-10）。
+  source: 来源：triton-lang/triton-ascend issue https://github.com/triton-lang/triton-ascend/issues/3807 （open，2026-12-10）。
+  behavior: 使用者在 Ascend 950PR 上把 FLA 的 chunk 状态递推 kernel 用 16 位输入跑起来：循环内部的中间状态看起来都正常，但循环结束后写出的最终状态（线性注意力的 SSM/final state）整片是 NaN——最小例 T=65 时 8192 个状态元素里有 6120 个 NaN，真实 kernel 约 3%。fp32 输入或把 T 取成 chunk 整数倍就完全正常，单次运行还可能因设备缓冲残留偶然干净，重跑才复现。下游 attention 读到 NaN 状态后输出全废，但 kernel 本身无报错、无越界提示。
+  trigger_surface: Ascend 950PR（driver 25.7.rc1）、triton-ascend 3.6.0.post2、16 位（fp16/bf16）输入 + gate 衰减 + 动态循环跨 ≥2 chunk 且 T 非 chunk 整数倍 + ≥2 program；fp32/无 gate/T 整除/单 program 不触发。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 隐状态
+        to: KV状态
+    rewritten:
+    - behavior
+    uncertain:
+    - detail

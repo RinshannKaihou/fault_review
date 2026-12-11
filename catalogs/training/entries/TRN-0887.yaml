@@ -1,0 +1,61 @@
+id: TRN-0887
+legacy_ids: []
+slug: gmm_a16w4_msd_skew_a2_offset
+aliases: []
+title: GMM A16W4 MSD 偏斜分组第二块 a2 读错行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: GMM A16W4 MSD
+  behavior: a2 第二块 DataCopy 的源偏移用 mL1Size 而不是该组实际 mSize；当组内 mSize>32 时 mL1Size 被钳到 32，读到的行与第一块不匹配，C1/C2 配对错乱
+effect:
+  objects:
+  - 数值结果
+  - 训练信号
+  detail: Atlas A3/CANN 9.2.1 A16W4 MSD，groupList 平均≤16 但某组 mSize>32 时，该组输出偏离参考、其余组正确；rc=0、无 ACL 错误、无 NaN，MoE 路由偏斜时静默错 logits。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue 建议第二块 a2 偏移改用该组 mSize 或与写侧 UnfoldAMatrix 布局一致，并补 {64,8,...} 回归用例；未核实修复 PR）
+labels:
+  stage:
+  - pretrain
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-08'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9447
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2737
+original:
+  mechanism: cann/ops-transformer 的 aclnnGroupedMatmulV5/GroupedMatmul（GMM）在 A16W4 伪量化 + MSD 模板下，展开缓冲按组存放 a1/a2 两部分。cube 侧 LoadAUnfoldS8ToL1 的第二个 DataCopy 源偏移为 curOffsetParam.mOffset*kSize + kGmOffset + curOffsetParam.kOffset + curOffsetParam.mL1Size*kSize；a2 基址应按该组实际 mSize（或与写侧 UnfoldAMatrix 布局一致）计算，但这里用了 mL1Size。当 mSize<=32 时 mL1Size==mSize，恰好正确；mSize>32 时 mL1Size=32（或尾块大小），第二块 a2 读到的行与第一块不匹配，C1/C2 配对错乱。controller 用 mBlockNum=CeilDiv(mSize,32) 循环多个 M block，说明 mSize>32 是设计内场景；CheckA16W4MsdEnable 只校验 avgMSize<=16，groupList={64,8,8,8,8,8,8,8}（avg=15）会通过门控并自动进入 MSD。复现：m=120,k=7168,n=4096,groupnum=8，weight 与 scale 全 1，skew groupList 首组 64 行输出 10816/12608/14400 与 12864/13440/11200，参考 10752/12544/14336；CANN 9.2.1 自带包与源码自编译 A3 包均复现。影响 DSV3/K2 一类 W4A16-int4-group32 MoE：训练/推理的 MoE 专家前向在路由偏斜使某专家超过 32 token 时静默错值；训练侧为同一 GMM 算子路径，本 issue 未单独给出训练步实测。
+  source: 'cann/ops-transformer issue #9447（open，2026-12-07）：https://gitcode.com/cann/ops-transformer/issues/9447'
+  behavior: 在 Atlas A3（Ascend 910_93）+ CANN 9.2.1 上跑 A16W4 MoE 的 grouped matmul，groupList 平均每组不超过 16 行但某个专家分到超过 32 个 token 时，该组输出整段偏离参考，其它组仍正确。算子返回 rc=0，无 ACL 错误、无 NaN；只有逐行对 golden 或看下游 logits 才能发现，路由越偏斜错得越多，训练时会把错误的专家输出和梯度带进后续层。
+  trigger_surface: Atlas A3/Ascend 910_93、CANN 9.2.1、A16W4 伪量化 + MSD 模板、groupList 中单个 group 的 mSize>32（avgMSize<=16 仍会通过门控）
+  discovery: 2026-12-08 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-08'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 量化
+    rewritten:
+    - detail

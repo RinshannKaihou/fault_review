@@ -1,0 +1,58 @@
+id: TRN-0893
+legacy_ids: []
+slug: triton_ascend_950_fp16_load_to_dot_operand_corrupt
+aliases: []
+title: triton-ascend 950 fp16 load 入 dot 操作数损坏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: 950 tl.dot 操作数 staging
+  behavior: fp16/bf16 tl.load 后 .to(tl.float32) 的 tile 直接作为 tl.dot 操作数时，融合的 16→32 位转换与 UB→cube staging 破坏操作数；先 host 升 fp32 则位精确。
+effect:
+  objects:
+  - 梯度
+  - 数值结果
+  detail: 950PR + triton-ascend 3.6.0.post2：FLA GKA 反向 fp32 输入 reldiff=0，fp16 输入 0.904475（逐位稳定），bf16 同样触发；A3/910 与 GPU 不复现，无报错/NaN。
+  visibility: 静默错误
+mitigation:
+  detect: 在 950 上对同一 kernel 分别喂 fp16/bf16 输入与 host 侧升 fp32 的输入，比较反向输出与 FP64 参考的相对误差；重点覆盖 tl.load(...).to(tl.float32) 直接进 tl.dot 的 shape。
+  fix: 规避：host 侧先把输入升 fp32 再传入；issue 未给源码级修复，open。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3806
+  kind: github_issue
+relations:
+- kind: cross
+  target: INF-2767
+original:
+  mechanism: triton-ascend 3.6.0.post2（BiShengIR 2.0.0 / AscendNPU-IR release/v2.0.x @ f94ebe365e88，LLVM 19.1.7）在 Ascend 950PR（Ascend950PR_9579，driver 25.7.rc1，torch_npu 2.10.0.post7）上，tl.dot 操作数从 UB 到 cube 输入缓冲的 staging 路径在 16 位输入时损坏。具体为 tl.load(fp16_ptr).to(tl.float32) 的 tile 直接作为 tl.dot 操作数时，融合的 16 位→fp32 转换与 UB→cbuf staging 没有正确搬运操作数；若先在 host 侧 upcast 成 fp32 再传入，kernel 变成普通 fp32 load，结果位精确。fla 的 _gka_bwd_state_kernel 实测 fp32 reldiff=0.000000、fp16 reldiff=0.904475（逐位稳定），bf16 也触发；同版本 A3（Ascend 910，triton-ascend 3.6.0）与 NVIDIA GPU 不复现。
+  source: GitHub triton-lang/triton-ascend issue https://github.com/triton-lang/triton-ascend/issues/3806 （open，2026-12-10，含 fla GKA 反向最小复现与 950/A3 对照）
+  behavior: 在 Ascend 950PR + triton-ascend 3.6.0.post2 上移植 FLA 的 GKA/线性注意力训练 kernel 时，只要 tl.dot 的操作数来自 fp16/bf16 load 后再 .to(tl.float32) 的 tile，反向梯度就会确定性错误：fp16 输入相对误差约 0.904，fp32 输入为 0；bf16 同样触发。无报错、无 NaN，loss 曲线可能只是变差，host 侧先把输入升 fp32 才能绕过。该缺陷对 kernel shape 敏感，真实 fla kernel 可稳定复现，A3/910 和 GPU 上同一脚本正确。
+  trigger_surface: Ascend 950PR（Ascend950PR_9579，driver 25.7.rc1）、triton-ascend 3.6.0.post2 + BiShengIR 2.0.0、torch_npu 2.10.0.post7；tl.load(fp16/bf16).to(tl.float32) 直接喂 tl.dot；A3/GPU 不触发
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 数值结果
+        to: 梯度

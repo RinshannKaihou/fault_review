@@ -1,0 +1,51 @@
+id: INF-2771
+legacy_ids: []
+slug: vllm_responses_request_id_reuse_overwrite
+aliases: []
+title: Responses API request_id 复用覆盖已存状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 调度/服务
+    stack: vllm
+    component: Responses store 与后台任务键
+  behavior: 调用方提供的 request_id 被直接用作 response id，messages/responses/tasks 均按该键写入且不查重；并发同 ID 请求互相覆盖，先完成的回调可删除后者任务。
+effect:
+  objects:
+  - 跨请求/跨样本数据
+  - 输出内容
+  detail: 两个 background+store 请求共用 request_id 时返回同一 id，第二个覆盖第一个的消息与任务；检索/取消/流重放出现歧义或错内容。
+  visibility: 静默错误
+mitigation:
+  detect: 开 VLLM_ENABLE_RESPONSES_API_STORE=1，对同一服务发两个 background=true、store=true 且 request_id 相同的 /v1/responses 请求，比较返回 id 与 retrieve 结果。
+  fix: 待定（issue 为源码定位，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/73457
+  kind: github_issue
+relations: []
+original:
+  mechanism: vLLM main f07ca06331e194be6b7ef56504f38a0f258535ee（2026-12-08）的 Python Responses 前端：`ResponsesRequest.request_id`（vllm/entrypoints/openai/responses/protocol.py:606）由调用方提供，`ResponsesResponse.from_request`（同文件:1417）直接把它当 response ID；`OpenAIServingResponses`（serving.py:514）把 messages、responses 和 background tasks 都写到这个 ID 下，没有查重。两个 `POST /v1/responses` 若都带 background=true、store=true 且调用方给同一个 request_id，会得到同一个 response id，第二个请求覆盖第一个的已存响应、输入消息和后台任务条目；最后完成的请求可以把结果写到共享 ID 下，第一个任务的完成回调还能删掉第二个任务的条目；stream=true 时事件流也用同一个碰撞键。结果是对同一 ID 的 retrieve、cancel、流重放出现歧义或指向错误内容。issue 明确标注为源码审阅定位，未在实机 server 上复现；需要 VLLM_ENABLE_RESPONSES_API_STORE=1。来源 https://github.com/vllm-project/vllm/issues/73457 （open，2026-12-10）。
+  source: 来源：vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/73457 （open，2026-12-10）。
+  behavior: 使用者在开启 Responses API 存储的 vLLM 服务上，让客户端为 background 任务自带 request_id（很多 SDK/网关会这么做）。两个任务恰好复用同一个 ID 时，服务不报错、两个请求都返回 200，但返回的 response id 完全相同；后一个请求覆盖前一个的输入消息、已存输出和后台任务记录，先完成的回调还可能把后一个任务删掉。之后按 ID 检索会拿到另一个请求的内容，取消和流重放也指向错对象——属于典型的跨请求状态串扰，但服务端没有任何告警。
+  trigger_surface: vLLM Responses API、VLLM_ENABLE_RESPONSES_API_STORE=1、background=true + store=true、调用方复用同一 request_id；stream=true 时事件流同样键碰撞。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

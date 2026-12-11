@@ -1,0 +1,55 @@
+id: INF-2772
+legacy_ids: []
+slug: vllm_hybrid_padding_skip_smaller_mamba_spec
+aliases: []
+title: hybrid 页对齐最大值命中即跳过小状态 padding
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: hybrid 块对齐页大小
+  behavior: mamba_page_size 取各布局最大值，恰等于 attn page 时提前 return，较小 Mamba spec 仍按自身 page_size 计算 offload 偏移。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: Qwen4-35B-A3B + HiSparse+Offloading + MTP k=1：恢复后 0/32 token 正确、首 token logprob −9999，满模型重复 'Register Register…'；关推测解码正常。
+  visibility: 数值异常
+mitigation:
+  detect: 混合模型开多连接器（HiSparse+Offloading）与 MTP/ngram，驱逐前缀后从 CPU 层恢复，比较恢复输出与冷启动；再关推测解码对照。
+  fix: 待定（issue 定位到 Platform._align_hybrid_block_size 提前 return，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/73433
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-0850
+pattern: PAT-INF-0007
+original:
+  mechanism: vLLM 的 `Platform._align_hybrid_block_size`（vllm/platforms/interface.py:1231）对 hybrid 模型把各 Mamba 状态布局的 page size 取最大值，再与 attention page 对齐；当这个最大值恰好等于 attn_page_size 时函数提前 `return`，`cache_config.mamba_page_size_padded` 保持 None。Qwen4-35B-A3B 为例：开启推测解码后每个 Mamba conv state 增加 num_speculative_tokens 行，k=1 时 GDN conv state 从 3 行变 4 行，GDN page 变成 65536+2097152=2162688 B，恰好等于 2112-token FP8 attention page（2112×1024 B）；较小的 PLE short-conv state 从 9 行变 10 行（147456→163840 B）却因提前 return 没有被 padding。HiSparse 下所有组共享一个 slab、block stride 为 2162688 B，PLE tensor 形状为 (num_blocks,1,1,163840)、stride(0)=2162688；OffloadingConnector 计算 MambaSpec 的 block stride 时用 page_size_bytes（非 AttentionSpec 分支），于是按 b×163840 存取 PLE block，而不是 b×2162688。恢复后 layer 1 的 PLE block 是陈旧字节，输出 NaN 并污染下游。关闭推测解码时 GDN 比 attention page 小 0.76%，padding 会被设置，PLE 被补到 2162688，因此不触发。实测：OffloadingConnector+MTP k=1 恢复后 32/32 token、Δlogprob 0.000；HiSparse+Offloading+MTP k=1 恢复后 0/32、首 token logprob -9999；ngram k=1 同样 0/32；满模型 TP=2 出现 'Register Register…' 重复。与 INF-0850 同属 hybrid 块对齐漏算物理页尺寸，但那条是 MLA packed 位宽，本条是“最大值等价提前返回”导致小布局不 padding，触发面不同。来源 https://github.com/vllm-project/vllm/issues/73433 （open，2026-12-10）。
+  source: 来源：vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/73433 （open，2026-12-10）。同机制旧条目见 INF-0850（hybrid 对齐按语义 head size 定 MLA 页大小漏算打包位宽）。
+  behavior: 使用者在 vLLM 上跑 Qwen4-35B-A3B 这类混合 Mamba 模型，同时开 HiSparse 与 CPU offload，并启用 MTP 或 ngram 推测解码。当前缀被驱逐、又从 CPU 层恢复后，请求返回 200 但 32 个 token 全都不对：首 token logprob 是 -9999，满模型输出退化成重复 'Register Register Register…'。关掉推测解码就恢复正常；只有“多布局 + 推测解码 + 跨层恢复”同时具备才触发，日志没有报错，看起来像模型本身质量退化。
+  trigger_surface: vLLM hybrid 模型（Qwen4-35B-A3B：Gated DeltaNet + PLE short-conv）、MultiConnector[HiSparseConnector, OffloadingConnector]、推测解码 MTP k=1 或 ngram k=1；关闭推测解码时不触发。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

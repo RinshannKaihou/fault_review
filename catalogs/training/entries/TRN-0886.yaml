@@ -1,0 +1,56 @@
+id: TRN-0886
+legacy_ids: []
+slug: matmul_fma_bias_next_tile_race
+aliases: []
+title: mat_mul_v3 FMA 模板 bias 被下一 tile 覆盖
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: block_mmad_fma_mul bias
+  behavior: bias 行只有一份 UB 缓冲且缺少 V→MTE2 反依赖，同核下一 tile 的 CopyInBias 会覆盖当前 tile 尚未被 BiasFillVfT 读完的 bias 行
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: Ascend950 fp32 高精度模式（opImplMode=0x20）带 bias 时，同核首 tile 正确、后续 tile 使用下一 tile 的 bias，实测误差约 25.5%；rc=0、无 NaN，训练前反向数值静默偏离。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue 仅给出修复方向：为 bias 行补 V→MTE2 反依赖，使用独立事件 V_MTE2(0x3)，仅 hasBias 路径生效；未核实对应修复 PR 已合入）
+labels:
+  stage:
+  - pretrain
+  - sft
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-08'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12097
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2740
+original:
+  mechanism: cann/ops-nn 的 mat_mul_v3 在 fp32 高精度模式（opImplMode=0x20，对应 aclnn addmm/matmul 的 cubeMathType=USE_FP32_ADD）下路由到 FMA 模板 TO_FMA_MUL。根因在 matmul/common/cmct/block/block_mmad_fma_mul.h：bias 行只使用一份 UB 缓冲 ubOffsetBias_，每个 tile 入口的 CopyInBias（MTE2）覆盖该缓冲，随后 BiasFillVfT（V）把它读入寄存器；A/B 乒乓都有 V_MTE2 保护，bias 只有 MTE2_V，没有 V→MTE2 反依赖。于是同一核上下一个 tile 的 CopyInBias 可能先于当前 tile 的 BiasFillVfT 完成，当前 tile 实际读入下一 tile 的 bias。复现：A/B ND 连续、带 fp32 bias、opImplMode=0x20，N=11792/baseN=256 时 nTileNum=47，64 核下 tile t 与 t+64 同核；输出实测等效 bias 等于同一核下一个 tile 的 bias（nTile=(t+17) mod 47），每核第一个 tile 正确、后续 tile 全错，误差约 25.5%。环境：Ascend950/DAV_3510，ops-nn master 基线 46d8dcc29c。训练侧使用同一 aclnn matmul 前向/反向路径，fp32 高精度训练与带 bias 的 linear 层可达；本 issue 未单独给出训练步实测。
+  source: 'cann/ops-nn issue #12097（open，2026-12-07）：https://gitcode.com/cann/ops-nn/issues/12097'
+  behavior: 在 Ascend950 上用 fp32 高精度模式做带 bias 的 matmul（aclnn addmm/matmul，opImplMode=0x20），结果不是整体错，而是同一核处理的第一个 tile 正确、后续 tile 的整段列使用的是下一个 tile 的 bias，实测误差约 25.5%。接口返回成功 rc=0，无 ACL 错误、无 NaN，只有与 golden 逐元素比对或检查每列 bias 归属才能发现；训练中会表现为部分通道/输出维度的激活与梯度静默偏离，loss 曲线未必立即异常。
+  trigger_surface: Ascend950（DAV_3510）、CANN ops-nn、fp32 高精度模式 opImplMode=0x20、带 bias 的 mat_mul_v3，且同一 AI core 处理多个 n tile（N/baseN 与核数不整除）
+  discovery: 2026-12-08 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-08'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

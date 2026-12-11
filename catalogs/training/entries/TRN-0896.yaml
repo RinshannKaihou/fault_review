@@ -1,0 +1,57 @@
+id: TRN-0896
+legacy_ids: []
+slug: cann_fused_gdn_gating_arch22_naive_softplus_zero_gate
+aliases: []
+title: FusedGdnGating 负 softplus 丢值致门控为零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: FusedGdnGating softplus
+  behavior: arch22 kernel 直接算 ln(1+exp(x))/beta；x 为大负数时 exp(x) 被 1 吸收，Ln 得 0，再乘 exp(aLog) 也恢复不了非零门控。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: A2/910B3/CANN 9.3.0：a=-20,aLog=20,beta=1,threshold=20 时 g 应 -0.999999999、实测 -0；a=-15,aLog=15 应 -0.999999847、实测 -1.169；24/24 超差，sigmoid 60/60 正确，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对 FusedGdnGating 构造 a 跨 -20/-15 与较大 aLog 的有限输入，用 FP64 log1p(exp(x)) 参考检查 g；覆盖单行/多行 batch 与 fp16/bf16 输入。
+  fix: issue 建议 kernel 改用稳定 softplus（log1p 形式），仓内 pytest golden 已用 torch.log1p；未见修复 PR。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9648
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2757
+original:
+  mechanism: cann/ops-transformer 的 FusedGdnGating 在 arch22（Ascend 910B3，CANN 9.3.0）的 softplus 计算直接使用 exp→adds 1.0→ln：x=a+dtBias 为大负数时，exp(x) 小于 1 附近 FP32 的半个 ULP，1+exp(x) 舍入为 1，Ln 得 0；随后乘 exp(aLog) 无法恢复被丢掉的信息。最小反例 a=-20、aLog=20、dtBias=0、beta=1、threshold=20，数学期望 g=-exp(20)*log1p(exp(-20))≈-0.999999998969，实测 g=-0；a=-15、aLog=15 时期望 -0.999999847，实测 -1.169。a/b 为 FP16/BF16，aLog/dtBias 为 FP32，g 输出 FP32；函数返回成功、betaOutput 正确。
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9648 （open，2026-12-10，含最小用例、60 次实测与源码定位）
+  behavior: 在 A2/910B 上用 FusedGdnGating 训练 GDN/线性注意力层时，输入 a 落在负数尾部（如 -15、-20）而 aLog 为正，门控 g 会被算成 0 或明显偏离：a=-20、aLog=20 时本应输出约 -1 的非零门控，实际输出 0，整条状态更新被门控清零；a=-15 时输出 -1.169 而非 -0.999999847。24/24 次执行全部超差，sigmoid 输出始终正确，接口不报错、不产生 NaN，只有和 FP64 log1p 参考逐项比对才能发现，训练表现为长序列记忆静默丢失。
+  trigger_surface: FusedGdnGating arch22（Ascend 910B3）+ CANN 9.3.0；a+dtBias 为大负数、aLog 为正；FP16/BF16 的 a/b 配 FP32 aLog/dtBias
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior
+    - detail

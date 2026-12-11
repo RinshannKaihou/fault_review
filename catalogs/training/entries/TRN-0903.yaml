@@ -1,0 +1,52 @@
+id: TRN-0903
+legacy_ids: []
+slug: deepspeed_zero_empty_expert_grad_inplace_mutation
+aliases: []
+title: 空专家清零就地改写共享梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: deepspeed
+    component: 空专家梯度清零 backward
+  behavior: backward 在 grad.is_contiguous() 时直接 grad[inactive]=0，改写上游共享的 grad_output；同一梯度被 AddBackward/正则/残差分支复用时兄弟分支被清零。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: 最小复现 w 四专家 counts=[4,0,4,0]：期望 w.grad 对角 [2,1,2,1]，实测 [2,0,2,0]；bool(inactive.any()) 每层 3 次 host 同步，torch.compile(fullgraph=True) 报 UserError，梯度被静默改变。
+  visibility: 静默错误
+mitigation:
+  detect: 构造空专家 + 权重参与第二分支（如 z+w）的 MoE 反传，比较 w.grad 与解析值；或用 torch.compile(fullgraph=True) 捕获 data-dependent guard 失败。
+  fix: issue 建议改为 out-of-place grad.masked_fill(...) 并去掉 host 同步 bool；未见修复 PR。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9262
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'DeepSpeed 的 deepspeed/moe/ep_experts.py 中 _ZeroEmptyExpertGrad 被套在 w1/w2/w3 上（_run_experts_grouped_mm 与 _run_experts_grouped_mm_fused_gate_up）。其 backward 在 grad.is_contiguous() 时执行 grad[inactive] = 0，直接改写 autograd 传入的 grad_output。PyTorch autograd 契约禁止就地修改 grad_output：当同一梯度被 AddBackward0（专家权重参与正则、残差或 tied 路径）或 gradient hook 共享时，清零会污染兄弟分支的梯度。另外 if not bool(inactive.any()) 是 data-dependent host 同步，每层触发三次 CPU-GPU 同步，并使 torch.compile(fullgraph=True, capture_scalar_outputs=True) 在 AOTAutograd 报 UserError: Could not guard on data-dependent expression。'
+  source: GitHub deepspeedai/DeepSpeed issue https://github.com/deepspeedai/DeepSpeed/issues/9262 （open，2026-12-09，含 eager 与 torch.compile 两段最小复现）
+  behavior: 用 DeepSpeed 的 EP MoE 训练且某些专家在当前 batch 没有 token 时，空专家的梯度清零会把上游共享的 grad 缓冲区就地改写。最小复现里四个专家 counts=[4,0,4,0]、权重同时参与 z+w，正确的 w.grad 对角应是 [2,1,2,1]，实测变成 [2,0,2,0]：非空专家的梯度也被清掉，且不报错、不 NaN，下一步优化器把错误梯度写进权重。同一实现还让 torch.compile(fullgraph=True) 在 AOTAutograd 直接失败，普通 compile 每层插入三个 graph break。
+  trigger_surface: DeepSpeed EP experts（_ZeroEmptyExpertGrad，w1/w2/w3 路径）；某专家 num_tokens_per_expert==0；权重/梯度被 AddBackward、正则、残差或 hook 共享；或 torch.compile(fullgraph=True)
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

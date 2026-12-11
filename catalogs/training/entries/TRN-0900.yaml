@@ -1,0 +1,57 @@
+id: TRN-0900
+legacy_ids: []
+slug: trl_dpo_kto_glm53_linear_attn_conv_frozen_bf16
+aliases: []
+title: DPO/KTO 小学习率下 GLM conv 权重冻结
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: transformers
+    component: GLM conv1d 加载 dtype
+  behavior: FP8 checkpoint 加载后 q/k/v_conv1d 合并成的 conv1d 仍为 bf16；DPO/KTO 默认 lr=1e-6 的更新低于 bf16 间距。
+effect:
+  objects:
+  - 模型权重
+  - 训练轨迹
+  detail: tiny-GLM5 DPO/KTO 实测 conv1d.weight 在 train() 后逐位未变，q_proj 正常更新；学习率 2e-5 的 SFT 才会更新。影响 transformers 5.18–5.27 的 GLM-5.3-Flash 偏好/RL 训练，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 训练前后逐位比较 conv1d.weight 与 q_proj.weight；打印参数 dtype，bf16 的 conv1d 在 lr≤1e-6 下应怀疑未更新。
+  fix: '规避：加载后把 conv1d 权重转 fp32，或提高学习率到能跨过 bf16 间距；上游 transformers issue #51885 未修，未见 TRL PR。'
+labels:
+  stage:
+  - sft
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8873
+  kind: github_issue
+- url: https://github.com/huggingface/transformers/issues/51885
+  kind: github_issue
+relations: []
+original:
+  mechanism: transformers 加载 GLM-5.3-Flash（zai-org/GLM-5.3-Flash）的 FP8 checkpoint 时，加载器把 q_conv1d/k_conv1d/v_conv1d 在 checkpoint 中的 bf16 权重合并成 conv1d；TRL 以 float32 加载模型，但这条 conv1d 仍保持 bf16。TRL DPO/KTO 默认学习率 1e-6，AdamW 对这个 bf16 参数的更新量小于其一个 bf16 间距，权重在每次 step 后舍入回原值，梯度虽然到达但参数从不变化；SFT 学习率 2e-5 足以更新，所以只有偏好/RL 小学习率场景暴露。TRL v1.20.0.dev0、transformers 5.27.0、H100 上 tiny-GLM5 复现：conv1d.weight updated=False，q_proj.weight updated=True，无报错。
+  source: GitHub huggingface/trl issue https://github.com/huggingface/trl/issues/8873 （open，2026-12-08，含 tiny-GLM5 最小复现与学习率对照）；上游 https://github.com/huggingface/transformers/issues/51885
+  behavior: 用 TRL 对 GLM-5.3-Flash 做 DPO 或 KTO（默认学习率 1e-6）时，训练正常结束、loss 照常变化，但模型里负责线性注意力局部卷积的 conv1d 权重一个字节都没更新：训练前后逐位比较恒等，而同一模型的 q_proj 正常更新。把学习率提到 SFT 的 2e-5 才会动，且以 bf16 精度更新。影响 transformers 5.18–5.27 加载的所有 GLM-5.3-Flash 偏好/RL 训练，用户只能从最终效果变差察觉。
+  trigger_surface: GLM-5.3-Flash（FP8 checkpoint，q_conv1d/k_conv1d/v_conv1d 合并为 bf16 conv1d）；TRL DPO/KTO，lr=1e-6；transformers 5.18–5.27
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility

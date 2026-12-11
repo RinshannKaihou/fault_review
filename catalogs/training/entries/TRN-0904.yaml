@@ -1,0 +1,56 @@
+id: TRN-0904
+legacy_ids: []
+slug: megatron_optimizer_cuda_graph_lr_wd_frozen
+aliases: []
+title: 优化器 CUDA graph 固化 lr 与 weight decay
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: megatron-lm
+    component: CUDA graph 优化器 lr 捕获
+  behavior: torch optimizer + optimizer_cuda_graph 下 lr/weight_decay 仍是 float 传参；capture 后 graph 永远重放 warmup 常量。
+effect:
+  objects:
+  - 模型权重
+  - 优化器状态
+  - 训练轨迹
+  detail: 最小复现：warmup 后 lr 从 0 调到 0.5、wd 从 0 调到 0.5，replay 后参数仍为 10.0（应 <10）；loss 正常下降但学习率/衰减实际不生效，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 每步比较 param_groups[0]['lr']/['weight_decay'] 与优化器实际使用的值；在 optimizer_cuda_graph 下打印 graph capture 前后的参数更新量，或直接对比关闭该开关的 loss 轨迹。
+  fix: issue 指出应把 lr/weight_decay 建成 0-D CUDA Tensor 再 capture（OptimizerParamScheduler 已有 Tensor 分支）；未见修复 PR。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10336
+  kind: github_issue
+relations:
+- kind: cross
+  target: INF-1930
+original:
+  mechanism: Megatron 的 OptimizerParamScheduler.step 在 param_group['lr'] 为 torch.Tensor 时用 fill_ 写入新值，因为 PyTorch capturable 的 _fused_adamw_/_multi_tensor_adamw_ 只在 lr/weight_decay 是 0-D CUDA Tensor 时才从设备内存读取；Python float 在 torch.cuda.graph 捕获时被烘焙成 kernel launch 常量。_get_megatron_optimizer_based_on_param_groups 在 USING_PYTORCH_OPTIMIZER 且 config.optimizer_cuda_graph=True 时仍把 kwargs['lr']、kwargs['weight_decay'] 和 param_group['lr']/['weight_decay'] 初始化为 Python float，OptimizerParamScheduler.step 的 isinstance(..., torch.Tensor) 判断恒为 False，并把 param_group['weight_decay'] 覆盖回 float。OptimizerCudaGraphWrapper 在 curr_iteration == cuda_graph_warmup_steps 捕获 optimizer.step()，之后 replay 永远使用捕获时的 warmup lr/weight_decay。
+  source: GitHub NVIDIA/Megatron-LM issue https://github.com/NVIDIA/Megatron-LM/issues/10336 （open，2026-12-09，含最小复现与源码行号）
+  behavior: 在 Megatron 里用 --use-torch-optimizer 和 --optimizer-cuda-graph（PyTorch AdamW capturable=True）训练时，优化器 step 被 CUDA graph 捕获后，学习率和 weight decay 永远停在 warmup 步（默认第 1 步）的值：调度器日志里 lr 正常衰减、loss 也照常下降，但参数更新量一直按旧 lr 计算。最小复现中 warmup 后把 lr 与 wd 从 0 调到 0.5，replay 一步后参数仍是 10.0（应为 <10）。不报错、不 NaN，只有比对关闭 optimizer_cuda_graph 的轨迹或直接检查参数更新才会发现。
+  trigger_surface: Megatron + USING_PYTORCH_OPTIMIZER/--use-torch-optimizer + optimizer_cuda_graph/--optimizer-cuda-graph；PyTorch AdamW/Adam capturable=True；lr/weight_decay 为 Python float
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 优化器状态
+        to: 模型权重

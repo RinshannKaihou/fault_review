@@ -1,0 +1,59 @@
+id: INF-2767
+legacy_ids: []
+slug: triton_ascend_950_dot_operand_staging_corrupt
+aliases: []
+title: 950 上 tl.dot 操作数 staging 损坏 16 位与掩码填充
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: 950 tl.dot 操作数 staging
+  behavior: 16 位 load 转 fp32 或全掩码 load 的 other 填充值在 UB→cube 输入缓冲 staging 时未正确搬运，cube 读到陈旧或损坏的操作数；load 本身的 tile 存储正确。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: 全掩码 other=0 时 dot 输出 24.2（应 0）、other=1 输出 28.4481（应 67.63）；fp16 load 转 fp32 直接进 dot 的 GKA 反向 reldiff 0.904，fp32 输入位精确为 0。
+  visibility: 静默错误
+mitigation:
+  detect: 在 950 上构造全掩码 tl.load(other=1) 直接喂 tl.dot，与列和参考比较；再对 fp16 输入与 host 侧升 fp32 两种版本比对 GKA 反向 reldiff。
+  fix: 待定（issue 未给出源码级规避，只能 host 侧升 fp32 绕过；两 issue 均 open）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3805
+  kind: github_issue
+- url: https://github.com/triton-lang/triton-ascend/issues/3806
+  kind: github_issue
+relations:
+- kind: cross
+  target: TRN-0893
+original:
+  mechanism: triton-ascend 3.6.0.post2（pip 包，triton-ascend 与 npuir 捆绑，BiShengIR 2.0.0 / AscendNPU-IR release/v2.0.x @ f94ebe365e88，LLVM 19.1.7）在 Ascend 950PR（Ascend950PR_9579，driver 25.7.rc1，torch 2.10.0+cpu / torch_npu 2.10.0.post7）上，`tl.dot` 操作数从 UB 到 cube 输入缓冲的 staging 路径存在两类损坏。其一（#3805）：当 `tl.load` 的 mask 在运行时全为 false 且带 `other` 填充时，`other` 值没有被搬运到 cube 输入缓冲，cube 消费陈旧数据——把该 tile 单独 store 出来等于 other（load 正确），但直接喂 `tl.dot` 时 other=0 的 dot 输出 24.2（应 0，历史观测 68/1.5e21/28.4）、other=1 输出 28.4481（应等于列和 67.63，跨天稳定）；部分掩码（K=100）与字面全 false 掩码均正确。其二（#3806）：`tl.load(fp16_ptr).to(tl.float32)` 的 tile 直接作为 `tl.dot` 操作数时，融合的 16 位→fp32 转换 + UB→cbuf staging 损坏操作数；fla 的 `_gka_bwd_state_kernel` 在 950 上 fp32 输入 reldiff=0.000000、fp16 输入 reldiff=0.904475（逐位稳定），bf16 同样触发；先在 host 侧升 fp32 再传入则位精确。两种现象在同版本 A3（Ascend 910，triton-ascend 3.6.0）与 NVIDIA GPU 上均不复现。来源 https://github.com/triton-lang/triton-ascend/issues/3805 与 https://github.com/triton-lang/triton-ascend/issues/3806 （均 open，2026-12-10）。
+  source: 来源：triton-lang/triton-ascend issue https://github.com/triton-lang/triton-ascend/issues/3805 与 https://github.com/triton-lang/triton-ascend/issues/3806 （均 open，2026-12-10）。
+  behavior: 使用者在 Ascend 950PR + triton-ascend 3.6.0.post2 上移植 FLA 的线性注意力 kernel：只要 `tl.dot` 的操作数来自带 `other` 的全掩码 `tl.load`，或来自 fp16/bf16 load 后再 `.to(tl.float32)` 的 tile，输出就会整块变成垃圾——前向 dot 得到与输入无关的 24.2/28.4 一类数值，fp16 反向梯度相对误差 0.9。同一份源码在 A3（910）和 GPU 上逐位正确，host 侧先把张量升到 fp32 再传入也能规避，说明不是 kernel 逻辑问题。训练/推理都无报错、无 NaN，只有与 fp64 参考对比才能看到，极易被当作模型精度噪声。
+  trigger_surface: Ascend 950PR（Ascend950PR_9579，driver 25.7.rc1）、triton-ascend 3.6.0.post2 + BiShengIR 2.0.0、torch_npu 2.10.0.post7；tl.load 全掩码带 other 直接喂 tl.dot，或 16 位 load 转 fp32 直接喂 tl.dot；A3/GPU 不触发。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

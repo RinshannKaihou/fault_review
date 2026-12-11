@@ -1,0 +1,72 @@
+id: TRN-0894
+legacy_ids: []
+slug: mindspeed_distrib_optimizer_mixed_dtype_shard_order
+aliases: []
+title: 混合 dtype 优化器组 ckpt 分片顺序错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: mindspeed
+    component: DistributedOptimizer 分片索引
+  behavior: Megatron Core 0.12.1 先按梯度 buffer 顺序构建 model_param_group_index_map，实际分片顺序却把原生 FP32 排在 BF16 派生分片之前；同组混合 dtype 时查找表与真实分片错位。
+effect:
+  objects:
+  - 优化器状态
+  - 训练轨迹
+  detail: DeepSeek V4 BF16+mHC 的混合 dtype 优化器组保存/恢复时按错序解析分片，可能取到其他参数的 shard：保存报 512 vs 1024、4352 vs 1024 的形状不匹配，或静默加载错位；修复后 FP32 主权重与 Adam 一阶/二阶矩逐项相等。
+  visibility: 静默错误
+mitigation:
+  detect: 混合 dtype 优化器组做 save→新进程 load→step 2 再 save，逐项比较 FP32 主权重与 Adam exp_avg/exp_avg_sq；检查 model_param_group_index_map 与 model_fp32_groups+model_float16_groups 顺序是否一致。
+  fix: '上游 Megatron-LM PR #5835（commit ceaa6c5d，已合并）重建索引表；MindSpeed !4248/!4249/!4250/!4261 分支回合（merged），MindSpeed-LLM !5317 注册 wrapper；多机 DeepSeek V4 端到端验证仍待补。https://github.com/NVIDIA/Megatron-LM/pull/5835'
+labels:
+  stage:
+  - pretrain
+  - sft
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/MindSpeed/issues/417
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/MindSpeed/merge_requests/4261
+  kind: gitcode_pr
+- url: https://gitcode.com/Ascend/MindSpeed-LLM/merge_requests/5317
+  kind: gitcode_pr
+- url: https://github.com/NVIDIA/Megatron-LM/pull/5835
+  kind: github_pr
+- url: https://github.com/NVIDIA/Megatron-LM/issues/2777
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0070
+pattern: PAT-TRN-0005
+original:
+  mechanism: 'Megatron Core 0.12.1 的 DistributedOptimizer 在 __init__ 中按梯度 buffer 顺序构建 checkpoint 参数查找表 model_param_group_index_map，随后 _build_model_and_main_param_groups 把原生 FP32 分片排到 BF16/FP16 派生分片之前。同一 optimizer group 混合 dtype（如 DeepSeek V4 的 BF16 + mHC）时两套顺序不一致，保存/恢复优化器状态会按错误顺序解析分片，可能取到其他参数的 shard。MindSpeed 在 MegatronBasicFeature 中注册两个 wrapper：初始化后按 model_fp32_groups+model_float16_groups 实际顺序重建索引表，并在 _set_main_param_and_optimizer_states 恢复时用 torch.no_grad() 包住拷贝。上游对应 Megatron-LM #5835（commit ceaa6c5d），关联 issue #2777。'
+  source: Ascend/MindSpeed issue https://gitcode.com/Ascend/MindSpeed/issues/417 （open，2026-12-09）；修复 MR https://gitcode.com/Ascend/MindSpeed/merge_requests/4261 （merged，2026-12-10，同修 !4248/!4249/!4250）；MindSpeed-LLM https://gitcode.com/Ascend/MindSpeed-LLM/merge_requests/5317 ；上游 https://github.com/NVIDIA/Megatron-LM/pull/5835 与 https://github.com/NVIDIA/Megatron-LM/issues/2777
+  behavior: 用 MindSpeed/Megatron Core 0.12.1 训练混合 dtype 的 DeepSeek V4（BF16 主干 + mHC）并保存 distributed optimizer 的 torch 格式 checkpoint 时，rank 0 保存报 512 vs 1024、rank 1 报 4352 vs 1024 的形状不匹配，或者保存成功但恢复后优化器状态与参数错位。训练本身不中断、step 正常，只有做 save/resume 并在新进程比对 FP32 主权重与 Adam exp_avg/exp_avg_sq 时才会发现；修复后在 A2 双卡上 step 1 保存、新进程加载、step 2 再保存均通过且状态逐项相等。
+  trigger_surface: Megatron Core 0.12.1 + MindSpeed；同一 optimizer group 混合原生 FP32 与 BF16/FP16 派生分片（DeepSeek V4 BF16 + mHC）；distributed optimizer torch 格式 checkpoint save/resume
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 权重/检查点
+        to: 优化器

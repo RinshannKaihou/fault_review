@@ -1,0 +1,53 @@
+id: INF-2755
+legacy_ids: []
+slug: scatter_pa_kv_cache_noncontiguous_stride_ignored
+aliases: []
+title: ScatterPaKvCache 忽略非连续 stride 污染 KV 并越界写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: cann
+    component: ScatterPaKvCache arch22
+  behavior: Kernel 用 DataCopyExtParams 按连续块读写，既不看 key/value 的非连续 stride，也不看 PA_NZ cache 视图的 stride；间隙保护值被当数据搬入 KV。
+effect:
+  objects:
+  - KV状态
+  - 跨请求/跨样本数据
+  detail: 910B4/CANN 9.3.0：key/value 非连续时，-13/29 保护值写入 KV cache，污染128–719元素；PA_NZ cache非连续且cacheStride=1时，越步覆写HBM间隙保护区64–576元素；连续对照2/2通过，接口返回0。
+  visibility: 静默错误
+mitigation:
+  detect: 用 stride=2 的 key/value 视图和 PA_NZ cacheStride=1 视图调用 aclnnScatterPaKvCache，预填金丝雀后逐元素比对逻辑槽位与物理间隙；连续视图作对照。
+  fix: issue 定位到 scatter_pa_kv_cache_nhsd.h:78-79,117-122 的 DataCopyIn/Out 未按 stride 构造；未见修复 PR，未核实发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: 同算子族 INF-1387/INF-1985/INF-2439 分别是 slotMapping 不足、slot 上界与 PA_NZ slot 过滤缺陷；本条是输入/缓存 stride 被忽略，机制不同。
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9538
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer aclnnScatterPaKvCache，Ascend 910B4（arch22），CANN 9.3.0（与 9.2.0 逐位一致）。Kernel 在 scatter_pa_kv_cache_nhsd.h:78-79、117-122 用 DataCopyExtParams{1, count*sizeof(U), 0, ...} 按连续块搬运：对 key/value 输入，它只看底层连续缓冲，不看 Tensor 的逻辑 stride；对 PA_NZ cache，它按连续块偏移写回 keyCacheRef/valueCacheRef，不看 cache 视图的 stride。结果分两类：非连续输入把物理间隙里的保护值（-13/29）当有效元素写入 KV cache，污染 128–719 个元素；非连续 PA_NZ cache（cacheStride=1）按连续偏移越过逻辑槽位，覆写 HBM 间隙保护区 64–576 个元素（guard_ok=False）。连续对照组 2/2 精确 PASS，两段接口均返回 0。
+  source: 2026-12-10 每日扫描。GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9538 （open，2026-12-08，含 10/10 用例 A/B 表与源码定位）
+  behavior: 在 910B 上用 vLLM/PagedAttention 的 ScatterPaKvCache 写 KV，如果 key/value 是转置或列切片视图（stride≠1），或者 PA_NZ cache 是非连续视图，算子会成功返回但把输入底层物理间隙里的保护值一起写进 KV cache，解码时读到被污染的 K/V；PA_NZ cache 的越步写还会破坏张量之间的 HBM 间隙，可能踩到别的分配。连续张量一切正常，所以问题只在特定布局下静默出现，日志和返回码都看不出来。
+  trigger_surface: aclnnScatterPaKvCache + key/value 非连续 stride + PA_NZ cache 非连续（cacheStride=1）；Ascend 910B4/CANN 9.3.0，CANN 9.2.0 同样复现。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

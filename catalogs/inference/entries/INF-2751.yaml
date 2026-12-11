@@ -1,0 +1,55 @@
+id: INF-2751
+legacy_ids: []
+slug: torchnpu_flex_decoding_layout_and_boundary_defects
+aliases: []
+title: NPU FlexAttention decode 布局参数错致错值与越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: FlexAttention decode
+  behavior: decode kernel 用 realize_input(query) 的原始 stride 构造 GQA as_strided；SAFE_M_BOUNDARY 又在 fwd_BLOCK_M 覆盖前按默认 BLOCK_M 计算。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 950PR/pt2.17：非连续 pointwise query 编译后 93.8% 元素不匹配 maxdiff 2.81；pinned fwd_BLOCK_M=128/256 时 18.6% 错且越界行写入下一 head；eager 与 contiguous 正确。
+  visibility: 静默错误
+mitigation:
+  detect: 对 flex_attention decode 分别构造 pointwise producer 的非连续 query 与 pinned fwd_BLOCK_M>默认值的用例，与 eager 逐元素比较；检查生成代码里 BLOCK_M 与 SAFE_M_BOUNDARY 是否一致。
+  fix: issue 给出两处修复方向：读取 stride 前先固定 contiguous storage layout；SAFE_M_BOUNDARY 用应用 fwd_ 覆盖后的最终 BLOCK_M 重算。未见修复 PR。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: 与 INF-1414（FlashInfer ragged attention 忽略 query 步长）同属“attention lowering/kernel 忽略非连续 query 布局”，但实现栈与触发面不同；另与 INF-1247（FlexAttention paged KV 偏移 int32 溢出）机制无关。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6751
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/issues/6750
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: torch_npu 2.17.0a0+git6e22b6e（pip metadata 2.16.0a0+gitac77278）+ PyTorch 2.17.0a0+git6134d5d + triton 3.6.0，Ascend950PR，CANN 9.3.0-beta.1。两处独立缺陷同在 torch_npu/_inductor/kernel/flex_attention.py 的 _create_npu_flex_decoding_kernel：其一，代码直接对 ExternKernel.realize_input(query) 的返回值调用 get_stride() 构造 GQA as_strided 视图；realize_input 只保证物化、不保证 contiguous，pointwise producer（如 x.view(...).transpose(1,2)*scale）保留非连续 layout，as_strided 把该 layout 固化进 GQA 视图，decode kernel 按错误 stride 读写 query，实测 3 个 head 配置均有约 93.8% 元素不匹配、maxdiff≈2.81，q.contiguous() 后与 eager maxdiff=0。其二，SAFE_M_BOUNDARY 先用默认 BLOCK_M 计算（seq_len_q*gqa_shared_heads % BLOCK_M==0），之后才在配置循环里把 fwd_BLOCK_M 覆盖成 BLOCK_M；默认 64、用户 pinned 128/256 时 SAFE_M_BOUNDARY 仍为 True，kernel 跳过 Q 边界 mask，多出的行越界写入下一个 head/logsumexp 区，实测 18.6% 元素错、maxdiff 2.5。
+  source: 2026-12-10 每日扫描。GitCode Ascend/pytorch issues https://gitcode.com/Ascend/pytorch/issues/6751 与 https://gitcode.com/Ascend/pytorch/issues/6750 （均 open，2026-12-09，含最小复现与生成代码检查）
+  behavior: 在 Ascend950PR 上用 torch.compile 跑 FlexAttention decode：如果 query 由非连续 pointwise 表达式生成（view 后 transpose 再乘 scale），编译结果不报错但约 94% 元素与 eager 不一致，maxdiff 约 2.8；如果用户把 fwd_BLOCK_M 固定成比默认更大的 128/256，输出约 18.6% 元素错，kernel 还会把越界行写进下一个 head 或 logsumexp 区域。eager 路径和把 query 先 contiguous() 都正确，所以容易被误判成模型精度问题。
+  trigger_surface: torch_npu Inductor FlexAttention decoding + 非连续 pointwise query producer，或 fwd_BLOCK_M>默认 BLOCK_M 的 pinned 配置；Ascend950PR/pt2.17。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - component

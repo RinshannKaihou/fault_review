@@ -1,0 +1,55 @@
+id: INF-2745
+legacy_ids: []
+slug: vllm_ascend_gmm_swiglu_quant_v2_rowmax_race
+aliases: []
+title: GMM SwiGLU 量化行最大值读写竞争致 scale 与 INT8 错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm-ascend
+    component: GMM SwiGLU 量化 kernel
+  behavior: A8W4 路径向量把 SwiGLU 输出写回行缓冲后，下一阶段 Abs/归约在拷贝完成前读该缓冲；A4W4 标量读行最大值也未与向量归约排序，量化 scale 取错行最大值。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: A2/A3整数内核A8W4 MSD key2或A4W4 key4/5，空专家组、行最大值位置随行变化更易暴露；部分token返回错误per-token scale和INT8。A8W4 12608行中5591行scale错、5616行INT8错；A4W4两种布局各约1.2–1.3万行错，算子正常返回。
+  visibility: 静默错误
+mitigation:
+  detect: '用 PR #25067 的 test_grouped_matmul_swiglu_quant_v2.py 逐行比较 per-token scale 与 max(abs(z))/127，并逐元素比较 INT8 输出；覆盖空专家组与 A8W4/A4W4 两种权重布局。'
+  fix: 'PR #25067（open）在缓冲区复用点补齐 producer/consumer 顺序并附 28 例回归测试（基线 18 失败、修复后全过）；未核实合入与发布。'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: 同仓 INF-1595 是 A8W4 单 token 的 fp16 workspace 精度损失，INF-2650 是 K 非 64 倍数尾块截断；本条是 vllm-ascend 自定义算子的行最大值生产/消费竞争，机制不同。
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/25078
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/25067
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-ascend main 4e673e381528，Ascend 910B3（A2），CANN 9.3.0.P253。融合 MoE gate/up 算子 grouped_matmul_swiglu_quant_v2：A8W4 MSD 路径（tiling key 2）中，向量拷贝把 SwiGLU 输出写回行缓冲，下一阶段在拷贝完成前用 Abs 读取该缓冲，行最大值因此可能取到旧值或半更新值；A4W4 路径（key 4/5）中，标量读取向量归约后的行最大值也没有与归约排序，存在同类生产/消费竞争。行最大值决定 per-token quant scale=max(abs(z))/127，scale 错后又使 INT8 舍入错。修复 PR #25067 把这些复用点的生产/消费顺序补齐，并加入逐行 scale 与 INT8 码字的回归测试；A2 与 A3 选择同一 integer kernel 源，A5 走另一实现。'
+  source: 2026-12-10 每日扫描。GitHub vllm-project/vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/25078 （closed，2026-12-08）与修复 PR https://github.com/vllm-project/vllm-ascend/pull/25067
+  behavior: 在 Ascend A2/A3 上用 A8W4 或 A4W4 量化的 MoE 推理，门/up 融合算子会给部分 token 返回错误的 per-token 量化 scale 和错误的 INT8 激活：A8W4 抽查 12608 行里 5591 行 scale 错、5616 行 INT8 错，最大相对误差 92.86%；A4W4 两种权重布局各约 1.2–1.3 万行错。下游 expert 反投影消费这些激活和 scale，输出质量下降或出现胡言乱语，但算子本身正常返回、没有报错。
+  trigger_surface: vllm-ascend grouped_matmul_swiglu_quant_v2 + A8W4 MSD（key 2）或 A4W4（key 4/5）+ A2/A3 整数内核；空专家组、行最大值位置随行变化时更易暴露。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

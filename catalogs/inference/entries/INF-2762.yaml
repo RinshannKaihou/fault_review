@@ -1,0 +1,48 @@
+id: INF-2762
+legacy_ids: []
+slug: conv2d_v2_nl0_tail_channels_unwritten
+aliases: []
+title: conv2d_v2 L0 关 pingpong 只写 16/96 通道
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: conv2d_v2 M 模式 N-L0 循环模板
+  behavior: l0PingPong=ALL_CLOSE 时 hasNL0IterFlag=false，maxNL0Iter 被强制为 0，整段 N 判成尾块，只算 nL0Tail=96%80=16 个通道。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend960/CANN 9.3 fp16 (4,16,112,112)·(96,16,1,1)：Co0–15 正确，Co16–95 完全未写回，dump 保留预填的 1.0；接口无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 覆盖 nBL1 非 nL0 整数倍且 l0PingPong=ALL_CLOSE 的 conv2d_v2 用例，输出预填哨兵值后检查全部通道是否写回。
+  fix: 待定（issue 已给出根因与修复方向，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-10'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12351
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn conv2d_v2/dyn 的 M 模式模板中，`hasNL0IterFlag = !(l0PingPong == 0 || weightTiling == 1) || !(groupType == NORMAL)`（conv2d_v2_intf.h）。当 pBufferFlag=0 即 L0PingPong=ALL_CLOSE 时，hasNL0IterFlag=false，kernel 没有 N-L0 迭代循环；`InitCoDirectionValue()` 在 `!hasNL0IterFlag` 时强制 `ctx.l12l0LoopN = 1`、`ctx.maxNL0Iter = 0`。随后 `CalcCurrentNL0()` 计算 `isNL0Tail = (nBL1Iter == maxNBL1Iter && nL0Iter == maxNL0Iter)` 恒为 true，`currentNL0 = nL0Tail = nBL1Tail % nL0 = 96 % 80 = 16`，于是整个 N 方向只计算/写回 16 个通道（Co 0..15），Co 16..95 完全未写。实测用例 (4,16,112,112)·(96,16,1,1)、fp16、Ascend960、CANN 9.3.0，tiling 为 orgCi=16、orgCo=96、singleCoreCo=96、kAL1=16、kBL1=16、nBL1=96、nL0=80、multiNBL1=2、kL0=16、hoL0=784、hoL1=784、singleCoreHo=784、pBufferFlag=0、innerBatch=1；TTK 纯输出槽初始化为 1.0，dump 中 Co16..95 全为 1.0。来源 https://gitcode.com/cann/ops-nn/issues/12351 （open，2026-12-10）。
+  source: 来源：cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12351 （open，2026-12-10）。
+  behavior: 使用者在 Ascend960 + CANN 9.3 上跑 fp16 conv2d_v2，输入 (4,16,112,112)、权重 (96,16,1,1)，tiling 命中 l0PingPong=ALL_CLOSE 且 nL0=80 不能整除 nBL1=96 的组合。算子返回成功、shape 正确，但输出只有前 16 个通道是真实卷积结果，第 16–95 通道整块保持调用方缓冲区的旧值（TTK 里看到的是预填 1.0）。视觉模型里这一层之后的所有特征都被截断成常量，检测/分类指标下降，却没有任何日志或错误码指向卷积算子。
+  trigger_surface: conv2d_v2/dyn、fp16、l0PingPong=ALL_CLOSE（pBufferFlag=0）、nBL1 不是 nL0 的整数倍（如 nBL1=96、nL0=80）、Ascend960/CANN 9.3.0。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

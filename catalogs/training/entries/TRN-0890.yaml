@@ -1,0 +1,63 @@
+id: TRN-0890
+legacy_ids: []
+slug: safe_softmax_all_masked_rows_nan
+aliases: []
+title: triton_experimental 全掩码行 softmax 变 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: inductor safe_softmax 分解
+  behavior: _override_safe_softmax_decomp 把 aten._safe_softmax 注册为 aten._softmax，删除整行全 -inf 返回 0 的守卫，使全掩码行得到 NaN。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 训练轨迹
+  detail: A5/Ascend950DT、torch_npu 2.15.0、triton_experimental 默认开：x=[[-inf,-inf,-inf],[1,2,3]] 时 eager 首行全 0、compiled 全 NaN；NaN 沿 attention 污染后续 LayerNorm/残差。
+  visibility: 数值异常
+mitigation:
+  detect: 待定
+  fix: 待定（issue 建议恢复 where 守卫或改为默认关闭的显式 opt-in safe_softmax_skip_infinite_guard；未核实修复已合入）
+labels:
+  stage:
+  - pretrain
+  - sft
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-08'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6681
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2739
+original:
+  mechanism: Ascend/pytorch 的 torch_npu/_inductor/decomposition.py 中 _override_safe_softmax_decomp（master L809，2.15.0 wheel L634）在 triton_experimental backend 下把 aten._safe_softmax 注册为 aten._softmax：_safe_softmax_to_softmax 只做 dtype 转换后直接返回 aten._softmax(x,dim,False)，删掉了上游 safe_softmax 分解中的 masked=self.eq(-inf)、masked_rows=all(masked,dim)、where(masked_rows,0,out) 守卫。该覆写在 _register_triton_experimental_decompositions 中安装，由 config.py 的 safe_softmax_aclnn_fallback=True 默认打开。_safe_softmax 与 _softmax 的唯一语义差就是整行全 -inf 时返回 0 而不是 NaN；删掉守卫后，任何全掩码行（padding/空 attention 行）都会得到 NaN。实测 A5、CANN 9.2.1、torch 2.15.0+cpu / torch_npu 2.15.0，fp32 窄行 (2,3)、宽行 (2,512) 与 fp16 窄行 (2,4) 均为 eager 首行 [0,0,0]、compiled 首行 NaN；生成代码已无 where 节点。default/dvm backend 不注册该覆写，SDPA 走 npu_fusion_attention 的路径不受影响。训练侧 attention 在 SFT/RL 的 padding 与全 mask 样本上可达，NaN 会沿 p@v 进入后续层，梯度与 loss 随后被污染；本 issue 未单独给出训练步实测。
+  source: 'Ascend/pytorch issue #6681（open，2026-12-07）：https://gitcode.com/Ascend/pytorch/issues/6681'
+  behavior: 在 A5（Ascend950DT）上用 torch.compile + triton_experimental 跑含全掩码行的 attention，eager 输出该行全 0，编译后输出该行全 NaN。输入是 [[-inf,-inf,-inf],[1,2,3]] 这类有一整行被 mask 掉的张量时稳定复现，fp32/fp16、窄行/宽行都有；NaN 会被 p@v 带到整行隐状态，再污染 LayerNorm 和残差，直到 loss 变 NaN 才被发现。
+  trigger_surface: Ascend950DT/A5、torch_npu 2.15.0、TORCHINDUCTOR_NPU_BACKEND=triton_experimental（默认）、torch.compile(fullgraph=True) 且图中出现 aten._safe_softmax 或上游 safe_softmax 分解，输入含整行 -inf
+  discovery: 2026-12-08 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-08'
+  audit:
+    round: daily-audit-2026-12-11
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 隐状态
+        to: 数值结果
+    rewritten:
+    - behavior
