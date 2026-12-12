@@ -1,0 +1,63 @@
+id: TRN-0911
+legacy_ids: []
+slug: msswift_gdpo_constant_reward_noise_advantage
+aliases: []
+title: ms-swift gdpo 同酬组浮点残差放大 advantage
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: ms-swift
+    component: gdpo 组内归一化
+  behavior: gdpo 对每个 reward 做 (r-mean)/(std+1e-8) 组内归一化；常数 reward 的 fp32 mean 有 ~1e-8 残差，std 同量级，epsilon 压不住，归一化后得到 ±0.5~0.7。
+effect:
+  objects:
+  - 训练信号
+  - 训练轨迹
+  detail: scale_rewards='gdpo' 且某 reward 组内常数时，K=6/7/12 的 advantage 应 0，实测 +0.724/+0.728/−0.509，K=8 为 0；0.1..0.9 扫描部分 K 有 |advantage|>0.01。
+  visibility: 静默错误
+mitigation:
+  detect: 对组内 max==min 的 reward 断言归一化后 advantage 全零；监控同酬组的 advantage 分布，而不是只看 reward 均值。
+  fix: issue 建议在除以 std 前把 max==min 组的中心化 reward 置零（忽略 NaN）；issue 已 closed，未核实修复 PR 与发布版本。
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10763
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0509
+pattern: PAT-TRN-0092
+original:
+  mechanism: 'modelscope/ms-swift #10763（2026-12-11，closed，main 040ec76，CPU/torch 2.x）。swift/rl_core/advantage.py 的 compute_advantages 在 scale_rewards=''gdpo'' 时对每个 reward function 在组内做 (r-mean)/(std+1e-8)。当某 reward 对同一 prompt 的所有 completion 取值相同，理论上中心化后应精确为 0、advantage 也应为 0；但 fp32 下组均值与常数差约 1e-8，std 同量级，1e-8 epsilon 压不住，比值落到 order one。实测 K=6 时 +0.724、K=7 +0.728、K=12 −0.509；K=8 为 0；以 0.1..0.9 的常数扫描，K=3/6/7/9/11/12/13/14 分别有 1/3/8/8/4/1/5/5 个常数使 |advantage|>0.01；2 的幂与 K=5/10/15 不受影响。函数被 HF、Megatron、Ray 三套 GRPO trainer 共用，仓库示例使用 K=6/14/24（如 examples/v4/train/grpo/external/moe_full.sh）。scale_rewards=''group'' 因 std 加 1e-4 不受同量级影响。issue 建议对 max==min 的组把中心化 reward 置零后再除 std。'
+  source: 'modelscope/ms-swift issue #10763（closed，2026-12-11，含 CPU 复现与 K/常数扫描表）：https://github.com/modelscope/ms-swift/issues/10763'
+  behavior: GRPO 用 scale_rewards='gdpo' 且某个 reward 在整个 group 内取值相同（LLM judge 的 0.1 网格、部分得分 grader、全对/全错都可出现）时，这个 reward 本应贡献 0 advantage，实际却给出 ±0.5~0.7 的 order-one advantage；符号由浮点残差决定，等于用噪声推动策略。只有 K 为 2 的幂或 5/10/15 等少数组大小不受影响，K=6/14/24 等常用配置会中招，loss 与 reward 曲线都正常。
+  trigger_surface: ms-swift GRPO（HF/Megatron/Ray trainer）；scale_rewards='gdpo'；某 reward 组内常数；K 非 2 的幂（6/12/14/24 等）
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  updates:
+  - date: '2026-12-12'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - behavior

@@ -1,0 +1,60 @@
+id: INF-2783
+legacy_ids: []
+slug: vllm_hisparse_shardq_shared_indexer_cross_request_kv
+aliases: []
+title: HiSparse+ShardQ 解码读到他人 KV
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: SparseMLA 共享 top-k 索引
+  behavior: 混批 ShardQ 时 decode 与 shard 两次 forward_mqa 都从共享 physical_topk_indices 第 0 行写；第一层 shard 覆盖 decode 行，后续层 decode 读到他人 top-k
+effect:
+  objects:
+  - 跨请求/跨样本数据
+  - KV状态
+  - 输出内容
+  detail: TP>1、开启 HiSparse、所有上下文页常驻 GPU、模型多层共享一个 indexer（GLM-5.3 类），且同一 step 同时含 decode 请求和 ShardQ prefill 时，decode 请求后续每一层读到另一请求（新 prompt）的 KV，输出静默错误。
+  visibility: 静默错误
+mitigation:
+  detect: TP≥2 + HiSparse + ShardQ 混批 decode+prefill，逐步比对 decode 请求的物理 top-k 索引与单独 decode 的索引；或对比关闭 HiSparse 的输出
+  fix: 待定（issue open，2026-12-11，无 PR；作者指出需让 shard 调用走非 HiSparse 路径的私有转换）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/73600
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'vLLM main f540f85790，1×NVIDIA L4（索引组级复现，Python 3.12.10、torch 2.14.0+cu132、triton 3.8.0），端到端需 TP≥2 且使用共享 indexer 的 DSA 检查点（如 GLM-5.3）。开启 HiSparse 与 ShardQ（TP>1 默认）后，一个混有 decode 请求和 ShardQ prefill 的 step 里，每个稀疏 MLA 层会两次调用 forward_mqa：decode 一次（topk_start=0），本 rank token shard 一次（topk_start=num_decode_tokens）。HiSparse 路径下两次都从 index group 共享的 physical_topk_indices 第 0 行开始写：第一层里后执行的 shard 调用覆盖 decode 刚写好的行，后续 follower 层读这些行给 decode token 用，于是 decode 请求 attend 到新 prompt 的 KV。非 HiSparse 路径把 shard 调用送到私有转换，不受影响；HiSparse 分支漏了这个特例，需要同时具备 #60417 与 #67510 的路径。'
+  source: 来源：GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/73600 （open，2026-12-11，含源码行号与索引组级复现）
+  behavior: 在 TP>1、开启 HiSparse、所有上下文页常驻 GPU 且模型多层共享一个 indexer 的部署里，只要一个 step 同时含 decode 请求和 ShardQ prefill，decode 请求在后续每一层都会读到另一个请求（新 prompt）的 KV。请求不报错、不崩溃，输出却静默变错；单独跑 decode 或关掉 HiSparse 就正常，混批压测时表现为回答串题、长上下文准确率下降。
+  trigger_surface: vLLM main f540f85790、TP≥2 + ShardQ、HiSparse 全上下文常驻、共享 indexer 的 DSA 模型（GLM-5.3 类）、同 step 混有 decode 与 prefill
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: KV状态
+        to: 跨请求/跨样本数据
+    rewritten:
+    - detail
+    uncertain:
+    - subsystem

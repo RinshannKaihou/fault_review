@@ -1,0 +1,56 @@
+id: TRN-0898
+legacy_ids: []
+slug: cann_inplace_index_add_simt_sort_loses_updates
+aliases: []
+title: inplace_index_add 排序模板丢失几乎全部更新
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: IndexAdd SimtSort 模板
+  behavior: useSort=updatesInAxis/varInAxis≥5切SimtSort（tiling key 500000）；排序与NoSort分支原子加更新丢失约99.9%，执行无报错、perf正常，输出几乎等于var初值。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  detail: Ascend950PR/CANN9.3.0，varInAxis=20000、afterAxis=63、fp16、均匀随机indices：99999非排序100%通过；100000排序匹配0.685%，134500为0.105%，670000/2000000约0%；无报错，输出几乎等于var初值。
+  visibility: 静默错误
+mitigation:
+  detect: 在 useSort 阈值两侧（99999/100000 updates，var=20000）用 var=0、updates 常量 2^-7、固定种子均匀 indices 做 A/B，逐元素比较输出与 golden；L0 用例都在 useSort<5，必须专门覆盖跨阈值配置。
+  fix: issue 给出阈值扫描与 ttk 回归用例；未见修复 PR，未核实发布版本。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12320
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2744
+original:
+  mechanism: cann/ops-nn 的 inplace_index_add 在 Ascend950PR（arch35，CANN 9.3.0）上按 useSort=updatesInAxis/varInAxis 选模板：useSort≥5 时 Host 侧切到 InplaceIndexAddSimtSort（tiling key 500000 族，op_host/arch35/inplace_index_add_base_tiling.cpp:80）。该模板的排序分支 SimtCompute 与 NoSort 分支 SimtComputeNoSort 均无有效产出；kernel 执行无报错、perf 正常，但输出 y 几乎等于 var 初值，原子加更新丢失约 99.9%。阈值实测 varInAxis=20000、afterAxis=63、fp16、均匀随机 indices：updatesInAxis=99,999 走非排序模板 100% PASS；100,000 走排序模板 matched 0.685%；134,500 为 0.105%；670,000/2,000,000 约 0%。训练中 inplace_index_add 用于 embedding/稀疏参数的索引累加与优化器更新，同一 aclnn 通路会命中该模板。
+  source: 2026-12-11 每日扫描。GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12320 （open，2026-12-10，含阈值扫描与 ttk 回归用例）
+  behavior: 在 Ascend950PR 上用 inplace_index_add 做大规模索引累加（updatesInAxis/varInAxis≥5）时，算子切到排序模板：调用正常返回、耗时也正常，但输出几乎每个元素都还是 var 的初值，99.9% 的 updates 像没加进去一样。useSort 恰好在 5 以下时 100% 正确，跨过 5 立刻变成 0.685% 匹配；没有报错或 NaN，训练侧只有在比对 embedding 行更新量或发现大量行长期不变时才察觉。
+  trigger_surface: inplace_index_add + updatesInAxis/varInAxis≥5（tiling key 500000 排序模板）+ Ascend950PR/CANN 9.3.0；fp16/均匀 indices 实测
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

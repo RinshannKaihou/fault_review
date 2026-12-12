@@ -1,0 +1,54 @@
+id: TRN-0908
+legacy_ids: []
+slug: torchtitan_rollout_cap_exceeds_context_silent_drop
+aliases: []
+title: rollout 上限超生成上下文，长多轮样本静默丢弃
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: torchtitan
+    component: TokenEnv rollout 上限
+  behavior: TokenEnv 仅以 max_rollout_tokens 判断 prompt 过长，未与生成侧 vLLM 的 max_model_len/max_context_length 交叉校验。
+effect:
+  objects:
+  - 训练样本流
+  - 训练轨迹
+  detail: max_rollout_tokens=2048、seq_len=256 的 alphabet-sort GRPO 5 步：error_infra 0.09→0.50，累计 164 条长多轮 rollout 未训练；exit 0，训练分布偏向短回合。
+  visibility: 静默错误
+mitigation:
+  detect: 启动时断言 max_rollout_tokens ≤ 生成模型 max_context_length；监控 rollout/status_rate/error_infra 与 training_sample_builder/num_rollouts_dropped/untrainable。
+  fix: 待定（issue open，2026-12-10；Controller.Config.__post_init__ 已有 TODO，未给修复 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/pytorch/torchtitan/issues/6699
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'pytorch/torchtitan #6699（2026-12-10，open）。torchtitan/rl/rollout/token_env.py 的 _is_prompt_too_long 只在 prompt_len >= max_rollout_tokens 时结束 rollout；生成侧 vLLM 的 max_model_len 来自模型 max_context_length，任何 prompt_len >= max_model_len 的请求都被拒。两处上限没有交叉校验，Controller.Config.__post_init__ 只留了 TODO「add a check so that all seq_len related variables make sense」。仓库内 recipe 恰好都满足 max_rollout_tokens <= seq_len（Search-R1 3072/4096），但用户为省显存把 seq_len 降到 2048、仍沿用多轮 recipe 的 3072 cap 时立刻触发。复现：alphabet-sort GRPO recipe 设 seq_len=256、TokenEnv.Config(max_rollout_tokens=2048)，2 GPU（1 trainer + 1 generator，TP=1，TorchStore 权重传输），5 step：exit code 0，generator 日志 261 条 VLLMValidationError（prompt 272 tokens 超过 256），训练侧 num_rollouts_dropped/untrainable 每步 8/40/16/60/40，累计 164 条 rollout 未训练，error_infra 每步 0.09/0.29/0.20/0.50/0.38。被丢的都是长多轮轨迹，训练数据偏向短回合。issue 期望启动时校验两个上限并在超限时显式报错。'
+  source: 'pytorch/torchtitan issue #6699（open，2026-12-10，含 2 GPU 复现与逐步指标）：https://github.com/pytorch/torchtitan/issues/6699'
+  behavior: 把 seq_len 调小（例如显存不够）但仍沿用多轮 recipe 的 max_rollout_tokens 时，超过生成模型上下文的多轮 prompt 会被 vLLM 直接拒绝并标成 error_infra，这些样本永远不进训练；进程照常 exit 0、5 个 step 全部跑完，日志里只有零散的 VLLMValidationError。结果是每个 batch 都悄悄丢掉一部分最长、最有信息量的多轮轨迹，训练分布偏向短回合，指标上看不出异常。
+  trigger_surface: torchtitan RL 多轮 recipe；max_rollout_tokens > 生成模型 max_context_length（如 seq_len 调小但 cap 未改）；vLLM 作为 generator
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

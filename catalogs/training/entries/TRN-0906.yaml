@@ -1,0 +1,67 @@
+id: TRN-0906
+legacy_ids: []
+slug: mindspeed_llm_ha_recovery_missing_expert_bias
+aliases: []
+title: MindSpeed-LLM HA 恢复漏搬 expert_bias buffer
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: mindspeed-llm
+    component: TFT 内存恢复状态迁移
+  behavior: TFT 进程级恢复只迁参数和优化器矩，不包含注册 buffer；重启 rank 的六个路由 expert_bias 收完内存修复数据后仍为零，首个重放步按零偏置路由。
+effect:
+  objects:
+  - 模型权重
+  - 隐状态
+  - 训练信号
+  detail: DeepSeek-V4 16×950DT 确定性训练：隔离掩码后 forward/local loss 各 2/32 份差异，均来自重启 rank 8；恢复原始 FP32 bias 后 160/160 匹配，BF16 往返仍 159/160 差异。
+  visibility: 静默错误
+mitigation:
+  detect: 恢复后逐 rank 对比 expert_bias 与基线；对重放步做逐 microbatch forward/local loss 对拍，并检查注册 buffer 是否随参数/优化器状态一起迁移。
+  fix: 待定（issue open，2026-12-11；期望恢复时带上回滚安全点的原始 FP32 偏置，不把 BF16 往返值当等价）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/MindSpeed-LLM/issues/2018
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0749
+pattern: PAT-TRN-0093
+original:
+  mechanism: 'Ascend/MindSpeed-LLM #2018（2026-12-11，open）。双机 16 张 Ascend 950DT、BF16、TP1/PP1/CP1/EP8、seq_len 4096、micro batch 1、global batch 32、seed 1234，开启 HA 内存恢复、分布式优化器、--moe-router-enable-expert-bias、--npu-deterministic 和 HCCL_DETERMINISTIC=true；软件为 MindSpeed-LLM 7726b674、Megatron-LM a845aa7e1。从第 6 个已完成步向第 7 步时恢复 rank 8 的训练进程，与同软件/数据/种子的无故障基线逐 rank、逐 microbatch 比较。第一步发现 32/32 份 batch 的 loss_mask 不同：逐样本 padding 写入了 GPTDataset 复用的掩码，使同一样本依赖前序访问顺序；隔离掩码后输入一致，forward 和 local loss 各剩 2/32 份差异，均来自重启的 rank 8。该 rank 的六个路由 expert_bias 在收完内存修复数据后仍为零——随优化器发送的参数和矩状态不包含这个注册 buffer。把安全点的原始 FP32 偏置恢复后 forward/local loss 160/160 全匹配；先把偏置转 BF16 再转回 FP32 仍有 159/160 份差异，说明必须保留 FP32 原值。上一行同一 issue 的掩码复用另见独立条目。期望恢复后的首个路由计算使用 TFT 所选回滚步的原始 FP32 偏置，同一样本重放时掩码一致。'
+  source: 'Ascend/MindSpeed-LLM issue #2018（open，2026-12-11，含 16×950DT 复现与逐步隔离数据）：https://gitcode.com/Ascend/MindSpeed-LLM/issues/2018'
+  behavior: DeepSeek-V4 这类带 aux-loss-free 路由偏置的 MoE 模型，在 TFT 进程级 HA 恢复后继续确定性训练时，恢复 rank 的 expert_bias 仍是零：参数和优化器矩都回来了，路由选择却按未训练的均衡态走。隔离掉数据掩码后，重启 rank 的 forward 和 local loss 仍有 2/32 份与基线不符；把安全点的原始 FP32 bias 放回去 160/160 全匹配，而先转 BF16 再转回 FP32 仍有 159/160 不符。无报错，只有逐 rank、逐 microbatch 对拍才能看到。
+  trigger_surface: MindSpeed-LLM + Megatron-LM；TFT 进程级 HA 内存恢复；MoE aux-loss-free（--moe-router-enable-expert-bias）；EP8、BF16、确定性训练；恢复 rank 的 expert_bias 为注册 buffer
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  updates:
+  - date: '2026-12-12'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 隐状态
+        to: 模型权重
+    uncertain:
+    - subsystem
+    - behavior

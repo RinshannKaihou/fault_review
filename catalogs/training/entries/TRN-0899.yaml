@@ -1,0 +1,54 @@
+id: TRN-0899
+legacy_ids: []
+slug: openrlhf_agent_executor_zero_rollout_logprobs
+aliases: []
+title: Agent executor 缺省 rollout logprob 为 0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: openrlhf
+    component: agent executor 会话拼接
+  behavior: _stitch_session 把 rollout_log_probs 初始化为全 0.0，只有 client 带 logprobs=True 的 trace 才回填；外部 agent 覆写未传时整段保持 0。
+effect:
+  objects:
+  - 训练信号
+  - 训练轨迹
+  detail: IS ratio 变成 exp(actor_logprob-0)，等于 actor 自身概率而非约 1；Qwen2.5-0.5B/GSM8K 实测 token 级 10.6% 被丢、保留 token loss 按自身概率缩放（均值 0.96），seq 级几何均值 0.54–0.92；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 开 --algo.advantage.is_correction_level 时打印 rollout_log_probs 与 actor logprob；若前者恒 0 而后者非 0，检查 agent 请求是否带 logprobs=True。
+  fix: 规避：在自定义 run_agent 的 chat.completions.create 中显式传 logprobs=True；issue 建议 executor 无条件向 vLLM 请求 logprobs、仅按 client 需求决定是否返回；未见修复 PR。
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/OpenRLHF/OpenRLHF/issues/1477
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'OpenRLHF 的 examples/python/agent_func_openai_server_executor.py 在 _stitch_session 中把 rollout_log_probs 初始化为 [0.0]*len(obs_tokens)，只有 trace 带 "logprobs" 时才把对应 token 的值填回。trace 是否带 logprobs 取决于 agent 发出的 OpenAI 请求是否设置 logprobs=True：默认 run_agent 设置了，但它的 docstring 只提示覆写者传 extra_body={"session_id": ...}，没有提 logprobs；OpenAI client 默认不请求，README 又说服务端会自动收集 token id 和 logprobs。于是外部 agent 框架或自定义 run_agent 不带 logprobs=True 时，整段 rollout logprob 保持 0。训练开 --algo.advantage.is_correction_level 后，IS ratio 为 exp(actor_logprob-0)，即 actor 自身概率，而不是约 1。'
+  source: GitHub OpenRLHF issue https://github.com/OpenRLHF/OpenRLHF/issues/1477 （open，2026-12-07，含 7,426 token 的 Qwen2.5-0.5B/GSM8K 实测与代码行号）
+  behavior: 用 OpenRLHF 的 agent 训练入口做 RL 时，如果自定义 run_agent 或外部 agent 框架没有在 chat.completions.create 里显式传 logprobs=True，rollout_log_probs 会整段是 0.0，训练照样跑、reward 和 loss 曲线也正常，但 importance sampling 比率变成 actor 自己的概率：GSM8K 32 条样本、7,426 token 实测，token 级校正下 10.6% 的 token 被丢出 loss，保留 token 的 loss 按自身概率缩放（均值 0.96），seq 级几何均值 0.54–0.92。只有打印 rollout_log_probs 才会发现它恒 0。
+  trigger_surface: OpenRLHF agent_func_openai_server_executor + --algo.advantage.is_correction_level；自定义 run_agent 或外部 agent 未设置 logprobs=True
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

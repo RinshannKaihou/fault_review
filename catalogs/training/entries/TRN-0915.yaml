@@ -1,0 +1,60 @@
+id: TRN-0915
+legacy_ids: []
+slug: torchair_lazy_ascendc_hf32_cache_not_isolated
+aliases: []
+title: torchair 延迟加载 AscendC 时 HF32 配置未进缓存
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torchair
+    component: AscendC 延迟初始化缓存
+  behavior: 首次 compile wrapper 先创建、AscendC 初始化补丁后安装；首次旧 __call__ 绕过新 compile_model，HF32/math type 未写入缓存配置，也没有精度快照 Guard。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  detail: FP32 abs(matmul(a,b))+d，256×4096 等：先开 HF32 跑一次并保留缓存目录，新进程关 HF32 仍返回开启时结果；max|diff| 0.10478，49,849/65,536 元素超 1e-4。
+  visibility: 静默错误
+mitigation:
+  detect: 同一 TORCHINDUCTOR_CACHE_DIR 下切换 torch.npu.matmul.allow_hf32 重跑并对比输出；检查首次延迟 import AscendC 时是否安装精度快照/Guard。
+  fix: issue 报告本地修复后 xfusion 四轮 on/off_cached/off_fresh/off_repeat 均通过（off 三结果逐 bit 相同）；未核实上游 PR/合入。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/torchair/issues/1124
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2765
+- kind: cross
+  target: INF-2775
+original:
+  mechanism: 'Ascend/torchair #1124（2026-12-11，open）。环境：Python 3.12.9、PyTorch 2.12.0、TorchNPU 2.12.0.post4.dev20261208、CANN 9.3.0 Toolkit/950 ops、28 AIC/56 AIV，基线 master ad66b8b2（已含 !4295）。未提前 import torch_npu._inductor.ascendc 时，首次 compile wrapper 先创建，AscendC 的初始化补丁随后才安装；正在执行的首次旧 __call__ 绕过新的 compile_model，HF32/math type 没有写入缓存配置，也没有精度快照和 Guard 覆盖延迟 backward。复现：模型 FP32 abs(matmul(a,b))+d，输入 [256,4096]、[4096,256]、[256,256]；在用例模块直接设置 torch.npu.matmul.allow_hf32，首次开启 HF32 运行并保留 TORCHINDUCTOR_CACHE_DIR；新进程关闭 HF32、复用同一缓存目录，AF 仍返回开启时的结果，精度失败；换新缓存目录则通过。保留缓存与清缓存输出最大绝对差 0.1047821044921875，49,849/65,536 元素不满足 rtol=atol=1e-4。当前 master 只在提前加载 AscendC 时覆盖这项缓存隔离，首次延迟加载仍有缺口；本地修复在 compile_fx 包装入口、AOT/FX cache 查询前安装精度快照和 Guard，并覆盖延迟 backward。同族推理侧条目 INF-2765（AscendC 编译缓存键漏 matmul 精度与控核配置）覆盖 allow_hf32/cube_math_type 未入键的另一入口。'
+  source: 'Ascend/torchair issue #1124（open，2026-12-11，含缓存目录对照与本地修复验证）：https://gitcode.com/Ascend/torchair/issues/1124'
+  behavior: 保留 TORCHINDUCTOR_CACHE_DIR 在多次实验之间、只改 torch.npu.matmul.allow_hf32 时，如果 AscendC 是首次延迟加载而不是提前 import，编译缓存不会因为 HF32/math type 变了而失效：新进程关掉 HF32 仍拿回开启时的结果，最大绝对差 0.1048，65,536 个元素里 49,849 个超过 rtol=atol=1e-4。无报错，清缓存或提前 import AscendC 才恢复正常。
+  trigger_surface: torchair AscendC 后端；首次延迟加载 torch_npu._inductor.ascendc；复用 TORCHINDUCTOR_CACHE_DIR；切换 torch.npu.matmul.allow_hf32 或 math type
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  updates:
+  - date: '2026-12-12'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

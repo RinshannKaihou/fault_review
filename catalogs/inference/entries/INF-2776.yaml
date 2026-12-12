@@ -1,0 +1,48 @@
+id: INF-2776
+legacy_ids: []
+slug: cann_cross_device_stream_wait_success_stale
+aliases: []
+title: 跨卡 StreamWaitEvent 提前成功读到旧数据
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 运行时/执行
+    stack: cann
+    component: StreamWaitEvent 同流判定
+  behavior: Event::WaitSendCheck 对新式 Event 仅按流 ID 判断 Record/Wait 是否同流；不同设备可有相同流 ID，跨卡 Wait 被误判同流直接返回成功，接收流在源卡 Record 执行前继续跑
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 910B3 双卡/四卡，源卡 Record 未执行时接收流 Wait 已成功并完成 P2P 拷贝，6/6 与 18/18 轮 8192B 全为旧值 17；显式 IPC Notify 对照全读到本轮 60–65
+  visibility: 静默错误
+mitigation:
+  detect: 卡 0 生产流在 gate 后写+Record，卡 1 Wait 后同流 P2P 拷回；释放 gate 前查询接收流并回读，比较旧值与本轮值；显式 IPC Notify 对照
+  fix: 待定（issue open；报告者给出 event.cc 定位与本地修复，未见上游 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/runtime/issues/2051
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: CANN Toolkit 9.3.0-beta.1（Runtime 标签 v9.3.0-beta.1、commit 93b7ec22；加载的原厂 libruntime_v100.so SHA-256 c2e99ee9…），Ascend 910B3 双卡/四卡。卡 0 的生产流依次提交：等待本地 Notify hold、写入本轮值、aclrtRecordEvent、等待 tail；主机扣住 hold 时 Record 已入队但未执行。卡 1 在接收流上提交普通跨卡 aclrtStreamWaitEvent，随后同流 P2P 拷贝。Wait 返回 ACL_SUCCESS，且接收流在 hold 释放前即完成，六轮 8192 字节全为写入前的 17；四卡 18/18 同样 stale。显式 IPC Notify 对照六轮/十八轮全部读到本轮 60–65。源码定位在 src/runtime/core/src/event/event.cc 的 Event::WaitSendCheck：新式 Event 通过流 ID 判断 Record 与 Wait 是否同流，不同设备的流 ID 可以相同，此时直接返回成功；改接收流 ID 仍提前完成。
+  source: 来源：GitCode cann/runtime issue https://gitcode.com/cann/runtime/issues/2051 （open，2026-12-08，含双卡/四卡复现与源码定位）
+  behavior: 在 PD/TP 跨卡流水线里用 aclrtStreamWaitEvent 串行化 P2P 拷贝时，Wait 会提前返回成功：源卡还没执行 Record，接收流已经把旧缓冲区拷走。请求不报错、进程不崩，后续 attention/MoE 读到上一轮激活或旧 KV，表现为偶发但可重复的数值偏差；把跨卡依赖改成显式 IPC Notify 后同一套代码恢复正常。
+  trigger_surface: CANN 9.3.0-beta.1、Ascend 910B3、跨卡 P2P + aclrtStreamWaitEvent、新式 Event（aclrtCreateEventExWithFlag ACL_EVENT_SYNC）、双卡/四卡
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

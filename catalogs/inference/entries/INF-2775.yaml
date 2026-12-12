@@ -1,0 +1,66 @@
+id: INF-2775
+legacy_ids: []
+slug: torchair_ascendc_hf32_first_lazy_cache_leak
+aliases: []
+title: AscendC 首次延迟加载漏记 HF32 缓存键
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torchair
+    component: AscendC wrapper 缓存键
+  behavior: 未提前 import torch_npu._inductor.ascendc 时，首次 wrapper 先创建、补丁后装，旧 __call__ 绕过新 compile_model，allow_hf32/math type 未写入缓存配置
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 同模型开 HF32 编译后，新进程关 HF32 复用缓存仍返回开启时结果：65,536 元素中 49,849 个不满足 rtol=atol=1e-4，maxdiff 0.1048；换新缓存目录通过，无报错
+  visibility: 静默错误
+mitigation:
+  detect: 开/关 HF32 两组进程共用同一 TORCHINDUCTOR_CACHE_DIR，逐元素比对输出；清缓存重跑作对照
+  fix: 修复 PR https://gitcode.com/Ascend/torchair/merge_requests/4299 、 https://gitcode.com/Ascend/torchair/merge_requests/4300 （open，2026-12-11，未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/torchair/issues/1124
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/torchair/merge_requests/4299
+  kind: gitcode_pr
+- url: https://gitcode.com/Ascend/torchair/merge_requests/4300
+  kind: gitcode_pr
+relations:
+- kind: var
+  target: INF-2765
+- kind: cross
+  target: TRN-0915
+pattern: PAT-INF-0240
+original:
+  mechanism: torchair master ad66b8b2（已含 !4295），Python 3.12.9、PyTorch 2.12.0、torch_npu 2.12.0.post4.dev20261208、CANN 9.3.0（950 ops，28 AIC/56 AIV）。未提前 import torch_npu._inductor.ascendc 时，首次 compile 的 wrapper 先创建，AscendC 初始化补丁随后才安装；正在执行的首次旧 __call__ 绕过新 compile_model，torch.npu.matmul.allow_hf32 与 math type 没有写入缓存配置。复现模型为 FP32 abs(matmul(a,b))+d，输入 [256,4096]、[4096,256]、[256,256]，在用例模块直接设置 allow_hf32。首个进程开 HF32 编译后，新进程关闭 HF32 且保留同一 TORCHINDUCTOR_CACHE_DIR，AF 仍返回开启时的结果：保留缓存与清缓存输出最大绝对差 0.1047821044921875，49,849/65,536 元素不满足 rtol=atol=1e-4；换新缓存目录通过。报告者本地修复后在真实 xfusion 入口四轮 on/off_cached/off_fresh/off_repeat 均通过，off 三轮逐 bit 相同。修复需在 compile_fx 包装入口、AOT/FX cache 查询前安装精度快照与 Guard，并覆盖延迟 backward。
+  source: 来源：GitCode Ascend/torchair issue https://gitcode.com/Ascend/torchair/issues/1124 （open，2026-12-11）；修复 PR https://gitcode.com/Ascend/torchair/merge_requests/4299 、 https://gitcode.com/Ascend/torchair/merge_requests/4300 （open，未核实发布）
+  behavior: 使用 torch.compile（torchair AscendC 后端）跑 FP32 matmul 模型时，先在开启 HF32 的进程编译一次，再新起进程关闭 allow_hf32、保留同一个编译缓存目录；模型不报错、也能正常出数，但输出仍带着开启 HF32 时的误差（与清缓存重跑最大差约 0.1，近 5 万个元素超出 1e-4 容差）。换缓存目录或清缓存才恢复，单看日志和返回码完全看不出来。
+  trigger_surface: torchair master ad66b8b2 + PyTorch 2.12 + torch_npu 2.12.0.post4.dev20261208 + CANN 9.3.0（950）；首次延迟 import AscendC；切换 torch.npu.matmul.allow_hf32 并复用编译缓存
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  updates:
+  - date: '2026-12-12'
+    fields:
+    - relations
+  - date: '2026-12-12'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

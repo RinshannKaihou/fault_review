@@ -1,0 +1,56 @@
+id: TRN-0912
+legacy_ids: []
+slug: openrlhf_kl_entropy_ignore_loss_agg_mode
+aliases: []
+title: OpenRLHF KL/entropy 未跟随 loss_agg_mode 聚合
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: openrlhf
+    component: ppo_actor 损失聚合
+  behavior: PolicyLoss 按 loss_agg_mode 传 token_level_loss，KL/entropy 的 aggregate_loss 未传该参数、默认 token-mean；两项仍按 token 加权。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  detail: PPO/GRPO 中 --actor.loss_agg_mode=seq-mean-token-mean 且开启 KL 或 entropy loss、batch 响应长度不一时，长响应 KL/entropy 权重约按长度放大、短响应少正则；loss 曲线、KL 指标正常，只有拆开每项权重才发现
+  visibility: 静默错误
+mitigation:
+  detect: 固定两条不同长度响应，比较 policy/KL/entropy 三项的每响应梯度权重；断言三项都遵循同一个 loss_agg_mode。
+  fix: issue 给出改法：两处 aggregate_loss 传入 token_level_loss=self.args.actor.loss_agg_mode == 'token-mean'；未核实 PR/合入状态（issue open）。
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/OpenRLHF/OpenRLHF/issues/1475
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'OpenRLHF/OpenRLHF #1475（2026-12-06，open，main 83b31eca3a5cf17afb46263cb33d518f519cffb9）。openrlhf/trainer/ray/ppo_actor.py 中 PolicyLoss 构造时传入 token_level_loss=self.args.actor.loss_agg_mode == ''token-mean''（L119），但 KL loss（L353）与 entropy loss（L369）调用 aggregate_loss 时没有传这个参数，取默认 token_level_loss=True。于是 --actor.loss_agg_mode seq-mean-token-mean 只作用于策略项：策略项每个 response 等权，KL/entropy 仍按 token 平均，每个 response 的 KL 权重与长度成正比。issue 用 1 token 与 3 token 两条响应、dp_size=1、global_batch_size=2 复现：policy term 每响应 [0.5,0.5]，KL term [0.25,0.75]。这对应 GRPO 目标 (1/G)Σ_i(1/|o_i|)Σ_t[clipped − βD_KL] 里的 KL 也应在 per-response 平均内；OpenRLHF 实现让长响应相对其策略项被过度正则。verl 在 losses.py 的 agg_loss 调用中把 loss_agg_mode 同样传给 KL。修复建议：两处 aggregate_loss 补 token_level_loss 参数。issue 未给任务影响实测。'
+  source: 'OpenRLHF/OpenRLHF issue #1475（open，2026-12-06，含最小复现与源码行号）：https://github.com/OpenRLHF/OpenRLHF/issues/1475'
+  behavior: PPO/GRPO 训练把 --actor.loss_agg_mode 设成 seq-mean-token-mean（按响应平均）时，策略 loss 确实按响应等权，但 KL 和 entropy 两项仍按 token 平均：长短响应混在一个 batch 里，长响应的 KL 权重大约按长度比例放大（1 token 与 3 token 两条响应是 0.25 对 0.75），短响应则被少正则。优化目标与配置意图不一致，loss 曲线、KL 指标都正常，只有拆开每项权重才能发现。
+  trigger_surface: OpenRLHF PPO/GRPO；--actor.loss_agg_mode seq-mean-token-mean；同时开启 KL loss（--algo.kl.use_loss）或 entropy loss；batch 内响应长度不一
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - subsystem

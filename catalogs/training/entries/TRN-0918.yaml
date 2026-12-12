@@ -1,0 +1,64 @@
+id: TRN-0918
+legacy_ids: []
+slug: moe_combine_rstd_noncontig_silent_write
+aliases: []
+title: MoE CombineAddRmsNorm 非连续 rstdOut 静默错写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MoE combine rstdOut 写入
+  behavior: aclnn 层不校验 rstdOut 连续性、不转连续；各 arch kernel 只按 tokenIndex 线性写，忽略 view strides，也不给 gap 兜底。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  detail: A3 双卡 EP=2、CANN 9.2.1：rstdOut view {8,1,1}/strides {2,1,1} 时两段 rc=0，view 后 4 个元素仍是哨兵、gap 4 处被覆盖；连续对照全对。
+  visibility: 静默错误
+mitigation:
+  detect: 以非连续 rstdOut 视图调用并回读 view 与 backing gap；检查 aclnn 首段是否拒绝非连续。
+  fix: issue 建议首段对非连续 rstdOut 返回 161002，或分配连续临时区后 ViewCopy；未核实修复 PR（issue open）。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9738
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0524
+- kind: cross
+  target: INF-2779
+pattern: PAT-TRN-0058
+original:
+  mechanism: 'cann/ops-transformer #9738（2026-12-11，open，master c811a4308）。aclnnMoeDistributeCombineAddRmsNorm / V2 的资料在 rstdOut「非连续」列标 √（V1/V2 中英文与两份 README），但 aclnn 与 kernel 从未支持：aclnn 层 mc2/moe_distribute_combine_add_rms_norm/op_api/moe_distribute_combine_add_rms_norm_base.cpp:96 的 GetWorkspaceSizeBase 把 rstdOut 原样透传给 aclnnInner，没有 IsContiguous 校验也没有 Contiguous/ViewCopy 兜底；kernel 各 arch 按线性地址写，如 arch22/moe_distribute_combine_v2.h:1158 的 DataCopyPad(rstdOutGlobal_[tokenIndex*1+tokenOffset], ...)，arch35 A5 的 a5_mte/a5_roce 与 arch92 A6 的 a6_mte 同型，只按 tokenIndex 递增，完全忽略 strides。复现：A3 双卡、单进程 HcclCommInitAll(2)、CANN 9.2.1、torch 2.10.0+torch_npu 2.10.0.post7、EP=2、BS=8/H=7168/K=3/8 专家，rstdOut 用 view shape {8,1,1}、strides {2,1,1}、backing {16,1,1} 预填哨兵 12345：两段接口与 sync 均返回 0，backing 前 8 个为 1000，view 后 4 个仍是 12345、gap 4 处被覆盖；连续 rstdOut 对照 gap_changed=0。若视图来自带 offset 的更大 tensor 切片，线性写还会覆盖父 tensor 其他区域。issue 期望首段返回 161002 或 ViewCopy，不能返回成功却写视图外 storage。'
+  source: 'cann/ops-transformer issue #9738（open，2026-12-11，含 A3 双卡 rc/哨兵/gap 实测）：https://gitcode.com/cann/ops-transformer/issues/9738'
+  behavior: 把 MoE combine+add+RMSNorm 融合算子的 rstdOut 传成非连续视图（资料标称支持）时，两段 aclnn 和 sync 都返回 0，kernel 却只从首地址连续写 Bs 个 float：视图后一半元素保持哨兵，视图元素之间的 gap 被覆盖，若视图来自大 tensor 切片还会写坏父 tensor 的其他区域。数值看似正常、无报错，只有按 view/backing 回读或 mssanitizer 才能发现。
+  trigger_surface: aclnnMoeDistributeCombineAddRmsNorm(V2)；rstdOut 非连续视图（如 {8,1,1} strides {2,1,1}）；A3/910_93、CANN 9.2.1；EP>1
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  updates:
+  - date: '2026-12-12'
+    fields:
+    - relations
+  - date: '2026-12-12'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

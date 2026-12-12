@@ -1,0 +1,60 @@
+id: INF-2785
+legacy_ids: []
+slug: triton_kernels_int32_row_offset_overflow
+aliases: []
+title: triton_kernels 行偏移 int32 溢出越界读写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: triton
+    component: _swiglu / streaming_topk
+  behavior: off_m*stride_am 与 offs_m*stride_xm 用有符号 int32 计算，行偏移 ≥2^31 时回绕为负，load/store 落到缓冲区外
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: topk 131073×16384 与(M-1)*stride≥2^31的swiglu在H200 compute-sanitizer分别报8/258次Invalid __global__ read；低于阈值0错误，读写落到缓冲区外
+  visibility: 静默错误
+mitigation:
+  detect: 用 (M-1)*stride_am 略高于 2^31 的 bf16 2D 张量跑 _swiglu/_topk_forward，compute-sanitizer --tool memcheck 对照 2^31 以下；检查是否出现 Invalid __global__ read
+  fix: 待定（issue open，2026-12-09，建议行索引 to(tl.int64) 后乘 stride）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/issues/13175
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-0227
+pattern: PAT-INF-0237
+original:
+  mechanism: triton_kernels main a1afb13b3b（2026-12-09），NVIDIA H200/SM90，compute-sanitizer --tool memcheck。两处 Triton kernel 用有符号 int32 计算 2D 行偏移、未把行索引提升到 tl.int64：_swiglu.py 第 82/91/111 行的 off_m * stride_am 与 off_m * stride_outm；topk_details/_topk_forward.py 第 39/59 行及循环体的 offs_m * stride_xm。当乘积 ≥2^31 时回绕为负，load/store 落到缓冲区外。实测 _swiglu 在 (M-1)*stride_am 略高于 2^31 的 large contiguous/strided bf16 张量上报 258 次 Invalid __global__ read of size 16 bytes，略低于阈值 0 错误；_topk_forward 在 n_rows=131073、stride_xm=16384 时报 8 次 Invalid __global__ read，n_rows=131072 时 0 错误。建议把行索引 to(tl.int64) 后再乘 stride，并同步检查 _topk_backward。
+  source: 来源：GitHub triton-lang/triton issue https://github.com/triton-lang/triton/issues/13175 （open，2026-12-09，含 compute-sanitizer 复现与源码行号）
+  behavior: 在长上下文/大 batch 下用 triton_kernels 的 _swiglu 或 streaming top-k 时，只要行偏移乘 stride 超过 2^31，内核会把有符号 int32 乘积算成负数，从缓冲区外读数据、往缓冲区外写结果。compute-sanitizer 能报 Invalid __global__ read，但正常服务里通常没有崩溃或日志，表现为激活/专家输出偶发错误，输入规模略低于阈值时完全正常。
+  trigger_surface: triton_kernels main a1afb13b3b、H200/SM90、_swiglu 或 streaming top-k、2D 张量行偏移乘 stride ≥2^31（约 13 万行 × 16K stride）
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  updates:
+  - date: '2026-12-12'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

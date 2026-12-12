@@ -1,0 +1,56 @@
+id: TRN-0916
+legacy_ids: []
+slug: npu_default_autotune_sub1_wrong_value
+aliases: []
+title: NPU default 后端 autotune 选中错值 config 间歇出错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: default 后端 autotune
+  behavior: autotune 候选池含 simd_simt_template + X0BLOCK_SUB=1 的错误 config；该 config 计时更快，按 min 选型被选中即静默错值，未选中即正确。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: default 后端编译 fused amax/exp/sum/gather（log-softmax 损失）时，30 次重编译 8 次选中 SUB=1，126/128 行错、max_abs 7.28845；SUB=2 或 simt_only 全对，无报错。
+  visibility: 不可复现
+mitigation:
+  detect: 固定输入对拍 torch.compile 输出与 eager；打印 autotune winner，过滤/断言 simd_simt_template 下 X0BLOCK_SUB=1；清缓存多次重编译复现。
+  fix: issue 给出两方案：候选生成器过滤 SUB=1 的 simd_simt_template（2-5 行止血），或修模板的 SUB=1 行 mask/累加路径；issue open，未核实修复 PR。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6812
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'Ascend/pytorch #6812（2026-12-11，open）。环境：CANN 9.2.0、PyTorch 2.16.0.dev20261102+cpu、torch_npu 2.16.0.dev20261102、triton-ascend 3.6.0、Ascend 950DT，TORCHINDUCTOR_NPU_BACKEND=default。default 后端的 autotune 候选池有 22 个 config，其中 simd_simt_template 模式 + X0BLOCK_SUB=1 的配置计算结果错误但计时更快；autotune 每次重编译全量重试并按 min 计时选型，选中即错、未选中即对，因此表现为间歇性。X0BLOCK_SUB 控制模板行子分块（base_x0=tl.arange(0,X0BLOCK_SUB)、loops_x0=(X0BLOCK+X0BLOCK_SUB-1)//X0BLOCK_SUB），SUB=1 时行 mask/累加产生错误值；与 R1BLOCK_SUB、multibuffer 无关，simt_only 路径不受影响。复现：logits [128,8192]、target [128]，f 为 amax + (logits-xmax).exp().sum() 的 log + gather 的 log-softmax 损失，每次清 TORCHINDUCTOR_CACHE_DIR 重编译，30 次采样 8 次错，错值逐位一致：126/128 行错、max_abs=7.28845（另一 vintage 3.5708 对应 R1BLOCK_SUB 变体）。固定候选空间为 simd_simt_template + SUB=1 时 100% 错；SUB=2 或 simt_only（含 SUB=1）全对。双 vintage 复现说明缺陷早于 r12，!51483 revert 与此无关。修复建议：候选过滤或修模板。'
+  source: 'Ascend/pytorch issue #6812（open，2026-12-11，含 30 次采样与 winner 关联表）：https://gitcode.com/Ascend/pytorch/issues/6812'
+  behavior: 在 NPU 上用 default 后端 torch.compile 编译 log-softmax 一类 fused amax/exp/sum/gather 计算时，autotune 的候选里有一个 simd_simt_template + X0BLOCK_SUB=1 的 config 算错但计时更快；每次重新编译按 min 选型，选中它就 126/128 行输出错误、最大误差 7.29，没选中就完全正确，因此表现为同输入同代码时对时错、无任何告警。固定候选空间后可以 100% 复现，是默认路径上的静默正确性缺陷。
+  trigger_surface: torch_npu default（TORCHINDUCTOR_NPU_BACKEND=default）+ torch.compile；fused softmax/amax/exp/sum/gather 形态（log-softmax 损失类）；autotune 选中 simd_simt_template + X0BLOCK_SUB=1；950DT/CANN 9.2.0
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现

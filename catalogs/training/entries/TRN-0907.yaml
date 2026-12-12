@@ -1,0 +1,49 @@
+id: TRN-0907
+legacy_ids: []
+slug: megatron_upcycling_nonsilu_glu_corrupt
+aliases: []
+title: MoE upcycling 非 SiLU GLU 权重错分且丢 bias
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: megatron-lm
+    component: upcycling_utils 状态字典转换
+  behavior: dense→MoE 上采样只按 SiLU 拆 [gate;up]：非 SiLU GLU 按 granularity 直切而非逐对分组；Squared-ReGLU 缩放用 1/3 而非 1/4；TE 分支漏转 bias。
+effect:
+  objects:
+  - 模型权重
+  - 隐状态
+  detail: upcycle 后 step 0 即偏离 dense 函数保持：GEGLU granularity=2 rel-L2 1.316、Squared-ReGLU 1.556、GELU g=1 0.252；TEGroupedMLP fc1/fc2 bias 全 0；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: upcycle 后对 step 0 的 MoE 与 dense MLP 输出做 rel-L2/逐元素对拍；检查 TEGroupedMLP 的 fc1/fc2 bias 是否全零、router.bias 是否按组复制。
+  fix: 待定（issue open，2026-12-11，未给出修复 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10486
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'NVIDIA/Megatron-LM #10486（2026-12-11，open，upstream/main 7fc4453，PyTorch 2.8.0a0，Transformer Engine 2.4.0，单卡/8卡/16卡 H200）。upcycling_utils.py 的 _convert_to_moe_state_dict 有四类缺陷：1) _process_fc1_weight_param 只在 activation_func_name==silu 且 gated_linear_unit=True 时按 [gate;up] 配对切分；Megatron 的 MLP 对所有 gated_linear_unit=True 的激活都按 [gate;up] 排列，GEGLU/Squared-ReGLU 落入 torch.tensor_split(param, granularity, dim=0)，granularity=2 时专家 0 只拿到 gate 行、专家 1 只拿到 up 行。2) _get_weight_scale 对 gated_linear_unit=True 一律返回 moe_activation_scale**(1/3)，Squared-ReGLU 的齐次次数是 4，应为 1/4。3) ExpertsType.TEGroupedMLP 只转换 linear_fc1.weight/linear_fc2.weight，add_bias_linear=True 时 fc1/fc2 bias 保持未初始化 0；_process_fc1_bias_param 无条件 squeeze(0)、_process_fc2_bias_param 在 moe_router_pre_softmax=True 时漏掉 (expansion_rate*granularity)/moe_router_topk 缩放，_expand_key_value 不加 clone 造成跨专家共享 storage。4) mlp.router.weight 按组复制，但 mlp.router.bias 未复制，兄弟专家路由 logits 不再相等，破坏 1/granularity 的精确平局。复现：GEGLU granularity=2 TEGroupedMLP rel_l2_err=1.316、Squared-ReGLU granularity=2 SequentialMLP 1.556、GELU g=1 TEGroupedMLP add_bias 0.252；TEGroupedMLP fc1.bias0/fc2.bias0 max abs 均为 0.0；hidden=2048、dense_ffn=8192、BF16、EP=16 时 GEGLU max_abs_diff=528.0、rel_l2_err=1.320。期望修复后 GEGLU/Squared-ReGLU 与 SwiGLU 同样按对切分，Squared-ReGLU 用 1/4，TEGroupedMLP 转换 bias，router.bias 按组复制。'
+  source: 'NVIDIA/Megatron-LM issue #10486（open，2026-12-11，含最小复现脚本与 H200 实测表）：https://github.com/NVIDIA/Megatron-LM/issues/10486'
+  behavior: 把 dense 模型 upcycle 成 fine-grained MoE 后，第 0 步输出就和原 dense 模型对不上：GEGLU/Squared-ReGLU 的相对 L2 误差 130%~156%，即使 GELU granularity=1 也有 25% 误差；TEGroupedMLP 的 fc1/fc2 bias 全为 0，router.bias 在兄弟专家间不一致。训练正常启动、loss 不报错，但模型从初始化起就不满足函数保持，后续训练只是在错误权重上继续，且 EP 越大误差绝对量越大。
+  trigger_surface: Megatron-LM dense→MoE upcycling（upcycle_state_dict）；activation_func=gelu（GEGLU）或 squared_relu + gated_linear_unit=True + granularity>1；TEGroupedMLP + add_bias_linear=True；MLP/router add_bias_linear=True
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

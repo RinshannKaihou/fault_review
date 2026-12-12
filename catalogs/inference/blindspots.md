@@ -66,3 +66,8 @@
 - [flashinfer #10677](https://github.com/flashinfer-ai/flashinfer/issues/10677)：`test_vllm_custom_allreduce.py` 的 1e-3 容差下 1/4096 元素达 0.00146 即整例失败；同一实现其余 4095 个元素一致，属容差与归约顺序敏感导致的 false red，不能作为 allreduce 静默错值的证据。
 - [cann/ops-nn #12343](https://gitcode.com/cann/ops-nn/issues/12343)：`unique_consecutive` Kernel ST 的 8 条整型用例 dtype 与取值域不相交，无法生成有效输入；用例形式存在但实际未覆盖目标分支。
 - [cann/ops-nn #12385](https://gitcode.com/cann/ops-nn/issues/12385)：Ascend C 完整 `-g` 编译时 `.ascendc_tiling.*` 删除失败被静默忽略，调试版与生产版 kernel 布局不一致；属构建工具静默降级，可能让带调试信息的验证结果无法代表发布产物。
+
+## IB.10 2026-12-11 批次的精度对拍/通信 dump 盲区
+
+- [Ascend/torchair !3823](https://gitcode.com/Ascend/torchair/merge_requests/3823)：`TORCHINDUCTOR_ASCENDC_EAGER_OVERRIDE` 依赖 `precision_check._extract_aten_fragment` 从 `IR.origins`/`read_writes` 事后重建融合 kernel 的 aten 子图；provenance 被跨 kernel 累积、`origin_node` 常为 `None`、matmul→epilogue 的寄存器内传递对 `read_writes` 不可见，导致还原不出的 fragment 输入退化为 `fabricate`（喂零）。`eager_fn` 拿零当真实张量重放，精度对拍结果静默错误；属对拍工具盲区，不能据此判定融合 kernel 已损坏。修复 PR 改用 `traced_graph` 在 lowering 期记录精确 aten 子图（open）。
+- [Ascend/msprobe #728](https://gitcode.com/Ascend/msprobe/issues/728)：分布式通信 dump 的输入输出错配、异步路径漏采；dump 文件不能直接作为通信算子输入/输出正确性的证据，需与显式 IPC/Notify 对照或 kernel 侧计数交叉验证。

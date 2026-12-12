@@ -1,0 +1,55 @@
+id: INF-2774
+legacy_ids: []
+slug: torch_npu_autotune_simt_template_sub1_wrong
+aliases: []
+title: NPU autotune 选中 SUB=1 模板静默错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: default 后端 autotune 候选池
+  behavior: 候选池含 simd_simt_template + X0BLOCK_SUB=1 的坏 config，其行子分块路径产生错误值但计时更快；autotune 按 min 计时选型，命中即错、未命中即对
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 950DT、default 后端、softmax/amax/exp/sum/gather 融合：30 次全新 autotune 重放 8 次错值（约 27%），126/128 行错误且逐位一致；过滤该家族后 0/30，default 路径默认可达
+  visibility: 不可复现
+mitigation:
+  detect: 对同一 fusion 反复重建 autotune（30 样本），记录 winner config 与输出；出现 simd_simt_template + SUB=1 即关联，固定该 config 可复现 126/128 行错值
+  fix: 修复 PR https://gitcode.com/Ascend/pytorch/merge_requests/51538 （open，2026-12-11，未发布）：tile 生成与 UB 溢出重试两处丢弃 SIMT_TEMPLATE sub block==1 候选
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/merge_requests/51538
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: Ascend 950DT，torch 2.16.0.dev20261102+cpu，triton-ascend 3.6.0，TORCHINDUCTOR_NPU_BACKEND=default。default 后端的 autotune 候选池里存在 compile_mode=simd_simt_template 且 X0BLOCK_SUB=1 的配置：该模板的行子分块路径在 SUB=1 时产生错误值（126/128 行错误，错值逐位一致），但计时往往更快，autotune 按 min 选型后即静默错值；未选中时结果正确，因此表现为间歇性。kernel 生成源码参数化且跨采样逐字节相同，错值完全由运行期 constexpr 选型决定。修复 PR !51538 在 tile 生成主路径 add_to_configs 与 UB 溢出重试路径 ub_overflow_retry_configs 两处丢弃 SIMT_TEMPLATE 且 sub block==1 的候选；30 样本重编译重放从 8/30 错值降为 0/30，胜出 config 不再含该家族，!49358 default 臂 36 例 OK(skipped=3)。触发面是 default 后端 + torch.compile 命中 softmax/amax/exp/sum/gather 融合形态，默认路径可达，修复前 30 采样约 27% 命中。
+  source: '来源：GitCode Ascend/pytorch merge request https://gitcode.com/Ascend/pytorch/merge_requests/51538 （open，2026-12-11，含根因、30 样本重放与修复验证）；对应缺陷单 #6812'
+  behavior: 用 torch.compile 的 NPU default 后端跑含 softmax/amax/exp/sum/gather 融合的模型时，同一份输入有时算对、有时整片算错：错误不是 NaN 也不是崩溃，而是 126/128 行的数值逐位一致地偏掉，重编译一次可能又恢复正常。原因是 autotune 在候选池里选中了一个计时更快但计算错误的模板配置，约四分之一的采样会命中；线上表现为间歇性、难以复现的精度问题，关掉 autotune 或换后端才稳定。
+  trigger_surface: Ascend 950DT、torch 2.16.0.dev + triton-ascend 3.6.0、TORCHINDUCTOR_NPU_BACKEND=default、torch.compile 命中 softmax/amax/exp/sum/gather 融合、默认 autotune
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现

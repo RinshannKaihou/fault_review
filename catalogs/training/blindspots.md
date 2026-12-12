@@ -74,6 +74,8 @@
 
 2026-12-09 同类新增：[#295](https://gitcode.com/Ascend/mssanitizer/issues/295)（open）`fused_floyd_attention_grad` 同步误报；[#296](https://gitcode.com/Ascend/mssanitizer/issues/296)（open，910B/arch22）racecheck 对 FlashAttentionScoreGrad 的清零序列误报 UB-WAR/UB-WAW，竞争双方值均为常量 0、不影响结果；[#297](https://gitcode.com/Ascend/mssanitizer/issues/297)（open）initcheck 把 AscendC::SetSysWorkspace 首次读取 `__BLOCK_LOCAL__` 全局指针 `g_sysWorkspaceReserved` 报为 8 字节 PRIVATE 未初始化读。三条均属检测工具假阳性，不转述为模型计算已损坏。
 
+2026-12-11 同类新增：[#292](https://gitcode.com/Ascend/mssanitizer/issues/292)（open，950PR / CANN 9.3.0.P255 / mssanitizer 26.3.0）racecheck 把 GDN chunk32 用 mode 4 旗标保护的 AIV L1 复用报成 `Potential WAW hazard at L1`：AIC 读完上一块后 AIV 才写下一块，实际有序；26.2.0 按 Wait 推断核内闭环、26.3.0 改为按配对 Set 起点追踪，初始 H 上传那 8 对因此落进 WAW 判定，每个用例 18 条。属同步保护语义未被检测器建模的假阳性，不转述为模型计算数据竞争。
+
 ## B.14 msprobe 采集链静默丢层/覆盖/错位（CORE 过滤、热更新覆盖、异常不回滚、反向错位）
 
 `Ascend/msprobe` 2026-12-01 一批 open issue，均 CPU 可复现、dump 流程无告警：
@@ -90,6 +92,8 @@
 2026-12-05 同族新增：[#740](https://gitcode.com/Ascend/msprobe/issues/740)（open）缓存长度恰为 flush 阈值整数倍时，`update_data` 对重复 key 置脏且长度不变，`flush_data_periodically` 的取模判断再次命中，产生重复全量写盘并阻塞训练线程的同步 IO；[#745](https://gitcode.com/Ascend/msprobe/issues/745) / [#746](https://gitcode.com/Ascend/msprobe/issues/746)（open）图模式低精采集把 fp8 存成 `Float8_e4m3fn`，`torch.load` 读取失败，fp8 张量无法回读。前者是采集开销/重复写，后者是 fp8 dump 不可用。
 
 2026-12-06 同族新增（DeepInfer 整网采样面）：[#747](https://gitcode.com/Ascend/msprobe/issues/747)（open）无法 dump 出 DeepEP 仓自定义算子（class 类对象接口）；[#748](https://gitcode.com/Ascend/msprobe/issues/748)（open）对 `deep_gemm.bf16_gemm_nt` 这类 output 内置在入参里的接口采集不到输出；[#749](https://gitcode.com/Ascend/msprobe/issues/749)（open）整网 dump 需手工配置算子 API 路径；[#750](https://gitcode.com/Ascend/msprobe/issues/750)（open）不同模式 dump 方式不一致；[#751](https://gitcode.com/Ascend/msprobe/issues/751)（open）不支持在注册属性之前 import 属性。五条都使 DeepSeek-V4.1 Flash 整网精度 FAIL 的定位链缺层或缺算子，属采集覆盖面缺口，不转述为模型计算已损坏。
+
+2026-12-11 同族新增（monitor 控制面与 bf16 dump 口径）：[#752](https://gitcode.com/Ascend/msprobe/issues/752)（open，master c93ecf2 与 26.3.0 均复现）monitor 动态启停三项停止语义失效——运行中把 `dynamic_on` 写 false 被静默忽略、监测继续；`collect_times` 改 0 因 `step_final_hook` 先写数据后判停而多采一步；提前停止时回写配置只翻 `dynamic_on=false`、`collect_times=0` 残留，用户按文档只改回 true 会只采一步又停。用户以为已经关掉的监控仍在采、以为重启的监控只采一步，监控数据的启停边界不可信。[#758](https://gitcode.com/Ascend/msprobe/issues/758)（open，mindstudio-probe 26.2.0 / 910C / CANN 9.1.0）mindspore 侧把 bf16 tensor 隐式转 fp32 后再算 md5/dump，pytorch 侧不转；训推对齐（mindformers vs vllm）时运行张量完全一致，统计量 md5 却对不齐，属比较口径不一致的假红。两者都让精度对拍结论失真，按口径记盲区。
 
 ## B.15 torchtitan SDCReplayer 不覆盖模块自管反向状态，重放梯度乘 (k+1) 且签名不报
 

@@ -1,0 +1,54 @@
+id: TRN-0902
+legacy_ids: []
+slug: trl_gemma_image_attention_mask_dropped_flash_attn
+aliases: []
+title: Gemma 图文训练静默丢图像注意力掩码
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 模型定义
+    stack: trl
+    component: Gemma FlashAttention 检查
+  behavior: TRL main 在 transformers≥5.24.0 或 TRL≤1.19 下未拦截 text_config/语言模型层设 Flash Attention，Gemma 视觉 token 双向掩码被丢，按 causal 训练。
+effect:
+  objects:
+  - 隐状态
+  - 训练轨迹
+  detail: H100/transformers 5.25.1：SFT 正常训练无报错，图像 batch logits 与 sdpa 最大差 0.397（Gemma 4）、0.372（Gemma 3），与强制 causal mask 的 sdpa 完全一致；TRL ≤1.19 全版本静默。
+  visibility: 静默错误
+mitigation:
+  detect: 图文 batch 分别用 sdpa 与 text_config=flash-attn 前向，比较 logits；检查 get_text_config()._attn_implementation 是否被 TRL 的 Flash Attention 门控读取。
+  fix: '修复 PR https://github.com/huggingface/trl/pull/8865 （merged 2026-12-09）：按是否会丢图像 mask 决定拒绝 Flash Attention，text_config 路由也覆盖；issue #8862 closed completed。'
+labels:
+  stage:
+  - sft
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8862
+  kind: github_issue
+- url: https://github.com/huggingface/trl/pull/8865
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'Gemma 3 与 Gemma 4 26B-A4B/31B/12B Unified 的视觉 token 需要双向注意力（use_bidirectional_attention="vision"），Flash Attention 无法表达这种掩码。transformers 只在把 attn_implementation 设到整个模型时拒绝 Flash Attention；把 Flash Attention 只设到 text_config（model_init_kwargs={"attn_implementation": {"text_config": "kernels-community/flash-attn3", "": "sdpa"}}）或在语言模型上单独 set_attn_implementation 会绕过检查。TRL 在 #8547 加的门控读取 get_text_config()._attn_implementation，但只在 transformers <5.24.0 生效，假设新版本 transformers 会拒绝；从 5.24.0 起该假设不再成立，TRL main 因此在 text_config 路由下静默以 causal 掩码训练图像 token。'
+  source: GitHub huggingface/trl issue https://github.com/huggingface/trl/issues/8862 （closed completed，2026-12-08，含 H100 上 SFT 复现与 logits 对比）；修复 PR https://github.com/huggingface/trl/pull/8865 （merged 2026-12-09）
+  behavior: 用 TRL 的 SFT/RL trainer 在 Gemma 3 或 Gemma 4 26B-A4B/31B/12B Unified 上做图文训练，并把 Flash Attention 只设到 text_config 时，训练正常启动、不报错也不告警，但图像 token 之间的双向注意力掩码被丢掉，实际按 causal 掩码训练。H100/transformers 5.25.1 实测：图像 batch 的 logits 与 sdpa 最大差 0.397（Gemma 4）、0.372（Gemma 3），与强制 causal mask 的 sdpa 结果完全一致；TRL 1.19 及更早版本在所有 transformers 版本都静默。模型仍能收敛，只是视觉理解被训练成单向注意力。
+  trigger_surface: TRL SFT/RL trainer + Gemma 3 / Gemma 4 26B-A4B、31B、12B Unified 图文数据；attn_implementation 设在 text_config 或语言模型层；transformers ≥5.24.0（TRL main）或 TRL ≤1.19
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

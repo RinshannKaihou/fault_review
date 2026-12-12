@@ -1,0 +1,62 @@
+id: INF-2780
+legacy_ids: []
+slug: sglang_unified_memory_hetero_tp_kv_not_written
+aliases: []
+title: 统一内存 PD 异构 TP 未写 KV 仍报成功
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sglang
+    component: Mooncake send_kvcache
+  behavior: 单 region 被按 1//2 切成 0 层，send_kvcache_slice 未发拷贝即返回 0；校验只在同 TP 的 send_kvcache 内，_kv_layout_mismatch 跳过 unified memory
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: unified-memory PD 分离且 prefill/decode attention TP 不同（非 MLA，如 TP1→TP2）时，服务正常启动、健康检查通过、请求正常结束，传输回执成功且日志无报错，但 decode 端 KV 从未写入，解码基于空/旧 KV 生成静默错误输出。
+  visibility: 静默错误
+mitigation:
+  detect: 起 unified-memory PD，两侧 attention TP 不同，检查 transfer worker 是否产生 copy、decode 首 token 与同 TP 对照；CPU 单测断言 send_kvcache_slice 的 writes 非空
+  fix: 待定（issue open，2026-12-09，无 PR；建议把校验放进 _kv_layout_mismatch 或 _publish_peer_registration）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/56527
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-0364
+pattern: PAT-INF-0238
+original:
+  mechanism: sglang main 11b7753961（另一处引用 main be2cd8ae43），CPU 复现调用真实 MooncakeKVManager.send_kvcache_slice，未在 GPU 上跑端到端。--enable-unified-memory 时 prefill 把整个 KV envelope 注册为一个 Mooncake region；decode 侧 attention TP 不同（非 MLA）时，transfer worker 因 attn_tp_size != dst_attn_tp_size 走 send_kvcache_slice，其中 get_mha_kv_ptrs_with_pp 把单指针按 1//2 切成 0 层，不产生任何 copy 就返回 0，请求照常完成。代码里 _validate_envelope_kv_layout 只在 send_kvcache 内、即 TP 相等时才执行；_kv_layout_mismatch 又跳过 unified memory，注册阶段也不拒绝。#56001 只补了 PP prefill 的注册校验，pp=1 仍有缺口。
+  source: 来源：GitHub sgl-project/sglang issue https://github.com/sgl-project/sglang/issues/56527 （open，2026-12-09，含源码定位与 CPU 复现）
+  behavior: 用 unified-memory 做 PD 分离、prefill 与 decode 的 attention TP 不同（非 MLA，例如 prefill TP1、decode TP2）时，服务能正常起、健康检查通过、请求也正常结束，但 decode 端的 KV 从未被写入。解码基于空或旧 KV 生成，输出静默错误；传输层回执是成功，日志没有报错，只有对比同 TP 部署或检查 transfer copy 数才发现。
+  trigger_surface: sglang main 11b7753961、--enable-unified-memory、PD 分离、prefill/decode attention TP 不同（非 MLA）、Mooncake transfer
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  updates:
+  - date: '2026-12-12'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - behavior

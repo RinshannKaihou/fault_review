@@ -1,0 +1,54 @@
+id: TRN-0917
+legacy_ids: []
+slug: npu_te_scalar_accum_non2d_row_wrong_softmax
+aliases: []
+title: TE 标量累加器非 2D-row 形态静默错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: TE 标量累加器布局态槽位迁移
+  behavior: '!49178 布局态机制只建模 2D-row 槽位迁移；3D strided 输入 finalize 槽位不完整导致 sum 重绑定错误，1-row unmasked/宽 tie 形态形状不一致或全部 tiling 不可编译。'
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 950DT/TE：3D strided (32,8,8193) softmax 输出 max 8.79（上限 1.0）、0.2% 元素越值域；1-row (1,65536) amax 类型错，宽 tie (2,8193) 全部 tiling 编译失败。
+  visibility: 静默错误
+mitigation:
+  detect: 对 TE 后端含 3D strided/1-row/宽 tie 的 softmax、amax 图与 eager 对拍；检查 scalar_accumulators 开关下的输出值域与编译结果。
+  fix: issue 建议修布局态槽位推导并覆盖非 2D-row 形态；缺陷二在 split_reductions=True 时触发调度断言；未核实修复 PR（issue open）。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6811
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2428
+original:
+  mechanism: 'Ascend/pytorch #6811（2026-12-11，open）。环境：CANN 9.2.0、PyTorch 2.16.0.dev20261102+cpu、torch_npu 2.16.0.dev20261102、triton-ascend 3.6.0、Ascend 950DT，TORCHINDUCTOR_NPU_BACKEND=triton_experimental。!49178 落地的标量累加器 codegen 路径（born-deferred init、armed 注册表、EmissionProxy 布局态）只覆盖 2D-row 形态的槽位迁移；非 2D-row 形态下发射出不一致形状或错误重绑定：1) 3D strided 输入 (32,8,8193) * (8,32,8193).permute(1,0,2) 再 softmax(-1)，finalize 槽位信息不完整导致 sum 重绑定错误，输出 max=8.79（数学上限 1.0），约 0.2% 元素越值域；同形状仅 scalar_accumulators=False 时 max_abs=0.000000。2) 1-row unmasked (1,65536) amax 报 Loop-carried variable _tmp2_max initial type <[''1''],fp32> but re-assigned <[''4096''],fp32>。3) 宽 tie (2,8193) amax 全部 tiling 不可编译（NoTritonConfigsError），(1,8192) 默认配置也失败。缺陷二：vendor num_splits 对全归约输出（numel_hint==1）且归约轴静态长度，在 config.split_reductions=True 时落进通用拆分分支，reduction_split_factor 返回归约全长作为 split，产生每层 1 元素的退化 multilayer，调度器 pointwise x reduction 配对断言崩溃（expected rnumel1==1 and rnumel2!=1, got 1 and 1）；(1,8192)/(1,2^20) 崩，多行形状正常。缺陷一与功能同岁（!49178 于 12-11 合入），一落地即默认可达且含静默错值形态。同族推理侧条目 INF-2428 覆盖另一组四类标量累加器缺陷。'
+  source: 'Ascend/pytorch issue #6811（open，2026-12-11，含三个形态的最小复现与 !49178 归因）：https://gitcode.com/Ascend/pytorch/issues/6811'
+  behavior: 用 triton_experimental 后端编译 3D strided 输入的 softmax 时，标量累加器路径会把 sum 重绑定到错误槽位，输出最大值 8.79（softmax 数学上限是 1.0），约 0.2% 元素越出值域；1-row unmasked 或宽 tie 形态则直接编译失败，报 loop-carried 类型不一致或 NoTritonConfigsError。静默错值形态没有任何告警，而标量累加器默认开启。
+  trigger_surface: torch_npu triton_experimental（TE）后端；标量累加器默认开启；3D strided softmax、1-row unmasked amax、宽 tie amax；或 split_reductions=True + 单元素全归约；950DT/CANN 9.2.0/triton-ascend 3.6
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

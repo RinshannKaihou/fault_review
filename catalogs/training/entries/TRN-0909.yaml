@@ -1,0 +1,49 @@
+id: TRN-0909
+legacy_ids: []
+slug: trl_chat_template_shrink_embedding_lora_lmhead
+aliases: []
+title: chat_template 缩 embedding 误训整个 lm_head
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 分词/模板
+    stack: trl
+    component: chat_template 扩容判定
+  behavior: clone_chat_template 把 embedding resize 到 64 倍数，可缩小带 padding 的 embedding；filler 被当新 token，lm_head 进入 modules_to_save。
+effect:
+  objects:
+  - 模型权重
+  - 训练轨迹
+  detail: Qwen2.5-0.5B+Instruct 模板：embedding 151936→151680 行、tokenizer 补 15 个 filler；LoRA 可训练参数 540,672→136,459,392（21.65%），adapter 带完整 lm_head，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 设置 chat_template_path 后比较 embedding 行数、tokenizer 长度与可训练参数清单；断言 resize 只增不减、且没有新增 filler token。
+  fix: 待定（issue open，2026-12-11；期望仅在新 token 超出已有行时扩容，否则保持原模型与 tokenizer）
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8926
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'huggingface/trl #8926（2026-12-11，open，main 125624d3d，PyTorch 2.13.0，transformers 5.19.0.dev0，PEFT 0.21.0，H100）。trl/trainer/chat_template_utils.py 的 clone_chat_template 在设置 chat_template_path 时把 embedding resize 到 len(tokenizer.vocab) 向上取 64 的倍数；Qwen2.5-0.5B 的 embedding 有 151936 行而词表 151665，Instruct 模板不需要新 token，但 resize 把它缩到 151680 行，随后又往 tokenizer 补 15 个 <extra_id_N> filler 对齐。trl/trainer/sft_trainer.py 的新 token 处理把这些 filler 当成新 token，使其可训练并把 lm_head 加入 modules_to_save。复现：Qwen2.5-0.5B + LoraConfig()，chat_template_path=None 时可训练参数 540,672（0.1093%）、embedding 151936 行；chat_template_path=Qwen/Qwen2.5-0.5B-Instruct 时 embedding 151680 行、可训练参数 136,459,392（21.6512%），adapter 携带完整 lm_head，模型形状改变。任何 embedding 行数大于词表的 base 模型（Qwen2.5 系常见）都会命中。期望：源模板不新增 token 或新 token 能放进已有行时，模型与 tokenizer 保持原样，resize 只允许扩容。'
+  source: 'huggingface/trl issue #8926（open，2026-12-11，含最小复现与参数计数）：https://github.com/huggingface/trl/issues/8926'
+  behavior: 用 base 模型 + 它自己的 instruct 模板做 LoRA SFT 时，只要 base 的 embedding 行数比 tokenizer 词表多（Qwen2.5 系常见），chat_template_path 会把 embedding 缩小到 64 的倍数，再往 tokenizer 塞 15 个 <extra_id_N> filler；SFTTrainer 把这些 filler 当新 token，于是 LoRA 意外训练整个 lm_head（可训练参数从 54 万涨到 1.36 亿），adapter 里带着完整输出头，模型形状也变了。训练不报错、loss 正常，但显存、ckpt 体积和预期完全不同。
+  trigger_surface: trl SFTTrainer + peft LoRA；chat_template_path 指向同族 instruct 模型；base 模型 embedding 行数大于 tokenizer 词表（带 padding 的 Qwen2.5 等）
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

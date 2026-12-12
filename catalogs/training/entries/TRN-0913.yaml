@@ -1,0 +1,52 @@
+id: TRN-0913
+legacy_ids: []
+slug: mindspeed_llm_gptdataset_mask_reuse_padding_pollution
+aliases: []
+title: GPTDataset 复用掩码被 padding 污染，样本依赖访问顺序
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 数据管线
+    stack: mindspeed-llm
+    component: GPTDataset loss_mask 缓冲复用
+  behavior: GPTDataset 复用同一块 loss_mask 缓冲，逐样本 padding 直接写入；前序样本的 padding 残留到后续样本，使同一样本的结果依赖它在 batch 中的访问顺序。
+effect:
+  objects:
+  - 训练样本流
+  - 训练信号
+  detail: DeepSeek-V4 进程恢复重放步 32/32 份 batch 的 loss_mask 与基线不同；隔离掩码后 forward/local loss 差异从 32/32 降到 2/32，剩余差异来自 expert_bias。
+  visibility: 静默错误
+mitigation:
+  detect: 固定样本集合按不同访问顺序重放，逐样本比较 loss_mask；检查 padding 是否写入复用的掩码缓冲而非每样本新分配。
+  fix: 待定（issue open，2026-12-11；已定位到逐样本 padding 写入复用掩码，未见修复 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/MindSpeed-LLM/issues/2018
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'Ascend/MindSpeed-LLM #2018（2026-12-11，open）的并列发现之一。DeepSeek-V4 双机 16×950DT、BF16、TP1/PP1/CP1/EP8、seq_len 4096、global batch 32、seed 1234，从第 6 步向第 7 步恢复 rank 8 后，与同软件/数据/种子的无故障基线逐 rank、逐 microbatch 对比，原配置的首个重放步 32/32 份 batch 均出现 loss_mask 差异。定位为逐样本 padding 写入了 GPTDataset 复用的掩码缓冲：同一块 mask 在处理不同样本时被复用，前一个样本的 padding 位置残留下来，导致同一样本的结果取决于它在 batch 中的访问顺序（前一访问者不同，mask 就不同）。把掩码隔离（每样本独立）后，输入完全一致，forward 和 local loss 的差异从 32/32 降到 2/32，剩余 2 份来自恢复 rank 的 expert_bias 为零（另见独立条目）。issue 未给出修复 PR，也未给出该掩码污染单独造成的 loss 数值影响；本条只登记已由隔离实验确认的机制。'
+  source: 'Ascend/MindSpeed-LLM issue #2018（open，2026-12-11，含 32/32 掩码差异与隔离实验）：https://gitcode.com/Ascend/MindSpeed-LLM/issues/2018'
+  behavior: 同一份数据在重放或恢复后拿到的 loss_mask 会和基线不一样：GPTDataset 复用了掩码缓冲，逐样本 padding 直接写进去，前面的样本留下的 padding 会污染后面的样本，导致同一个样本的 loss 取决于它前面的访问顺序。32 份重放 batch 全部中招，loss 与梯度建立在不一致的掩码上，训练本身不报错；只有逐样本对拍输入掩码或按不同顺序重放才能发现。
+  trigger_surface: MindSpeed-LLM GPTDataset；变长样本 + padding；复用 loss_mask 缓冲；进程恢复/重放或任意改变样本访问顺序的场景
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

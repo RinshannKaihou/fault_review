@@ -1,0 +1,54 @@
+id: TRN-0910
+legacy_ids: []
+slug: msswift_megatron_rng_shard_dp_cp_collapse
+aliases: []
+title: ms-swift Megatron ckpt 按 DP×CP 折叠 RNG 状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: ms-swift
+    component: _get_rng_state 分片
+  behavior: 非 FSDP MCore ckpt 把 rng_state 包成 (PP,TP) ShardedObject，replica_id 含 CP；所有 DP×CP rank 被当副本，存档丢弃其余 RNG，恢复时全被 rank0 覆盖。
+effect:
+  objects:
+  - 训练样本流
+  - 训练轨迹
+  detail: 32×B300 TP1/PP1/CP4/DP8 恢复首步 grad_norm +1.519、max|Δloss| 6.89e-4（8×H800）；dp_cp_rank>0 的 RNG 被 rank0 覆盖，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 恢复前后逐 rank 比较 CUDA RNG state；CP>1 或变长 packing、开 --save_rng/--load_rng 时对拍恢复步 loss/grad_norm。
+  fix: issue 作者给出向后兼容修复：rng_state 按 (PP,TP,DP×CP) 三维分片、replica_id=0，并在 common.pt 记录 swift_rng_sharding/dp_size/cp_size；未核实是否合入（issue open）。
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10767
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'modelscope/ms-swift #10767（2026-12-11，open，main，Megatron-Core 0.22.0，PyTorch 2.8/2.11，8×H800 与 32×B300）。swift/megatron/utils/megatron_lm_utils._get_rng_state 对非 FSDP 的 MCore 分布式 checkpoint 把 rng_state 包成 2D (PP,TP) ShardedObject，replica_id=mpu.get_data_parallel_rank(with_context_parallel=True)。data_parallel_random_init=False（默认）时同一 (PP,TP) 切片内各 rank 初值相同，但训练中不同 DP×CP rank 的随机抽样次数会分叉（多模态 ViT nn.Dropout、变长 packing、CP>1、MoE 路由）。把所有 DP×CP rank 标成 replica 会在保存时丢弃 DP×CP-1 份状态，恢复时全部映射到 dp_cp_rank=0 的快照；data_parallel_random_init=True 时 all_gather_object 又只跨 DP group、排除 CP，cp_rank>0 仍被丢，还多付 O(DP) 通信。复现：32×B300、TP=1/PP=1/CP=4/DP=8，保存第 N 步并从 N 恢复 N+1..N+4，与不间断训练比较：所有 dp_cp_rank>0 被 rank0 覆盖，8×H800 上 max|Δloss|=6.89e-4，32×B300 上首步 grad_norm +1.519。issue 附向后兼容修复：3D (PP,TP,DP×CP) 分片、replica_id=0、common.pt 记录 swift_rng_sharding/dp_cp 与 dp/cp size，保留旧 2D checkpoint 加载路径。'
+  source: 'modelscope/ms-swift issue #10767（open，2026-12-11，含 8×H800 与 32×B300 实测）：https://github.com/modelscope/ms-swift/issues/10767'
+  behavior: Megatron 多模态 MoE SFT 在 CP>1 或变长 packing 下开 --save_rng/--load_rng，断点恢复后所有 dp_cp_rank>0 的 rank 不再用自己的 RNG 状态，而是被统一覆盖成 dp_cp_rank=0 的；首个恢复步 grad_norm 突然抬高约 1.5，loss 与不间断训练差 6.9e-4，之后轨迹继续偏离。没有报错或告警，只有逐 rank 比较 RNG state 或对拍 loss/grad_norm 才能发现。
+  trigger_surface: ms-swift Megatron 训练；非 FSDP MCore ckpt；DP×CP>1；--save_rng/--load_rng；随机抽样次数逐 rank 分叉（多模态 ViT dropout、变长 packing、CP>1、MoE 路由）
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - effect

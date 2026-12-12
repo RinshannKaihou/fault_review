@@ -1,0 +1,54 @@
+id: TRN-0914
+legacy_ids: []
+slug: npu_patch_fixed_indexer_te_suffix_oob
+aliases: []
+title: import 顺序触发 TE 后缀参数越界读，fp8 GEMM 静默错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: patch_fixed_indexer
+  behavior: import torch_npu._inductor 会激活 default 后端并 patch 掉 _fixed_indexer 的 sz!=1 优化；TE 把 1 元素 scale 当 2D 后缀参数越界读。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: 950DT/torch 2.15/torch_npu git1634501：先 import torch_npu._inductor.config 后，_scaled_mm tensorwise scale maxdiff 5.9~7.2；不 import 则 0.0。
+  visibility: 静默错误
+mitigation:
+  detect: 对 fp8 _scaled_mm 的 tensorwise scale 路径与 eager/AclNN 对拍；分别在 import 与不 import torch_npu._inductor 两种顺序下编译。
+  fix: issue 给出 !51367 缓解：adjust_kernel_inputs 把 tensorwise scale expand 成 [m,n] stride-0 视图，两种 import 顺序 maxdiff 0.0；另建议恢复上游 _fixed_indexer 或收窄 patch 到 store 路径。未核实合入状态。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6788
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'Ascend/pytorch #6788（2026-12-11，open）。环境：950DT、torch 2.15、torch_npu git1634501、triton-ascend 3.6。torch_npu/_inductor/__init__.py 在 import 时就调用 _load_backend()，因此 from torch_npu._inductor.config import is_ascend950 这类 import 会先激活 default Triton 后端并执行 torch_npu/_inductor/codegen/ir.py::patch_fixed_indexer。该 patch 删掉上游 torch._inductor.ir._fixed_indexer 的 if sz != 1 优化，本意是让模板输出 store 在 N=1 时走 xindex 连续路径；但 ScaledMMConfigMixin.adjust_kernel_inputs 把 tensorwise scale reshape 成 [1,1]（stride [1,1]），模板 epilogue 用 make_loader()(idx_m, idx_n) 生成后缀 load，于是 load 地址变成 idx_m+idx_n，越界读 1 元素 buffer。复现：import torch_npu 后 import torch_npu._inductor.config，再 torch.compile(fn, options={''npu_backend'':''triton_experimental''}) 编译 aten._scaled_mm（fp8、tensorwise scale），除 [0,0] 外全部静默错值，maxdiff 5.9~7.2；不 import 该包 maxdiff 0.0；基线走 AclNN 时 maxdiff 0.03125（bf16 ulp）。影响面：凡 TE 模板中 size 全 1 的后缀参数且 epilogue 按 2D block index 取址的算子都可能中招。缓解 !51367 把 tensorwise scale expand 成 [m,n] stride 全 0 的零拷贝视图，后缀取址恒为 in_ptr+0，两种 import 顺序均 maxdiff 0.0。'
+  source: 'Ascend/pytorch issue #6788（open，2026-12-11，含 import 顺序对照与 !51367 缓解）：https://gitcode.com/Ascend/pytorch/issues/6788'
+  behavior: 用 TE 后端编译 fp8 aten._scaled_mm 时，只要在编译前 import 过 torch_npu._inductor（例如 from torch_npu._inductor.config import is_ascend950），1 元素的 tensorwise scale 就会被当成 2D 后缀参数按 idx_m+idx_n 越界读，除 [0,0] 外结果全错，maxdiff 5.9~7.2；不 import 这个包则完全正确。没有报错或越界告警，同一个模型换个 import 顺序数值就变，很适合被误判为随机精度问题。
+  trigger_surface: torch_npu + triton_experimental（TE）后端；aten._scaled_mm fp8 + tensorwise scale；编译前 import torch_npu._inductor；950DT/torch 2.15/triton-ascend 3.6
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

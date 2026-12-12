@@ -1,0 +1,54 @@
+id: INF-2784
+legacy_ids: []
+slug: vllm_sampler_tied_logits_backend_divergence
+aliases: []
+title: 采样后端对并列 logits 截断语义不一致
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm
+    component: top-k/top-p 三实现
+  behavior: Triton 在 cut 处恰保留 k 个、并列按 token ID 取小；PyTorch 保留全部并列 token；FlashInfer 对 top-k 与 top-p 保留全部并列。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: bf16 logits 在截断处并列时，是否启用 MTP/EAGLE 或批内是否有一个 greedy/seed/processed-logprobs 请求会切换实现，从而改变采样分布；同请求输出随批邻居变化
+  visibility: 不可复现
+mitigation:
+  detect: 构造第 k 名与后续并列的 logits，分别走 apply_top_k_top_p_triton、_pytorch、flashinfer_sample，比较保留集合；再在同一 batch 混入 greedy 请求复测
+  fix: 待定（issue open，2026-12-09；#62379 只统一 PyTorch fallback，FlashInfer 默认 CUDA 路径未覆盖）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/73149
+  kind: github_issue
+relations: []
+original:
+  mechanism: GB300：vLLM 0.34.1rc1.dev912+g3b3ffc977、FlashInfer 0.7.6.post1、torch 2.14.0+cu132；B200：vLLM 70d00f8b31、FlashInfer 0.7.4、torch 2.14.0+cu130；相关代码在 main 7eef24fee4（2026-12-09）未变。vLLM 有三套 top-k/top-p：Triton apply_top_k_top_p_triton 在 cut 处恰好保留 k 个、并列按 token ID 取小；PyTorch apply_top_k_top_p_pytorch 保留全部并列 token；FlashInfer flashinfer_sample 对 top-k 与 top-p 都保留全部并列。#62379 只把 PyTorch fallback 统一到 Triton 规则，FlashInfer 未覆盖，而它是无 spec decode 时默认 CUDA 随机采样路径。具体走哪套取决于用户不能控制的条件：spec decoding 下拒绝采样总用 Triton；无 spec 时只有 fused_sampler_eligible 对整批成立才用 FlashInfer，一个 greedy、一个带 seed 或一个要 processed logprobs 的请求就把整批切到 Triton。LM head 输出 bf16 只有 8 位尾数，截断处并列很常见。复现脚本构造第 19–23 名并列与 top-p 落在并列组内的两组 logits，比较三套实现的保留集合。
+  source: 来源：GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/73149 （open，2026-12-09，含三实现对照表与复现脚本）
+  behavior: 在 bf16 模型上做 top-k/top-p 随机采样时，只要截断位置出现并列 logits，同一请求的输出分布会随实现切换而变：开 MTP/EAGLE 走 Triton 拒绝采样，关掉走 FlashInfer 默认路径；同一个 batch 里只要混入一个 greedy、带 seed 或要 processed logprobs 的请求，整批都会切到 Triton。结果是开/关推测解码本应无损却改变答案，请求的随机性还取决于同批邻居。
+  trigger_surface: vLLM 0.34.1rc1/0.35 附近、bf16 LM head、top-k/top-p 随机采样、截断处并列 logits；MTP/EAGLE 或批内 greedy/seed/processed-logprobs 触发实现切换
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现
+    rewritten:
+    - behavior

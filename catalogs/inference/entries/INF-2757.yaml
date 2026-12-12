@@ -1,0 +1,68 @@
+id: INF-2757
+legacy_ids: []
+slug: arch22_gate_ops_naive_softplus_numeric_instability
+aliases: []
+title: arch22 门控算子朴素 softplus 致状态清零/不衰减
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: KDA/GDN 门控 kernel
+  behavior: RecurrentKda useGateInKernel=true/safeGate=false、FusedGdnGating arch22 rowsPerIter_>1分支朴素softplus：大负exp加1舍入致Ln=0，大正x溢出。
+effect:
+  objects:
+  - 数值结果
+  - KV状态
+  - 隐状态
+  detail: A2/910B3：raw gate=100 时衰减系数应 0.9955、实测 0（历史状态全清）；raw gate=-20 时应 0.3679、实测 1（完全不衰减）。FusedGdnGating a=-20,aLog=20 时非零门控 g 应约 -1、实测 0；均无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对 RecurrentKda/FusedGdnGating 构造 raw gate 跨 -20/100 的有限输入，用 FP64 的 log1p(exp(x)) 公式作参考，检查衰减系数与门控输出；同时覆盖单行/多行批次。
+  fix: issue 给出源码定位（arch22 kernel 直接 Exp→Adds 1.0→Ln）与改用 log1p/稳定 softplus 的方向；未见修复 PR，未核实发布版本。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-10'
+remarks: 与 INF-1567 共享“朴素 softplus(log(1+exp)) 在极值区丢值/溢出”的具体机制；触发差异：INF-1567 是 arch35 MoeGatingTopK normType=2，本条是 arch22 RecurrentKda 状态门控与 FusedGdnGating 输出门控。
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9565
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/issues/9648
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-1567
+- kind: cross
+  target: TRN-0896
+pattern: PAT-INF-0232
+original:
+  mechanism: cann/ops-transformer arch22 内核两个算子共用朴素 softplus：RecurrentKda 在 useGateInKernel=true、safeGate=false 分支直接计算 log(1+exp(raw_gate))（源码 596f80d505f846c2caff0c783ddfd7bc3517d1a8，Ascend910B3/CANN 9.3.0 20261021 weekly）；FusedGdnGating 在 arch22 的 rowsPerIter_>1 等分支同样走 Exp→Adds(1.0f)→Ln（源码 2ce2ae2511347efe274e5d17025534f727fafc2d）。x 为大负数时 exp(x) 小于 1 附近 FP32 半个 ULP，加 1 后被舍入成 1，Ln 得 0，随后乘 exp(aLog) 也无法恢复；x 为大正数时 exp(x) 溢出为 Inf。RecurrentKda 的 raw=100、A_log=-10 时正确衰减系数 0.9954702972，实测 finalState 与 attnOut 均为 0；raw=-20、A_log=20 时正确 0.3678794416，实测均为 1。FusedGdnGating a=-20、aLog=20、dtBias=0、beta=1、threshold=20 时正确 g≈-0.999999998969，实测 -0；a=-15、aLog=15 时正确 -0.999999847049，实测 -1.169091344（24/24 次超差），而 sigmoid 输出 60/60 正确。
+  source: 2026-12-10 每日扫描。GitCode cann/ops-transformer issues https://gitcode.com/cann/ops-transformer/issues/9565 与 https://gitcode.com/cann/ops-transformer/issues/9648 （均 open，2026-12-08/2026-12-10，含最小用例与 FP64 参考对照）
+  behavior: 在 A2/910B 上用 RecurrentKda 或 FusedGdnGating 做长序列状态更新/门控时，输入都是有限值，但门控会算成完全错误的值：raw gate=100 时本应保留 99.55% 历史状态，实际把状态全部清零；raw gate=-20 时本应只保留 36.79%，实际完全不衰减。FusedGdnGating 在 a=-20、aLog=20 时本应输出约 -1 的非零门控，实际输出 0；a=-15 时输出 -1.169 而不是 -1。算子返回成功、没有 NaN/Inf 报错，只有和 FP64 参考比对才能发现，训练/推理中的状态记忆会静默丢失。
+  trigger_surface: arch22（Ascend910B3）+ RecurrentKda useGateInKernel=true/safeGate=false + 大正/大负 raw gate；FusedGdnGating arch22 负数 softplus 分支 + 较大 aLog。
+  discovery: 2026-12-10 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-10'
+  updates:
+  - date: '2026-12-11'
+    fields:
+    - relations
+  - date: '2026-12-11'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
