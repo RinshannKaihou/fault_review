@@ -124,8 +124,13 @@ def bm25_payload(entries):
     bm = BM25().fit([tokenize(bm25_text(e)) for e in entries])
     postings = {}
     for i, counts in enumerate(bm.tf):
+        # A term describing the subject is stronger evidence than the same
+        # term in a comparison. One extra vote at most, before BM25 saturation;
+        # preserve vocabulary, document frequencies and length normalization.
+        fields = entries[i]["fields"]
+        subject = set(tokenize("\n".join(fields.get(k) or "" for k in ("title", "cause_behavior"))))
         for term, n in counts.items():
-            postings.setdefault(term, []).extend((i, n))
+            postings.setdefault(term, []).extend((i, n + int(term in subject)))
     return {"tokenizer": TOKENIZER, "k1": bm.k1, "b": bm.b, "n": bm.n_docs,
             "avgdl": bm.avgdl, "dl": bm.dl, "postings": postings}
 

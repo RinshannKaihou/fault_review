@@ -632,44 +632,90 @@ def run_worktree_gates(wt_dir: Path, lexical_only: bool = False) -> dict[str, An
 def find_candidate_culprits(
     gate_res: dict[str, Any],
     added_keys: set[tuple[str, str]],
+    root: Path = DEFAULT_RAG_ROOT,
+    *,
+    evidence: dict | None = None,
 ) -> list[tuple[tuple[str, str], str]]:
-    """Identify newly added entries appearing in top_10 of any failing per-case query."""
-    culprits: list[tuple[tuple[str, str], str]] = []
-    seen: set[tuple[str, str]] = set()
-    failures = gate_res.get("failures") or []
-    failed_case_ids: set[str] = set()
-    for f in failures:
-        m = re.search(r"\b((?:indy|bench)-[A-Za-z0-9_-]+|[a-z0-9-]+-\d{3})\s+dropped out of", f)
-        if m:
-            failed_case_ids.add(m.group(1))
-
-    reports_to_scan: list[dict[str, Any]] = []
-    if gate_res.get("cli_indy"):
-        reports_to_scan.append(gate_res["cli_indy"])
-    if gate_res.get("cli_bench"):
-        reports_to_scan.append(gate_res["cli_bench"])
-    if isinstance(gate_res.get("web"), dict):
-        for rep in gate_res["web"].values():
-            if isinstance(rep, dict) and "cases" in rep:
-                reports_to_scan.append(rep)
-
-    for rep in reports_to_scan:
-        for row in rep.get("cases", []):
-            cid = row.get("case_id", "")
-            if failed_case_ids:
-                if cid not in failed_case_ids:
+    """Only consider new competitors ahead of a regressed gold in the failing gate."""
+    suspects = {}
+    for failure in gate_res.get("failures", []):
+        web = re.fullmatch(r"web: (?:WEB QUALITY GATE: )?(bench|indy)/(bm25|hybrid): (.+)", failure)
+        cli = re.fullmatch(r"cli/(bench|indy): (.+)", failure)
+        if web:
+            suite, tier, reason = web.groups()
+            label = f"{suite}_{tier}"
+            report = (gate_res.get("web") or {}).get(label)
+            baseline = root / "web" / "eval" / "baselines" / f"{label}.json"
+        elif cli:
+            suite, reason = cli.groups()
+            label = f"cli_{suite}"
+            report = gate_res.get(label)
+            baseline = root / "eval" / ("baseline.json" if suite == "bench" else "baseline_indy.json")
+        else:
+            continue
+        if not report:
+            continue
+        dropped = re.fullmatch(r"(\S+) dropped out of (recall_at_5|recall_at_10)", reason)
+        regression = re.match(r"(mrr_at_10|ndcg_at_10|recall_at_5|recall_at_10) regressed by ", reason)
+        if dropped and suite == "indy":
+            case_id, metric = dropped.groups()
+            previous = {case_id: 1.0}
+        elif regression and suite == "bench" and baseline.is_file():
+            metric = regression.group(1)
+            previous = {row["case_id"]: row["metrics"][metric]
+                        for row in json.loads(baseline.read_text(encoding="utf-8"))["cases"]}
+        else:
+            continue  # Don't attribute infrastructure errors, floors or unknown gates.
+        for row in report.get("cases", []):
+            cid = row["case_id"]
+            value = row["metrics"].get(metric)
+            if cid not in previous or value is None or value >= previous[cid]:
+                continue
+            gold = row.get("relevant", [])
+            ranked = row["top_10"]
+            cutoff = 5 if metric == "recall_at_5" else 10
+            positions = [i for i, pair in enumerate(ranked) if pair in gold]
+            if positions and (metric == "mrr_at_10" or len(positions) == len(gold)):
+                cutoff = min(cutoff, positions[0] if metric == "mrr_at_10" else positions[-1])
+            for pair in ranked[:cutoff]:
+                key = tuple(pair)
+                if pair in gold or key not in added_keys:
                     continue
-            else:
-                m_row = row.get("metrics") or {}
-                if m_row.get("recall_at_5", 1.0) >= 1.0 and m_row.get("recall_at_10", 1.0) >= 1.0:
-                    continue
-            for pair in row.get("top_10", []):
-                if isinstance(pair, (list, tuple)) and len(pair) == 2:
-                    key = (str(pair[0]), str(pair[1]))
-                    if key in added_keys and key not in seen:
-                        seen.add(key)
-                        culprits.append((key, cid))
-    return culprits
+                suspects.setdefault(key, cid)
+                if evidence is not None:
+                    evidence.setdefault(key, []).append({
+                        "case_id": cid, "surface": "web" if web else "cli", "report": label, "suite": suite,
+                        "metric": metric, "baseline": previous[cid], "before": value,
+                    })
+    return list(suspects.items())
+
+
+def try_single_quarantine(stage_stats, gate_res, root, trial):
+    """Test at most three independent omissions. Never publish a failed trial."""
+    added = {(r, eid) for r in REPOS for eid in stage_stats["added_ids"][r]}
+    evidence = {}
+    suspects = find_candidate_culprits(gate_res, added, root, evidence=evidence)
+    for key, _ in suspects[:3]:
+        stats, result = trial(key)
+        if not result["passed"]:
+            continue
+        confirmed = []
+        for clue in evidence[key]:
+            reports = result.get("web") if clue["surface"] == "web" else result
+            report = (reports or {}).get(clue["report"]) or {}
+            row = next((r for r in report.get("cases", []) if r["case_id"] == clue["case_id"]), None)
+            if row and row["metrics"][clue["metric"]] > clue["before"]:
+                confirmed.append({**clue, "after": row["metrics"][clue["metric"]]})
+        if confirmed:
+            cid, suite = confirmed[0]["case_id"], confirmed[0]["suite"]
+            # Exemptions apply only to the primary case, not every improved case.
+            surfaces = {e["surface"] for e in confirmed if e["case_id"] == cid and e["suite"] == suite}
+            return stats, result, {
+                "repo": key[0], "entry_id": key[1], "case_id": cid,
+                "gate_surfaces": sorted(surfaces), "suite": suite, "evidence": confirmed,
+                "gate_failure_snapshot": gate_res["failures"],
+            }
+    return stage_stats, gate_res, None
 
 
 def measure_single_channel_ranks(root_dir: Path, case: dict[str, Any]) -> dict[str, int | None]:
@@ -1258,7 +1304,7 @@ def _run_sync_locked(
             for h_item in qa_idle["tier2_items"]:
                 _, created = upsert_human_item(human_store, h_item)
                 new_h += int(created)
-            if new_h:
+            if new_h and not args.dry_run:
                 save_pending_human(rag_root, human_store)
             pend_cnt = len(stage_stats["excluded_pending"]["inference"]) + len(stage_stats["excluded_pending"]["training"])
             open_h = sum(1 for x in human_store["items"] if x.get("status") == "open")
@@ -1271,79 +1317,40 @@ def _run_sync_locked(
         newly_quarantined: list[dict[str, Any]] = []
 
         if not gate_res["passed"] and not args.lexical_only:
-            added_keys = {
-                (r, eid) for r in REPOS for eid in stage_stats["added_ids"][r]
-            }
-            trial_quarantined = {r: set(quarantined[r]) for r in REPOS}
-            initial_failures = list(gate_res.get("failures") or [])
-
-            for _round in range(3):
-                cands = find_candidate_culprits(gate_res, added_keys)
-                new_cands = [(k, cid) for (k, cid) in cands if k[1] not in trial_quarantined[k[0]]]
-                if not new_cands:
-                    break
-                # Quarantine the highest-priority candidate culprit(s) from this round
-                for (c_repo, c_id), cid in new_cands:
-                    trial_quarantined[c_repo].add(c_id)
-                    surfaces = []
-                    if any(f.startswith("cli/") and cid in f for f in gate_res.get("failures", [])):
-                        surfaces.append("cli")
-                    if any(f.startswith("web:") and cid in f for f in gate_res.get("failures", [])):
-                        surfaces.append("web")
-                    newly_quarantined.append({
-                        "repo": c_repo,
-                        "entry_id": c_id,
-                        "case_id": cid,
-                        "gate_surfaces": surfaces or ["cli"],
-                    })
-
-                # Reset worktree catalogs to HEAD cleanly and re-stage without culprits
+            def trial(key):
+                # Always start from HEAD plus the existing approved exclusions.
+                # A failed probe must not influence later probes, tickets or publication.
+                excluded = {r: set(quarantined[r]) for r in REPOS}
+                excluded[key[0]].add(key[1])
                 git(wt_dir, "checkout", "--quiet", "HEAD", "--", "catalogs")
                 git(wt_dir, "clean", "-fdq", "--", "catalogs")
-                stage_stats = stage_catalogs(
-                    src_inf=src_inf,
-                    src_tr=src_tr,
-                    baseline_catalogs=rag_root / "catalogs",
-                    dst_catalogs=wt_dir / "catalogs",
-                    quarantined=trial_quarantined,
+                stats = stage_catalogs(
+                    src_inf=src_inf, src_tr=src_tr, baseline_catalogs=rag_root / "catalogs",
+                    dst_catalogs=wt_dir / "catalogs", quarantined=excluded,
                 )
-                gate_res = run_worktree_gates(wt_dir, lexical_only=args.lexical_only)
-                if gate_res["passed"]:
-                    # Record quarantined culprits with single-channel rank diagnostics
-                    indy_cases_map = {
-                        c["case_id"]: c
-                        for c in (
-                            json.loads(ln)
-                            for ln in (rag_root / "eval" / "indy_cases.jsonl").read_text(encoding="utf-8").splitlines()
-                            if ln.strip()
-                        )
-                    }
-                    for q_info in newly_quarantined:
-                        cid = q_info["case_id"]
-                        case_obj = indy_cases_map.get(cid)
-                        before_ranks = measure_single_channel_ranks(rag_root, case_obj) if case_obj else {}
-                        item_id = f"quarantine-{q_info['repo']}-{q_info['entry_id']}-{cid}"
-                        upsert_human_item(human_store, {
-                            "item_id": item_id,
-                            "tier": 3,
-                            "kind": "gate_quarantined_entry",
-                            "repo": q_info["repo"],
-                            "entry_id": q_info["entry_id"],
-                            "case_id": cid,
-                            "gate_surfaces": q_info["gate_surfaces"],
-                            "pre_sync_ranks": before_ranks,
-                            "gate_failure_snapshot": initial_failures,
-                            "summary": (
-                                f"新条目 {q_info['repo']} {q_info['entry_id']} 导致评测题 {cid} 掉出阈值，已自动单条隔离；"
-                                f"其余无冲突条目照常发布"
-                            ),
-                            "suggested_command": (
-                                f"/usr/bin/python3 /workspace/RAG/fault_review/scripts/rag_auto_sync.py "
-                                f"resolve {item_id} --action approve_exemption --reason '<确认原因>'"
-                            ),
-                        })
+                return stats, run_worktree_gates(wt_dir)
+
+            stage_stats, gate_res, item = try_single_quarantine(stage_stats, gate_res, wt_dir, trial)
+            if item:
+                newly_quarantined.append(item)
+                cid = item["case_id"]
+                eid = item["entry_id"]
+                item_id = f"quarantine-{item['repo']}-{eid}-{cid}"
+                cases_file = "indy_cases.jsonl" if item["suite"] == "indy" else "cases.jsonl"
+                cases = (json.loads(line) for line in (wt_dir / "eval" / cases_file).read_text(
+                    encoding="utf-8").splitlines() if line.strip())
+                case = next(c for c in cases if c["case_id"] == cid)
+                upsert_human_item(human_store, {
+                    **item, "item_id": item_id, "tier": 3, "kind": "gate_quarantined_entry",
+                    "pre_sync_ranks": measure_single_channel_ranks(rag_root, case),
+                    "summary": f"单独隔离 {eid} 后 {cid} 指标改善，全部门禁通过；请复核该条目。",
+                    "suggested_command": (
+                        f"/usr/bin/python3 /workspace/RAG/fault_review/scripts/rag_auto_sync.py "
+                        f"resolve {item_id} --action unquarantine"
+                    ),
+                })
+                if not args.dry_run:
                     save_pending_human(rag_root, human_store)
-                    break
 
         # If gates STILL fail -> non-destructive circuit-break
         if not gate_res["passed"]:
@@ -1358,17 +1365,23 @@ def _run_sync_locked(
                 "modified_ids": stage_stats["modified_ids"],
                 "summary": f"RAG 同步门禁未通过（{'; '.join(gate_res['failures'][:3])}），已无损熔断保留上一版健康索引",
             })
-            save_pending_human(rag_root, human_store)
+            if not args.dry_run:
+                save_pending_human(rag_root, human_store)
+            ticket = "预演未写入工单" if args.dry_run else f"落盘工单：{rag_root / 'data' / 'pending_human.json'} ({cb_id})"
             print(
                 f"⚠️ RAG 每日同步熔断（{day}）：门禁拦截，正式库与线上索引保持不变。\n"
                 f"  拦截原因：{'；'.join(gate_res['failures'][:4])}\n"
-                f"  落盘工单：{rag_root / 'data' / 'pending_human.json'} ({cb_id})"
+                f"  {ticket}"
             )
             return 0
 
         # Re-check whether anything remains to sync after any culprit quarantine
         diff_after = git(wt_dir, "status", "--porcelain", "-uall", "--", "catalogs/inference", "catalogs/training")
         if not diff_after.stdout.strip() and not args.force:
+            if args.dry_run:
+                print(f"🧪 [DRY-RUN] RAG 同步预演（{day}）：拟单条隔离 {len(newly_quarantined)} 条新条目，"
+                      "其余无新增变更；未写入工单。")
+                return 0
             print(
                 f"⚠️ RAG 每日同步（{day}）：待同步的 {len(newly_quarantined)} 条新条目因触发门禁已单条隔离，"
                 f"其余无新增变更；工单见 {rag_root / 'data' / 'pending_human.json'}"
@@ -1528,6 +1541,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     if args.action == "approve_exemption":
         if target.get("kind") != "gate_quarantined_entry":
             sys.stderr.write("approve_exemption applies only to gate_quarantined_entry items\n")
+            return 1
+        if target.get("suite") == "bench":
+            sys.stderr.write("bench uses aggregate thresholds; per-case exemptions do not apply\n")
             return 1
         if not args.reason or not args.reason.strip():
             sys.stderr.write("approve_exemption requires --reason explaining the owner-accepted regression\n")

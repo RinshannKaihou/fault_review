@@ -125,6 +125,9 @@ slice。**bench 用聚合口径**：R@5/R@10 不得低于基线，MRR/nDCG 容�
 
 ### 每日自动同步与异步工单处理（`data/pending_human.json`）
 
+- Web BM25 仅对全文中已有且在标题或结构化原因（`cause_behavior`）出现的词增加一次词频，不改变文档长度、词表或 CLI 索引。
+- 自动隔离只分析失败端、套件和检索模式。bench 对照对应固定基线逐题检查失败指标（含召回未变的排名下降），indy 只检查明确失守的题；不从 heldout、通过的模式或系统异常归因。最多独立试排除 3 个新增竞争项，每次只排除一个；必须该题指标改善且所有门禁通过才隔离，否则保留原始候选变更清单并熔断。工单 `evidence` 记录基线、试排除前后指标。bench 不适用逐题豁免；修复后经用户确认再 `unquarantine`。
+
 Hermes `third` 每日 `03:30 UTC` 运行 `scripts/rag_auto_sync.py sync`：
 - **第一档（低风险编目瑕疵）**：口语症状盲测未进 Top-10、疑似漏标 `var`/`cross` 或 `effect.objects` 因果逆序，自动写入 `/root/.hermes/profiles/third/cache/rag_feedback/{inference,training}_todo.jsonl` 交次日扫描任务回访自动闭环（单签名最多派发 1 次）。
 - **第二/三档（需人工裁决）**：单条挤占门禁被自动隔离的新条目（`gate_quarantined_entry`）、疑似实质重复需确认 `merge`（`suspected_duplicate`）、滞留 ≥2 天的 `pending_audit`（`stuck_pending_audit`）以及非单条门禁熔断（`gate_circuit_break`），均持久化在 `data/pending_human.json`。用户在飞书或 CLI 要求处理挂起项时，先跑 `python3 scripts/rag_auto_sync.py status` 阅读单路排名证据与冲突详情，经用户确认后用 `python3 scripts/rag_auto_sync.py resolve` 执行，不得未经用户确认擅自执行 `approve_exemption`。

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -10,7 +11,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -169,6 +172,121 @@ class RagAutoSyncTests(unittest.TestCase):
         }
         culprits = RAS.find_candidate_culprits(gate_res, added)
         self.assertEqual(culprits, [(("inference", "INF-2599"), "indy-025")])
+
+    def test_aggregate_loss_uses_failed_tier_and_only_new_entries_above_gold(self):
+        gold = ['inference', 'INF-0888']
+        new = ['inference', 'INF-2799']
+        other = ['inference', 'INF-2793']
+        row = dict(case_id='inf-bf16-rope-precision-007', relevant=[gold],
+                   metrics=dict(recall_at_5=1., recall_at_10=1., mrr_at_10=.5),
+                   top_10=[new, gold, other])
+        noise = dict(row, top_10=[other, gold], metrics=dict(recall_at_5=0., mrr_at_10=.5))
+        result = {'failures': ['web: WEB QUALITY GATE: bench/bm25: mrr_at_10 regressed by 0.030093 (limit 0.020000)'],
+                  'web': {'bench_bm25': {'cases': [row]}, 'bench_hybrid': {'cases': [noise]},
+                          'heldout_bm25': {'cases': [noise]}}, 'cli_bench': {'cases': [noise]}}
+        added = {tuple(new), tuple(other)}
+        self.assertEqual(RAS.find_candidate_culprits(result, added), [(tuple(new), row['case_id'])])
+        row.update(metrics=dict(recall_at_5=1., recall_at_10=1., mrr_at_10=1.))
+        self.assertEqual(RAS.find_candidate_culprits(result, added), [])
+        result['failures'] = ['topology: unknown term']
+        self.assertEqual(RAS.find_candidate_culprits(result, added), [])
+
+    def test_quarantine_requires_isolated_recovery_and_preserves_original_on_failure(self):
+        first, second = ('training', 'TRN-9000'), ('training', 'TRN-9001')
+        row = dict(case_id='indy-001', relevant=[['training', 'TRN-0001']],
+                   metrics={'recall_at_5': 0.}, top_10=[list(first), list(second)])
+        failed = {'passed': False, 'failures': ['web: WEB QUALITY GATE: indy/hybrid: indy-001 dropped out of recall_at_5'],
+                  'web': {'indy_hybrid': {'cases': [row]}}}
+        recovered = {'passed': True, 'web': {'indy_hybrid': {'cases': [dict(row, metrics={'recall_at_5': 1.})]}}}
+        seen = []
+
+        def trial(key):
+            seen.append(key)
+            return {'excluded': key}, recovered if key == second else failed
+
+        original = {'added_ids': {'training': [first[1], second[1]], 'inference': []}}
+        stats, gate, item = RAS.try_single_quarantine(original, failed, ROOT, trial)
+        self.assertEqual(seen, [first, second])
+        self.assertEqual(stats, {'excluded': second})
+        self.assertIs(gate, recovered)
+        self.assertEqual(item['entry_id'], second[1])
+        self.assertEqual(item['gate_surfaces'], ['web'])
+        self.assertEqual(item['evidence'][0]['after'], 1.)
+        for no_recovery in [failed, dict(failed, passed=True)]:
+            self.assertEqual(RAS.try_single_quarantine(original, failed, ROOT, lambda key: ({}, no_recovery)),
+                             (original, failed, None))
+
+    def _sync_only_candidate(self, root, failed, recovered, *, dry_run):
+        (root / "catalog" / "entries").mkdir(parents=True)
+        original = {"added_ids": {"training": ["TRN-9000"], "inference": []}, "modified_ids": {}}
+        changes = iter(["?? catalogs/training/entries/TRN-9000.yaml", ""])
+
+        def git(cwd, command, *args, **kwargs):
+            output = ""
+            if command == "rev-parse":
+                output = "main" if "--abbrev-ref" in args else "same-sha"
+            elif command == "status" and cwd != root:
+                output = next(changes)
+            return subprocess.CompletedProcess(args, 0, stdout=output)
+
+        def prepare(_, wt):
+            (wt / "eval").mkdir(parents=True)
+            (wt / "eval" / "indy_cases.jsonl").write_text(
+                '{"case_id":"indy-001"}\n{"case_id":"indy-002"}\n', encoding="utf-8")
+
+        output = io.StringIO()
+        with (patch.object(RAS, "git", git), patch.object(RAS, "prepare_worktree_links", prepare),
+              patch.object(RAS, "stage_catalogs", side_effect=[original, {}]) as stage,
+              patch.object(RAS, "run_worktree_gates", side_effect=[failed, recovered]),
+              patch.object(RAS, "measure_single_channel_ranks", return_value={}), redirect_stdout(output)):
+            args = RAS.build_parser().parse_args(["sync", "--no-push"] + (["--dry-run"] if dry_run else []))
+            self.assertEqual(RAS._run_sync_locked(args, root, root, root, root), 0)
+        self.assertEqual(stage.call_count, 2)  # initial staging + one omission
+        self.assertEqual(stage.call_args.kwargs["quarantined"]["training"], {"TRN-9000"})
+        return output.getvalue()
+
+    def test_quarantine_ticket_uses_second_case_when_first_does_not_improve(self):
+        first = dict(case_id="indy-001", top_10=[["training", "TRN-9000"]], metrics={"recall_at_5": 0.})
+        second = dict(first, case_id="indy-002")
+        failed = {"passed": False, "cli_indy": {"cases": [first, second]}, "failures": [
+            "cli/indy: indy-001 dropped out of recall_at_5", "cli/indy: indy-002 dropped out of recall_at_5"]}
+        recovered = {"passed": True, "cli_indy": {"cases": [first, dict(second, metrics={"recall_at_5": 1.})]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._sync_only_candidate(root, failed, recovered, dry_run=False)
+            item, = RAS.load_pending_human(root)["items"]
+            self.assertEqual(item["item_id"], "quarantine-training-TRN-9000-indy-002")
+            self.assertEqual(item["case_id"], "indy-002")
+            self.assertEqual([e["case_id"] for e in item["evidence"]], ["indy-002"])
+
+    def test_quarantine_multiple_recoveries_limit_exemption_to_primary_case_surfaces(self):
+        first = dict(case_id="indy-001", top_10=[["training", "TRN-9000"]], metrics={"recall_at_5": 0.})
+        second = dict(first, case_id="indy-002")
+        failed = {"passed": False, "cli_indy": {"cases": [first]}, "web": {"indy_bm25": {"cases": [second]}},
+                  "failures": ["cli/indy: indy-001 dropped out of recall_at_5",
+                               "web: indy/bm25: indy-002 dropped out of recall_at_5"]}
+        recovered = {"passed": True, "cli_indy": {"cases": [dict(first, metrics={"recall_at_5": 1.})]},
+                     "web": {"indy_bm25": {"cases": [dict(second, metrics={"recall_at_5": 1.})]}}}
+        trial = Mock(return_value=({}, recovered))
+        original = {"added_ids": {"training": ["TRN-9000"], "inference": []}}
+        _, _, item = RAS.try_single_quarantine(original, failed, ROOT, trial)
+        trial.assert_called_once_with(("training", "TRN-9000"))
+        self.assertEqual(item["case_id"], "indy-001")
+        self.assertEqual(item["gate_surfaces"], ["cli"])
+        self.assertEqual([e["case_id"] for e in item["evidence"]], ["indy-001", "indy-002"])
+
+    def test_dry_run_quarantine_without_remaining_changes_reports_no_ticket_written(self):
+        row = dict(case_id="indy-001", top_10=[["training", "TRN-9000"]], metrics={"recall_at_5": 0.})
+        failed = {"passed": False, "cli_indy": {"cases": [row]},
+                  "failures": ["cli/indy: indy-001 dropped out of recall_at_5"]}
+        recovered = {"passed": True, "cli_indy": {"cases": [dict(row, metrics={"recall_at_5": 1.})]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = self._sync_only_candidate(root, failed, recovered, dry_run=True)
+            self.assertFalse((root / "data" / "pending_human.json").exists())
+            self.assertIn("预演", output)
+            self.assertIn("未写入工单", output)
+            self.assertNotIn("pending_human.json", output)
 
     def test_tier1_feedback_dedup_and_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmp:
