@@ -1,0 +1,52 @@
+id: TRN-0938
+legacy_ids: []
+slug: megatron_fsdp_v2_tied_embedding_grad_norm_double
+aliases: []
+title: tied embedding 梯度在 FSDP v2 范数中重复计入
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: megatron-lm
+    component: FSDP v2 梯度范数统计
+  behavior: 共享参数属性表漏掉 shared，FSDP 包装后 tied embedding 的 .shared 丢失；梯度范数与 count_zeros 跨 PP 归约时不过滤共享参数，同一份梯度计两次。
+effect:
+  objects:
+  - 梯度
+  - 训练轨迹
+  detail: TP=1/PP=2/DP=2 实测 true_norm=0.049685，optimizer.get_grad_norm()=0.069515（+39.9%，恰为 sqrt(true²+emb²)）；clip_grad>0 时每层梯度被过度裁剪，count_zeros 也重复计数。
+  visibility: 静默错误
+mitigation:
+  detect: PP≥2、share_embeddings_and_output_weights=True 时，比较 Megatron 原生 _filter_grads_for_norm 与 FullyShardedOptimizer._get_grad_norm 的结果；检查 FSDP 包装前后 output_layer.weight.shared 是否保留。
+  fix: 上游建议在 _PARAMETER_ATTRIBUTES_TO_PRESERVE 加入 "shared"，并在 _get_grad_norm/count_zeros 跳过 param_is_not_shared 的参数；issue open，未见修复 PR。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10536
+  kind: github_issue
+relations: []
+original:
+  mechanism: NVIDIA/Megatron-LM main 的 megatron/core/distributed/fsdp/src/megatron_fsdp/experimental/module_utils.py:44-50：_PARAMETER_ATTRIBUTES_TO_PRESERVE 没有包含 "shared"。在 PP≥2 且 share_embeddings_and_output_weights=True（默认）时，finalize_model_grads()（megatron/core/distributed/finalize_model_grads.py:213-304）已把首尾 PP stage 的 tied embedding 梯度同步成完全相同的两份；FsdpParameterGroup._build_fsdp_parameters() 把参数包成 DTensor 时又丢掉了 output_layer.weight.shared=True，随后 FullyShardedOptimizer._get_grad_norm() 与 count_zeros()（megatron/core/optimizer/fully_sharded_optimizer.py:345-394）在 grad_stats_parallel_group（WORLD，跨 PP）上归约而不按 param_is_not_shared 过滤，于是 embedding 梯度被平方和计两次。4×H200、TP=1/PP=2/DP=2 实测：包装后 shared 变 False，true_norm=0.049685，get_grad_norm()=0.069515，正好等于 sqrt(true_norm²+emb_norm²)，抬高 39.9%。
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10536
+  behavior: Megatron-FSDP v2 在 PP≥2 的默认 tied embedding 配置下，全局梯度范数比真实值大（实测 +39.9%），但训练照常继续、日志没有报错；只要 clip_grad>0，所有层的梯度都会被这个偏大的范数一起过度缩放，等效学习率被压小，长跑收敛变慢。count_zeros 也会把 tied embedding 的零元素数算两遍，影响稀疏度/优化器统计。
+  trigger_surface: Megatron-LM main + Megatron-FSDP v2 + pipeline_model_parallel_size≥2 + share_embeddings_and_output_weights=True；clip_grad>0 时后果最明显。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

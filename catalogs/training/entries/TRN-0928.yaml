@@ -1,0 +1,52 @@
+id: TRN-0928
+legacy_ids: []
+slug: npu_inductor_triton_experimental_width2_where_miscompile
+aliases: []
+title: NPU Inductor width-2 内轴 tl.where 错编译
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: triton_experimental 2D 内核
+  behavior: 最内层静态 length=2 且 kernel 含 tl.where 时未对齐填充（real_block=2，8B<32B UB block），多 block 下编译期压缩把 lane-0 元素连续压紧到 block 前半部。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: GoogleFnet 反向 select_backward+view_as_complex 梯度完全错乱：logits 误差 4.71、loss 误差 0.924，103/110 参数更新失败；无编译/运行报错，不含 tl.where 的 length=2 RoPE 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 对 2D (N,2) 且含 tl.where 的 kernel 在 triton_experimental 下与 eager/其他后端逐 bit 对拍；检查生成代码 real_block_x0 是否为 2 且未填充到 4。
+  fix: 待定（issue 建议对多轴、最内层 length=2 且含 tl.where 的 kernel 将 real_block 填充到 4，不含 tl.where 的保持原样；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0623（NPU Inductor rsplit 重复计数）、TRN-0502（Lightning Indexer 反向越界写）同 NPU Inductor 代码生成静默错值族，但本条是 width-2 内轴对齐压缩错误。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6836
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend/pytorch 的 triton_experimental 后端运行包含 2D (N, 2) 形状且内核带 tl.where 的算子时（如 GoogleFnet 反向的 select_backward + view_as_complex，即对复数实部/虚部两通道按列条件清零），生成的 Triton kernel 最内层轴 length=2 未做对齐填充（real_block_x0=2，8B < 32B UB block）。在多 block 网格下，带 mask 的 tl.load + tl.where(x0 == 0, val, 0.0) + tl.store 触发底层编译期压缩错误：lane-0 元素被错误地连续压紧到 block 前半部分，反向梯度完全错乱。GoogleFnet 训练实测 logits 误差 4.71、loss 误差 0.924，103/110 个参数更新失败。对照：不含 tl.where 的 length=2 算子（如 RoPE）维持原样且正确，说明触发条件是多轴 + 最内层静态 2 + tl.where 三者同时成立。issue 期望对这类 kernel 将最内层 real_block 填充到 4，其他 length=2 算子不填充以避免性能开销。
+  source: 'Ascend/pytorch issue #6836（open，2026-12-12，含 GoogleFnet 反向误差与触发条件）https://gitcode.com/Ascend/pytorch/issues/6836'
+  behavior: 用 torch.compile 的 triton_experimental 后端训练含 2D (N,2) 且带 tl.where 的模型（例如 GoogleFnet 的复数实虚部 select_backward）时，编译和运行都不报错，但生成 kernel 把每行 lane-0 元素压到 block 前半部，反向梯度整体错位：单步 logits 误差 4.71、loss 误差 0.924，103/110 个参数更新失败，训练很快发散。把 tl.where 去掉、换后端或关闭该融合后恢复正常；不含 tl.where 的 length=2 算子（如 RoPE）不受影响。
+  trigger_surface: torch_npu Inductor triton_experimental 后端；2D 且最内层静态 length=2、计算/写回体含 tl.where 的 kernel（GoogleFnet select_backward + view_as_complex 等训练反向路径）。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

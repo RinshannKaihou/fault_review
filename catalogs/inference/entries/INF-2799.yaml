@@ -1,0 +1,63 @@
+id: INF-2799
+legacy_ids: []
+slug: vllm_rope_fp32_inv_freq_cache_drift
+aliases: []
+title: vLLM FP32 RoPE cache 1M 位置漂移 3.9°
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: vllm
+    component: RoPE inv_freq/cache
+  behavior: inv_freq 与 freqs=einsum(t,inv_freq) 全用 float32，1M 位置的 inv_freq 舍入误差被 t 线性放大，cos/sin 参数归约再丢精度。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 输出内容
+  detail: 256K–1M 上下文 cos_sin_cache 与 float64 参考最大偏差 6.83e-2（约 3.91° 相位，base=1e6）；短上下文无感，长上下文检索与困惑度退化。
+  visibility: 质量退化
+mitigation:
+  detect: 用 float64 计算 inv_freq 与 t*inv_freq、对 2π 归约后再 cos/sin，作为参考对比 vLLM 生成的 cos_sin_cache；在 65K/262K/524K/1M 位置取 max_abs_err，base 覆盖 1e4/1e6/1e7
+  fix: 待定（issue 建议初始化时用 float64 计算 inv_freq/freqs、原位对 2π 归约后再转 float32 做 cos/sin，运行时零开销；无 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/73893
+  kind: github_issue
+relations:
+- kind: var
+  target: INF-0888
+pattern: PAT-INF-0017
+original:
+  mechanism: vLLM（commit 926d5b192cb02c7aa6d46535c6791408bf7fca71）的 RotaryEmbedding 及其 scaling 子类在初始化时用 float32 计算 inv_freq = 1.0/(base ** (arange(0,rotary_dim,2,dtype=torch.float)/rotary_dim))，再用 freqs = einsum("i,j->ij", t, inv_freq) 生成 cos_sin_cache。inv_freq 先被舍入到 24-bit float32 尾数，乘以最大 1,048,576 的位置 t 时误差随 t 线性放大，cos/sin 在 ~1e6 参数上做归约再丢位。CPU 与 RTX 5060 Ti CUDA 实测 256K–1M 位置相对 float64 参考最大绝对偏差：base=10000 为 2.5137e-2、base=1e6 为 6.8291e-2（约 3.91° 相位）、base=1e7 为 2.5861e-2；rotary_dim=128，检查位置 65,536/262,144/524,288/1,048,575。float64 计算 inv_freq 与 freqs、对 2π 归约后再转 float32 做 cos/sin 可消除该漂移。与 INF-0888 的 BF16 存储/计算精度崩溃同属 RoPE 长位置角度精度不足，但本条发生在 float32 cache 生成阶段、短上下文无感。
+  source: GitHub issue https://github.com/vllm-project/vllm/issues/73893 （open，2026-12-12，含 CPU/CUDA 最小复现与 float64 对照）
+  behavior: 在 vLLM 上把上下文开到 256K–1M 时，RoPE 的 cos/sin 表本身就有偏差：位置 1M 附近与精确 float64 角度相比相位差约 3.9°（cos/sin 最大绝对误差 6.8e-2）。短上下文（几 K）几乎无感，长上下文下注意力对位置的判断逐渐偏移，表现为长文检索、超长对话的事实召回和困惑度比理论值差，而服务不报错、显存正常；把同一 prompt 截短就恢复正常。
+  trigger_surface: vLLM RotaryEmbedding / 各类 rope scaling，max_position 256K–1M，base 1e4–1e7，rotary_dim=128 等；CPU 与 CUDA 均复现。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  updates:
+  - date: '2026-12-13'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 隐状态
+        to: 数值结果

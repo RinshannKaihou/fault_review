@@ -1,0 +1,50 @@
+id: INF-2791
+legacy_ids: []
+slug: qgmm_dequant_pertoken_fp16_intermediate_overflow
+aliases: []
+title: QGMMDequant pertoken FP16 中间溢出输出 inf
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: QGMMDequant VDEQ16
+  behavior: 动态 pertoken 路径先用 VDEQ16 把累加结果收窄到 FP16，超过 65504 的中间值溢出为 inf，之后才转回 FP32 乘行系数。
+effect:
+  objects:
+  - 数值结果
+  detail: G=M=4、K=N=256、groupList=[1,2,3,4]，x 全 1/weight 全 4 时 1024 个输出全为 inf（应 1024）；weight 改 1 时全为 256，只在中间值超 FP16 上限时触发。
+  visibility: 数值异常
+mitigation:
+  detect: 构造 K=256、x=1、INT8 weight=4 的动态 pertoken 用例，输出 fp16，与解析值 K*x*w 对拍；再把 weight 改为 1 作对照区分量化误差与中间溢出
+  fix: 待定（issue 建议调整反量化顺序或提高中间精度，让行系数在结果收窄前生效；未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9787
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer 的 QuantGroupedMatmulDequant（master ba5162411c919e15fbabb28298e8b420c11ad905，CANN 9.0.0 编 Kernel、CANN 8.3.RC1 的 Ascend310P1 PV 模拟器运行，Host Tiling key 10000005）在动态 pertoken 路径上，量化后的 x 与 INT8 weight 的累加结果先经 DeqScale::VDEQ16（op_kernel/quant_grouped_matmul_dequant_phase_mm.h:323）收窄为 FP16，随后才转 FP32 并乘行系数（同文件 :370）。G=M=4、K=N=256、groupList=[1,2,3,4]、weightScale 全 1 FLOAT32、输出 FP16 时，x 全 1、weight 全 4 使量化 x=127、累加值 256×127×4=130048，超过 FP16 上限 65504，VDEQ16 直接落成 inf，1024 个输出全为 inf；仅把 weight 改为全 1（累加 32512，FP16 可表示）时 1024 个输出均为预期的 256，证明缺陷在中间精度而非公式或 weightScale。
+  source: GitCode issue https://gitcode.com/cann/ops-transformer/issues/9787 （open，2026-12-12，含模拟器复现与源码行号）
+  behavior: 调用 QuantGroupedMatmulDequant 的动态 pertoken 量化 GEMM 时，只要某个 token 的量化累加结果超过 65504，最终输出就是 inf 而不是有限值：例如 K=256、x=1、weight=4 的用例每个输出应为 1024，实测 1024 个全为 inf；服务侧表现为 MoE/线性层输出整片 inf，后续归一化或采样出现 NaN，但算子调用本身返回成功。把小权重换成 1 就恢复正常，说明触发与权重量化后的幅度直接相关。
+  trigger_surface: cann/ops-transformer QuantGroupedMatmulDequant 动态 pertoken、输出 FP16、K=256 级别累加、INT8 weight 使中间值 >65504；Ascend310P1 模拟器与 CANN 9.0.0 Kernel。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

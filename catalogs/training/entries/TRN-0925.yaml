@@ -1,0 +1,52 @@
+id: TRN-0925
+legacy_ids: []
+slug: torchair_bmm_reshape_transpose_stride_loss
+aliases: []
+title: TorchAir 高维 BMM 恢复丢转置 stride 算错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torchair
+    component: AscendC MM lowering BMM
+  behavior: 高维 BMM 从三维 reshape 恢复 batch 轴时仅按 shape 判断等价，方阵转置前后 shape 相同被放行，unwrap_view 丢失 transpose stride，fallback 实际算 QK 而非 QKᵀ。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: 2×3×8×8 BF16 最小结构逐 bit 不一致；原始 attention 网络正确 RHS stride [65536,1,256] 被恢复成 [65536,256,1]，MM 开/关最大绝对误差 1.4297，修复后逐 bit 一致。
+  visibility: 静默错误
+mitigation:
+  detect: 对 reshape+transpose 的高维 BMM 在 MM lowering 开/关下逐 bit 对拍，覆盖左/右/双转置、切片与 offset；检查恢复后的 stride 是否保持 [batch,1,K]。
+  fix: 修复已提交（issue 描述由 !3498 commit 4797708 引入，修复方向为在 _unwrap_view_size 复用符号比较 helper 验证矩阵 stride、展平 batch stride 与 offset；issue closed，发布版本未核实）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0617（TorchAir AddMM 拆分丢 bias 舍入）同为 TorchAir MM lowering 静默错值族，但本条是 reshape 恢复丢失转置 stride，属独立机制。
+evidence:
+- url: https://gitcode.com/Ascend/torchair/issues/1125
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: AscendC Inductor（ARM A5 / 28 AIC、PyTorch 2.12.0、TorchNPU 2.12.0.post4.dev20261208、CANN 2026-12-11 主线 toolkit/950 ops、TorchAir master 20b8b0fc）启用 MM lowering 后，部分高维 BMM 输入从三维 reshape 恢复原 batch 轴时，方阵转置前后 shape 相同，现有 shape 检查放行，unwrap_view 丢失了 transpose 的 stride，原生 fallback 实际计算 QK 而不是 QKᵀ。最小结构：a,b 为 2×3×8×8 BF16，lhs=a.reshape(6,8,8)，rhs=b.transpose(-1,-2).reshape(6,8,8)，torch.bmm(lhs,rhs).reshape(2,3,8,8)，torch.compile(npu_backend="ascendc") 后与 eager 逐 bit 比较失败。原始 BF16 attention 网络中正确 RHS stride 为 [65536,1,256]，错误恢复后成为 [65536,256,1]；静态网络开启 MM 与关闭 MM 的最大绝对误差 1.4296875，修复后连续三次逐 bit 一致。引入点为 !3498 / commit 4797708（2026-08-10）；修复方向是在 _unwrap_view_size 入口复用符号比较 helper，验证矩阵 stride、展平 batch stride 与 offset，不能证明等价则保留三维视图继续 lowering/fallback，BAddBMM bias 共用入口。
+  source: 'Ascend/torchair issue #1125（closed，2026-12-12，含最小复现、源码引入点与修复验证）https://gitcode.com/Ascend/torchair/issues/1125'
+  behavior: 在 NPU 上用 torch.compile(npu_backend="ascendc") 训练带高维 BMM 的 attention 网络时，如果 Q/K 经过 reshape + transpose 且是方阵，编译不报错、运行不崩溃，但 fallback 实际算成了 QK 而不是 QKᵀ：单层最大绝对误差可达 1.43，多步训练后 loss 偏离、梯度被污染。关闭 MM lowering 或用 eager 才能看到差异；小规模动态 shape 用例可能恰好通过，静态图更容易触发。
+  trigger_surface: TorchAir AscendC MM lowering + 高维 BMM（三维 reshape 恢复 batch 轴、方阵 transpose）；PyTorch 2.12 / TorchNPU 2.12 / CANN 950 ops，A5 28 AIC。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

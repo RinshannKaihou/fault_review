@@ -1,0 +1,54 @@
+id: INF-2798
+legacy_ids: []
+slug: vllm_ascend_mxfp_tp_shard_last_scale_drop
+aliases: []
+title: MXFP 行并行 TP 切组丢最后一个 scale
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm-ascend
+    component: MXFP4/MXFP8 scale 装载
+  behavior: 行并行 scale 只按本地宽度 ceil(K/32) 分配，未计首个不完整 group 的偏移；切组时最后一个真实 group 的 scale 落到容量外，配对用 padding 0 填充。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  detail: Qwen3.8-Flash-Next 640 列 down_proj（TP32 每 rank 20 列）：rank1 首行 scale 对 [111,0]（应 [111,111]），32 rank 16 错；单组 GMM 40950/40960 不符，最大误差 0.171875。
+  visibility: 静默错误
+mitigation:
+  detect: 按 ceil((p+K)/32) 与 ceil(K/32) 比较每个 rank 的 scale 容量，加载 Qwen3.8-Flash-Next 的 down_proj 张量后逐 rank 回放 apply_single_group_gmm，与不分片 NPU 投影对拍；检查首行 scale 对是否为 [s,s]
+  fix: 'PR #25761（open，未合入）：分配 scale 时计入首个 group 内偏移，保留原分片宽度用于权重与 group 定位；作者在 950DT 上 32 rank 回放错 16→0、ARC-Challenge 1172 题 +0.60pp'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/25753
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/25761
+  kind: github_pr
+relations: []
+original:
+  mechanism: vllm-ascend 的 AscendW4A4MXFP4LinearMethod / AscendW8A8MXFP8LinearMethod 在为行并行层装载 MXFP4/MXFP8 scale 时，scale 张量只按本地输入宽度 K 的 ceil(K/32) 分配，未计入该 rank 起点在首个 32 列 group 内的偏移 p=(rank*K)%32。若 ceil((p+K)/32) > ceil(K/32)，最后一个真实 group 的 scale 没有存放位置，配对阶段补 0 或错位成 padding 字节。以 Qwen3.8-Flash-Next w4a8-mxfp 的 shared_expert.down_proj（全局宽 4288、TP8；或 640 列、shared-expert TP32 每 rank 20 列）为例，rank1 拥有列 [20,40) 需要 group0 与 group1，但参数只容 1 个 group：首行 scale 对变成 [111,0]（checkpoint 为 [111,111]），全部 2560 行最后 8 个本地列受影响；32 个逻辑 rank 中 16 个错。作者用真实 torch_npu 与 checkpoint 张量回放，单组 GMM 输出 40950/40960 不符、最大绝对误差 0.171875，不分片 NPU 参考完全一致；TP8/16/32 的 Qwen3.8-27B、GLM-5.3-Flash、Kimi-K3.1-Pro 等形状也已核对。
+  source: GitHub issue https://github.com/vllm-project/vllm-ascend/issues/25753 （open，2026-12-12）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/25761 （open，未合入）
+  behavior: 用 TP 切分的 MXFP4/MXFP8 行并行层（尤其细粒度 shared-expert TP）加载权重后，某些 rank 的最后一小段输入列使用的是 padding 0 而不是 checkpoint 的 scale：模型能正常启动、显存和形状都对、日志无警告，但该 rank 的输出在这几列上系统性偏大或偏小。Qwen3.8-Flash-Next 的 640 列 down_proj 在 32 分片下 16/32 个 rank 命中，单层单组 GEMM 有 40950/40960 个输出不符，端到端 ARC-Challenge 准确率从 97.18% 掉到 96.33%，修复后回到 96.93%。
+  trigger_surface: vllm-ascend MXFP4/MXFP8 行并行量化层，TP 分片起点落在 32 列 group 中间（p+K 跨组），如 4288 列/TP8、640 列/TP32；Qwen3.8-Flash-Next、Kimi-K3.1-Pro 等 w4a8-mxfp 权重。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 模型权重
+        to: 数值结果

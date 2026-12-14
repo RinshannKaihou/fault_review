@@ -1,0 +1,57 @@
+id: INF-2797
+legacy_ids: []
+slug: vllm_ascend_mxfp8_restore_padding_reload
+aliases: []
+title: MXFP8 RL 权重恢复残留 padding 致错重载
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm-ascend
+    component: MXFP8 restore 权重恢复
+  behavior: restore 不撤销 process_weights_after_loading 的列 padding，496 列返回 512 列；528 列/17 scale 时又把 36 个元素 reshape 成 [2,17] 抛异常。
+effect:
+  objects:
+  - 模型权重
+  - 数值结果
+  detail: 手动 RL 更新前调用行并行层 restore，且 TP 分片起点不在 group 边界时：496 列恢复后仍 512 列、前 16 列 padding 残留；528 列 17 scale 时 36 元素 reshape 成 [2,17] 抛异常；普通推理不触发。
+  visibility: 静默错误
+mitigation:
+  detect: 对 restore_weights_for_rl_loading 的返回值校验宽度等于 checkpoint 分片宽度、scale 元素数等于 rows×ceil(K/32)，并检查 data_ptr/缓冲区地址在重处理后未变；覆盖 496/528 列与 TP 分片起点偏移
+  fix: 'PR #25762（issue 对照表标注修复，状态未核实）：4/4、8/8 rank 由 reshape 失败变为通过，权重与 scale 字节与 checkpoint 切片一致'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/25754
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/25762
+  kind: github_pr
+relations: []
+original:
+  mechanism: vllm-ascend 的 AscendW8A8MXFP8DynamicLinearMethod.restore_weights_for_rl_loading() 没有完全撤销 process_weights_after_loading() 引入的 padding。两个可观察失败：1) 496 列、16 个 scale 的 rank（TP4 的 rank3，32 列 group、首列在 group 内偏移 16）restore 后权重宽度仍是 512，前 16 个 padding 列留在权重里；2) 528 列、17 个 scale 时处理阶段为补齐最后一对追加了一个 dummy scale，restore 试图把 36 个元素 reshape 成 [2,17] 直接抛异常。两者都只在手动 RL 权重更新前调用 restore 时触发，普通推理不经过。Qwen3.8-Flash-Next w4a8-mxfp 的 shared_expert.down_proj（640 列、每 rank 20 列、TP32）在 32 分片下 16/32 个 rank 命中第一类；4 分片（每 rank 160 列、5 scale）与 8 分片（80 列、3 scale）分别 4/4、8/8 reshape 失败。Kimi-K3.1-Pro 1056 列/TP32（33 scale）、Qwen3.6-35B-A3B 512 列/TP16（1 scale）也失败，Qwen3.8-27B 2176 列/TP8 与 GLM-5.3-Flash 1536 列/TP8 通过。
+  source: GitHub issue https://github.com/vllm-project/vllm-ascend/issues/25754 （open，2026-12-12）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/25762 （未核实合入状态）
+  behavior: 在 vllm-ascend 上做 RL 权重热更新、手动调用 MXFP8 行并行层的 restore_weights_for_rl_loading 时，恢复出的权重可能带着推理期加的 padding（496 列变 512 列，多出的 16 列是补零），下一步重载会把 padding 当成真实权重写回；另一种形状下 restore 直接抛 reshape 异常，权重更新中断。前者没有任何报错，训练侧以为更新成功，rollout 却在使用被 padding 污染的投影，表现为更新后模型质量下降或输出漂移。
+  trigger_surface: vllm-ascend W8A8 MXFP8 行并行层 + restore_weights_for_rl_loading（RL 权重热更新），TP 分片起点不在 group 边界（496/528/640/1056 列等）；普通推理不触发。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - behavior

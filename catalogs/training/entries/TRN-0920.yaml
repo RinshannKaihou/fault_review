@@ -1,0 +1,58 @@
+id: TRN-0920
+legacy_ids: []
+slug: npu_combine_tensors_partial_slice_zeroes_storage
+aliases: []
+title: npu_combine_tensors 合并切片清零存储其余元素
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: npu_combine_tensors 存储重定向
+  behavior: 接受连续切片后重定向整个底层存储，只拷回切片可见元素；未传入元素保持新存储的零初值，npu_change_data_ptr 也未按元素/字节校验偏移与容量。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  detail: x=arange(4) 上 npu_combine_tensors([x[:2]]) 后 x 变 [0,1,0,0]（应 [0,1,2,3]），切片外两元素被清零且无报错；训练侧合并 BN 参数/优化器状态时，未传入分片会被静默改写。
+  visibility: 静默错误
+mitigation:
+  detect: 对部分切片调用 npu_combine_tensors 前后打印原张量全部元素与 data_ptr/storage；检查未传入元素的哨兵值是否被清零；合并前拒绝不完整覆盖的输入。
+  fix: 待定（issue open，2026-12-12；建议合并前校验每个输入完整覆盖存储、同存储重复输入在改地址前报错，并让 npu_change_data_ptr 按元素校验偏移、按字节校验容量）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 训练侧同一工具用于合并 BatchNorm 参数或优化器状态存储（参见 TRN-0822 的合并场景）；本条只计训练影响，机制细节与推理库 INF-2788 同源。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6826
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2788
+original:
+  mechanism: torch_npu 的 npu_combine_tensors 在 Ascend 910B2、CANN 9.2.0、PyTorch/torch_npu 2.15.0、master 530ca48d 上，对连续切片会重定向整个底层存储（npu_change_data_ptr），却只把切片可见的元素拷回新地址。复现 x=torch.arange(4., device="npu"); combined=npu_combine_tensors([x[:2]])，修复前 x 变为 [0.0,1.0,0.0,0.0]，切片之外的 2、3 两个元素被清零。原因是原张量整体换绑到新分配/合并后的存储，而只有切片覆盖的部分被写入，其余位置保持清零初值；底层 npu_change_data_ptr 也没有按元素校验偏移、按字节校验实际可用空间，源张量释放或改绑后已返回分段的访问安全同样未保证。训练侧 npu_combine_tensors 用于合并 BN 参数或优化器状态存储，任何仍持有原张量视图的权重/状态分片都会读到被清零的元素。
+  source: 'Ascend/pytorch issue #6826（open，2026-12-12，910B2 / CANN 9.2.0 / torch_npu 2.15.0，含最小复现与预期输出）https://gitcode.com/Ascend/pytorch/issues/6826'
+  behavior: 调用 npu_combine_tensors 合并张量切片时，如果传入的是某个张量的一部分（如 x[:2]），合并返回成功，但原张量里没有被传入的元素会被静默清零：arange(4) 合并前 [0,1,2,3]，合并后 [0,1,0,0]。任何仍然持有原张量视图的代码（权重、优化器状态、BN 参数分片）随后都会读到 0，且没有异常、没有日志；只有把原张量整个打印出来或对拍才能发现。
+  trigger_surface: torch_npu npu_combine_tensors，输入为连续切片/部分视图或同一存储的重复输入；Ascend 910B2 + CANN 9.2.0 + torch_npu 2.15.0。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 运行时/执行
+        to: 算子/内核

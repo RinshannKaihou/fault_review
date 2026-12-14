@@ -1,0 +1,56 @@
+id: TRN-0933
+legacy_ids: []
+slug: megatron_build_sample_idx_float_rounding_off_by_one
+aliases: []
+title: Megatron 样本索引 float 舍入差一
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 数据管线
+    stack: megatron-lm
+    component: build_sample_idx
+  behavior: build_sample_idx 在 drop_last_partial_sequence=False 时用 float 单精度计算 num_samples；超过 2^24 token 后尾数不足，样本数向上或向下差一。
+effect:
+  objects:
+  - 训练样本流
+  - 训练轨迹
+  detail: 保留尾部partial且split超2^24token时，样本数差一，丢末尾样本或多出仅1真token样本；defer_npy_index_mmap=True且len(dataset)比索引大1时，取最后一个索引会从shuffle_index抛IndexError。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 >2^24 token 的 split，比较 build_sample_idx 返回行数与 ceil((tokens-1)/seq_length)；在 defer_npy_index_mmap=True 下核对 len(dataset) 与 sample_index/shuffle_index 长度。
+  fix: 待定（issue 给出整数 ceil 修复与测试，比较分支 chaitanya0305:fix/sample-idx-integer-ceil；未见上游 PR/发布）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0089（DeepSpeed batch_by_seqlens 差一）同属数据流样本边界差一，但本条是样本索引的 float 尾数舍入，机制不同；TRN-0090 是同仓 GPTDataset 掩码别名，不相关。
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10275
+  kind: github_issue
+relations: []
+original:
+  mechanism: Megatron-LM 的 megatron/core/datasets/helpers.cpp 中，build_sample_idx 在 drop_last_partial_sequence=False（验证集 drop_last_partial_validation_sequence=False）分支用 float 单精度计算样本数：num_samples = ceil(float(num_epochs * tokens_per_epoch - add_extra_token_to_sequence) / seq_length)。float 只有 24 位尾数，split 超过 2^24（约 1670 万）token 后低位被舍掉，样本数可能向下或向上差一：向下时最后一个 partial sample 被静默丢弃，向上时索引多出一个从最后文档末尾开始、只含 1 个真实 token 其余全是 padding 的样本。Python 侧 GPTDataset.__len__（defer_npy_index_mmap=True 时使用）用 double 做同样的 ceil，导致报告长度与缓存的 sample_index/shuffle_index 不一致：len(dataset) 比索引大 1 时，取最后一个索引会从 shuffle_index 抛 IndexError；基于这些长度构建的 BlendedDataset 同样错位。复现：4096×20000+2 共 81,920,002 token 期望 20001 个样本，实际索引 20000；3000×44741+1 共 134,223,001 token 期望 44741，实际 44742。issue 给出整数 ceil 修复：(num_tokens + seq_length - 1) / seq_length 与 -(-num_tokens // seq_length)，并新增三个回归用例。
+  source: 'NVIDIA/Megatron-LM issue #10275（open，2026-12-12，含 float ceil 公式、两个大 split 实测与整数修复分支）https://github.com/NVIDIA/Megatron-LM/issues/10275'
+  behavior: 在 Megatron 里用超过约 1670 万 token 的验证/训练 split 且保留尾部 partial sample 时，数据集长度和实际样本索引会对不上：要么最后一个不完整样本被静默丢掉，要么多出一个只有 1 个真 token、其余全是 padding 的样本。训练不会报错，但验证集指标会少算/多算一条，defer_npy_index_mmap 模式下还可能取末样本时 IndexError；BlendedDataset 混采时比例也会偏。只有把 len(dataset) 与索引文件行数对拍，或检查最后一个样本的 token 内容才能发现。
+  trigger_surface: Megatron-LM build_sample_idx，drop_last_partial_sequence=False（验证集默认保留 partial），split token 数 > 2^24；defer_npy_index_mmap=True 的 GPTDataset/BlendedDataset。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - behavior

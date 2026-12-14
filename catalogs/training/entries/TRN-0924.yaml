@@ -1,0 +1,57 @@
+id: TRN-0924
+legacy_ids: []
+slug: rope_with_sin_cos_cache_arch22_mrope_oob_training
+aliases: []
+title: RopeWithSinCosCache 交错 MRoPE 越界与段长错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: cann
+    component: RopeSinCosCache arch22
+  behavior: Arch22 cacheMode=1交错MRoPE未校验i*3+1/2<halfDim越界读cache；Cast按rotary_dim读入只搬rotary_dim/2的UB后半段致未初始化读；4段分支误拷mrope_section1字节
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 官方白名单{16,24,24}越界读cosSinCache末尾6元素，FP32最远32B、FP16/BF16 16B；{8,12,12}越界3元素；非对称4段{8,16,24,16}第三段被静默覆盖，mssanitizer initcheck FP16报16条、BF16报10条
+  visibility: 静默错误
+mitigation:
+  detect: 按 mropeSupportList 组合跑 aclnnRopeWithSinCosCacheV2（cacheMode=1），mssanitizer initcheck 查 GM 尾部/UB 未初始化读，并与 torch RoPE 逐元素对拍；覆盖非对称 4 段配置。
+  fix: 待定（issue 给出修复：循环边界改 (halfDim+1)/3、校验 pos2Index<halfDim、Cast 长度改 rotary_dim/2、修正段长笔误并补同步；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 机制细节与推理库 INF-2793 同源；训练侧同一 aclnn 路径用于多模态 VLM 预训练/SFT 的 Q/K 旋转，错误会进入前向激活与反向梯度。
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9823
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2793
+original:
+  mechanism: cann/ops-transformer 的 posembedding/rope_with_sin_cos_cache 在 Atlas A2/A3（ascend910b/ascend910_93，Arch22）上，op_kernel/rope_with_sin_cos_cache_fp32.h:235-247 与 rope_with_sin_cos_cache_f_bf16.h:227-239 的 cacheMode==1 交错式 MRoPE 分支按 i < rotary_dim/2 遍历，未校验 i*3+1 与 i*3+2 是否小于 halfDim 就 GetValue(pos*rotary_dim+cosSinOffset+i*3+{1,2})。官方白名单 {16,24,24}（halfDim=64）下 i∈{21,22,23} 索引 64..71 越过行尾，读 cosSinCache 末尾 6 个元素（FP32 最远 32B、FP16/BF16 16B）；{8,12,12}（halfDim=32）越界 3 个元素。arch35 同源实现已改为 i < (halfDim+1)/3 且校验 pos2Index < halfDim，但未回移。另有两处：f_bf16.h:248-249 的 Cast 按 rotary_dim 读入只搬了 rotary_dim/2 的 UB 后半段（未初始化读，arch35 同样）；fp32.h:186 与 arch35/fp32_arch35.h:186 在 mrope_section3>0 && mrope_section2%8==0 分支误拷 mrope_section1 字节，非对称 4 段配置如 {8,16,24,16} 的第三段被静默破坏。真机 Atlas A3 ascend910_9362 / A2 ascend910B3、CANN 9.0.0、master b53747a36，mssanitizer initcheck 对 FP16 {16,24,24} 报 16 条 ERROR（6 条 GM 尾部未初始化读 + UB Cast 读 116B），BF16 {8,12,12} 报 10 条（3 条 GM + UB 58B）；Host tiling 在 mropeSectionSize∈{1,2} 时越界访问 attrMRopeSectionData[0..2] 触发 ASAN heap-buffer-overflow。
+  source: 'cann/ops-transformer issue #9823（open，2026-12-12，含真机 mssanitizer 与 Host ASAN 复现）https://gitcode.com/cann/ops-transformer/issues/9823'
+  behavior: 多模态模型用交错式 MRoPE（mropeSection 如 {16,24,24} 或 {8,12,12}）在 A2/A3 上做预训练或 SFT 时，每个位置末尾几个旋转角的 cos/sin 取自缓存行外或未初始化 UB，Q/K 旋转结果整体偏移但形状量级正常，接口全部返回成功；4 段式非对称配置还会让第三段通道数据被同长度覆盖。训练表现为注意力分数逐渐偏离、loss 下降变慢或生成质量变差，日志无任何报错，常规短序列与对称段配置不明显。
+  trigger_surface: Atlas A2/A3（Arch22）、cann/ops-transformer RopeWithSinCosCache cacheMode=1 交错 MRoPE、官方白名单 {16,24,24}/{8,12,12}、非对称 4 段 mropeSection；多模态 VLM 训练。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail

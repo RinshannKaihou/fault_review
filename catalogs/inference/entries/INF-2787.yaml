@@ -1,0 +1,55 @@
+id: INF-2787
+legacy_ids: []
+slug: sglang_duplicate_tensor_shards_silent_pick
+aliases: []
+title: SGLang 重复张量跨分片静默择一
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: sglang
+    component: model_loader 重复张量处理
+  behavior: 同一张量名出现在两个 shard 且值不同时，加载器不比较值、不告警，最终保留的副本与 weight_map 声明不一致。
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: Qwen2.5-0.5B 两分片，weight_map 指向真实权重、另一分片同名 down_proj 全零：三个引擎贪心输出各不相同且无警告；llama.cpp/LMDeploy 均拒绝重复。
+  visibility: 静默错误
+mitigation:
+  detect: 构造两个 shard 含同名但不同值的张量（一个按 weight_map、一个全零），加载后比较参数是否等于 weight_map 指向的分片；检查加载日志是否有重复告警
+  fix: '待定（issue 建议 loader 维护 seen: name→shard，重复且值不同则 warning/报错，或按 weight_map 决定并告警；无 PR）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/57444
+  kind: github_issue
+- url: https://github.com/sgl-project/sglang/issues/55882
+  kind: github_issue
+relations: []
+original:
+  mechanism: SGLang（sglang/srt/model_loader/loader.py）按 safetensors index 迭代加载分片时没有检查同一张量名在多个 shard 中重复出现。构造 Qwen2.5-0.5B-Instruct 两分片：model.safetensors.index.json 的 weight_map 把 model.layers.0.mlp.down_proj.weight 指到 model-00001-of-00002.safetensors（真实权重），而 model-00002-of-00002.safetensors 也含同名 key、填全零。SGLang 加载不报错不告警，最终进模型的副本与 weight_map 声明不一致；同一 artifact 在三个引擎上贪心输出各不相同，clean baseline 在 SGLang 上可复现同样差异，说明分歧来自重复处理而非模型/tokenizer。llama.cpp 直接拒绝重复张量名，LMDeploy 用 _loaded_parts 检测并报错（lmdeploy#5257），SGLang 已有 validate_checkpoint_weights 做名字校验但缺同族重复检查。
+  source: GitHub issue https://github.com/sgl-project/sglang/issues/57444 （open，2026-12-12，含两分片 fixture 与复现命令）；相关 https://github.com/sgl-project/sglang/issues/55882
+  behavior: 加载一个分片工具复制（而非移动）张量、或两次转换合并后留下的重复 key checkpoint 时，SGLang 不报错也不警告，直接采用其中一个副本；如果被采用的那份是旧值/全零，模型照常启动、显存和结构都对，但该层权重实际是错的。用 Qwen2.5-0.5B 造两分片（一个真实、一个全零）时三个引擎给出三种不同回答，SGLang 自己也不稳定；排查时极易误判为模型或量化问题。
+  trigger_surface: SGLang model_loader + safetensors 多分片 checkpoint，同一张量名出现在两个 shard 且值不同（复制而非移动、手工合并转换）；不限于特定模型。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

@@ -1,0 +1,49 @@
+id: TRN-0930
+legacy_ids: []
+slug: openrlhf_nonfinite_reward_poisons_batch_advantage
+aliases: []
+title: OpenRLHF 非有限 reward 污染整批 advantage
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: openrlhf
+    component: HTTP reward 归一化
+  behavior: HTTP reward 返回 NaN/Inf 时不做有限性校验，reward_clip_range 的 clamp 对 NaN 透明，全局 advantage 均值/方差把 NaN 传播到 batch 内所有轨迹。
+effect:
+  objects:
+  - 训练信号
+  - 模型权重
+  detail: 单条轨迹 reward=NaN 经 clip(-1,1) 仍为 NaN；gae/reinforce 的跨轨迹均值/方差广播 NaN，全 batch advantage 变 NaN，下一步 AdamW 参数变 NaN；no_advantage_std_norm 也受影响。
+  visibility: 数值异常
+mitigation:
+  detect: 对 HTTP/custom reward 做 torch.isfinite 断言；构造一条 NaN/Inf + 一条正常 reward 的两轨迹 batch，检查所有 advantage 是否有限，再跑一步 AdamW 看参数。
+  fix: 待定（issue open，2026-12-12，v0.12.0/main 83b31ec；建议 fetch 后校验有限性、clamp 前替换非有限值、全局归一化前加 isfinite 防护；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0220（OpenRLHF k3 KL 先 exp 后 clamp 致 NaN 梯度）同仓但机制不同：本条是外部 reward 的非有限值绕过 clip 并经全局 advantage 归一化扩散。
+evidence:
+- url: https://github.com/OpenRLHF/OpenRLHF/issues/1491
+  kind: github_issue
+relations: []
+original:
+  mechanism: OpenRLHF v0.12.0（main 83b31eca3a5cf17afb46263cb33d518f519cffb9，Python 3.12、PyTorch 2.5.1+cu121、aiohttp 3.14.5）的 SingleTurnAgentExecutor._fetch_rewards_via_http() 在 openrlhf/utils/agent.py:352-358 直接接受 response.json()，不检查 reward/score 是否有限；Python JSON 服务器可以返回非 RFC-8259 的 NaN/Infinity token。随后 openrlhf/models/utils.py:141-142 的 r = r.clamp(min=..., max=...) 对 NaN 透明（torch.tensor([float("nan")]).clamp(-1,1) 仍为 NaN）。最后 openrlhf/trainer/ppo_utils/experience_maker.py:341-354 在 compute_advantages_and_returns() 中对所有轨迹的 all_advantages 求全局 mean/var，没有 torch.isfinite 防护：一条 NaN 会让 mean/var 变 NaN，再广播回每个 experience 的 advantage。影响 gae（默认）、reinforce、reinforce_baseline，即使设置 --no_advantage_std_norm 也绕过不了，因为 NaN 已经进入 mean。复现：本地 aiohttp reward server 对轨迹 0 返回 {"rewards":[NaN],"scores":[NaN]}、轨迹 1 返回 1.0，reward_clip_range=(-1,1)，三种 advantage estimator 下全 batch advantage 均为 NaN，1 步 FP32 AdamW 后参数全 NaN；良性对照 [0.0,1.0] 正常。
+  source: 'OpenRLHF issue #1491（open，2026-12-12，含 reward server 与自包含 E2E 复现）https://github.com/OpenRLHF/OpenRLHF/issues/1491'
+  behavior: RL 训练用远程 HTTP reward server 或自定义 reward 函数时，只要某一条轨迹返回 NaN/Inf（服务异常、除零、JSON 非标准数值都可能），这一条不会被 clip 拦住，反而会让整个 batch 所有轨迹的 advantage 都变成 NaN，下一步优化器把模型参数也更新成 NaN。训练进程不报错，loss 可能直到下一步才变成 NaN；即使关掉 advantage std 归一化也无效。单条坏 reward 就能毁掉整批，靠 reward 日志里的 NaN 才能追溯。
+  trigger_surface: OpenRLHF v0.12.0 RemoteExperienceMaker + SingleTurnAgentExecutor HTTP/custom reward；reward_clip_range 生效时返回 NaN/Inf；gae/reinforce/reinforce_baseline 全局 advantage 归一化。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

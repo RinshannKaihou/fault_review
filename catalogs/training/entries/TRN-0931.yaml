@@ -1,0 +1,54 @@
+id: TRN-0931
+legacy_ids: []
+slug: torchtitan_gptoss_routed_bias_grad_bf16_ep
+aliases: []
+title: torchtitan GPT-OSS 专家 bias 梯度 bf16 失真
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 模型定义
+    stack: torchtitan
+    component: GptOssGroupedLinear bias
+  behavior: _expand_grouped_bias 反向经 repeat_interleave 把每专家行累加进 bf16 bias；行数多后新行被舍入掉，EP 让每个专家拥有 EP 倍行数，误差随 EP 放大。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: 8 专家×8192 行、bf16：单卡 bias.grad 与 fp64 参考范数比 0.4169（CPU 1.0）；8×H200 一步检查中 expert bias 的 Adam exp_avg 在 EP2 为无 EP 的 0.58×、EP4 为 0.33×，其余状态差 <5e-5。
+  visibility: 静默错误
+mitigation:
+  detect: 用 bf16 行数较大的 grouped bias 反向，与 fp64 逐专家求和比较范数比；在 EP1/EP2/EP4 下检查 expert bias 的 grad 与 Adam exp_avg 是否随 EP 缩小。
+  fix: 待定（issue open，2026-12-12；建议在 fp32 或分段 Kahan 中累加 bias 梯度，避免 repeat_interleave 的 bf16 树内求和；未见 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0131（FullAC 重放 DeepEP dispatch 致 MoE 梯度错路由）同属 MoE/EP 训练梯度错误，但本条是专家 bias 的 bf16 累加精度与 EP 行数放大，机制不同。
+evidence:
+- url: https://github.com/pytorch/torchtitan/issues/6747
+  kind: github_issue
+relations: []
+original:
+  mechanism: torchtitan 的 gpt_oss 模型在 CUDA 上通过 _expand_grouped_bias（torchtitan/models/gpt_oss/moe.py:66）把每个专家的 bias 经 repeat_interleave 扩展到所有 token 行；反向时 repeat_interleave 把每专家的 R 行梯度在 bf16 内累加回该专家的 bias。行数一大，先累加出的值量级变大，后续新行的贡献在 bf16 舍入下被丢掉，导致 bias.grad 偏小。CPU 上用 fp64/正确累加给出 1.0；CUDA bf16 在 8 专家×8192 行、256 维输入上 bias.grad 与逐专家 fp64 求和的范数比只有 0.4169。EP 会改变每个专家 owner 持有的行数：EP2/EP4 时每个专家拿到 2/4 倍行，累加更长、丢失更多。8×H200 一步检查中 expert bias 的 Adam exp_avg 在 EP2 为无 EP 的 0.58 倍、EP4 为 0.33 倍，其余优化器状态与无 EP 相差在 5e-5 内。torch 2.16.0.dev20261130+cu132、torchtitan 2492504a，moe.py 在 main 未变。
+  source: 'pytorch/torchtitan issue #6747（open，2026-12-12，含单卡范数比与 8×H200 EP 实测）https://github.com/pytorch/torchtitan/issues/6747'
+  behavior: 用 torchtitan 训练 GPT-OSS 这类带 routed-expert bias 的 MoE 时，专家 bias 的梯度在 bf16 下被截断：行数越多、EP 越大，bias 梯度越小，EP4 时 Adam 一阶矩只剩无 EP 的约三分之一。训练不报错、loss 可能只是略差，但不同 EP 配置训出的模型 expert bias 明显不同，换卡数复现不了同一结果；只有把 bias 梯度与 fp64 逐专家求和对比，或比较不同 EP 下的 exp_avg 才能发现。
+  trigger_surface: torchtitan gpt_oss GptOssGroupedLinear._expand_grouped_bias，CUDA bf16，专家行数较大（8192 行/专家）且启用 EP（EP2/EP4）；torch 2.16 + cu132。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem

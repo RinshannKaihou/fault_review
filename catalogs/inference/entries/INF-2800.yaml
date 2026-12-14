@@ -1,0 +1,53 @@
+id: INF-2800
+legacy_ids: []
+slug: cann_moe_token_permute_meta_eager_platform_mismatch
+aliases: []
+title: MoeTokenPermute Meta 与 eager 回退不一致致静默错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: moe_token_permute Meta
+  behavior: C++ eager 在非 DAV_3510 平台把 quant_mode 强制回退为 -1 返回 FP16，Python Meta 仍按 2/9 推导 MXFP8/MXFP4 的 dtype、shape 与 scale
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: torch.compile(fullgraph=True) 后按输出 dtype 分支在 tracing 时选错，compiled 与 eager 最大绝对差 63.5 且无报错；仅 A2/arch22 且 quant_mode=2/9 触发
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 未核实（issue open，2026-12）：要求 eager 与 FakeTensor 一致拒绝或一致回退，截止 2026-12-13 未见修复 PR
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/8970
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer issue 8970，源码 commit 7e2a2327（2026-11-28）。在 Ascend910B3、NpuArch 2201（arch22）、CANN 9.3.0、torch 2.10.0+cpu、torch_npu 2.10.0.post6 上，moe_token_permute 的 C++ eager 路径会把非 DAV_3510 平台的 quant_mode 强制回退到 -1，因此实际返回非量化 FP16 输出；但 Python Meta（FakeTensor）实现直接按传入的 2/9 推导 MXFP8/MXFP4 的 dtype、shape 和 scale 输出。同一组 NPU 输入的真实执行与 FakeTensor 元数据因此不一致：torch.compile(backend='eager', fullgraph=True) 依据输出 dtype 选择分支时，tracing 期看到的是量化 dtype，运行期拿到的是 FP16，compiled 与 eager 最大绝对差 63.5，未报错。Torch API 文档写 A2/A3 的 quant_mode 仅支持 -1，但 eager 会接受并静默回退，Meta 又按量化结果生成图。issue 认为至少应让 eager 与 FakeTensor 一致拒绝，不能一边成功回退、一边按量化生成图。
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/8970 （open，2026-12-12 更新，含最小复现脚本、环境与 63.5 实测差值）
+  behavior: 使用者在 A2 上以 quant_mode=2/9 调用 moe_token_permute 并开启 torch.compile 时，模型能编译、能跑完、不报任何错误，但 compiled 输出与 eager 输出最大差 63.5，MoE 路由后的 token 激活整体偏离；只跑 eager 或只跑非量化路径时结果正常，因此定位时容易误判为模型精度问题。
+  trigger_surface: arch22（910B3）平台 + quant_mode=2/9 + torch.compile/FakeTensor 追踪；eager 单跑或未用量化参数时不触发
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem

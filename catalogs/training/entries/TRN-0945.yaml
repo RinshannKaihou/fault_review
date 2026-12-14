@@ -1,0 +1,56 @@
+id: TRN-0945
+legacy_ids: []
+slug: bmm_expand_broadcast_collapse_stride
+aliases: []
+title: bmm expand 广播折叠破坏转置/slice stride
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: BMM expand batch 折叠
+  behavior: 9.3.0 的 CollapseExpandBroadcastBatch 对 batch stride=0 的 expand 输入折叠 batch 维；输入叠加内 2 轴转置或 slice 视图时折叠破坏 stride 语义，读写错位。
+effect:
+  objects:
+  - 数值结果
+  detail: 转置/slice 视图 + expand batch 的 bmm 输出与参考不一致（精度错误）；普通 ND expand 正常。修复在折叠前校验内 2 轴连续，不连续即不折叠。
+  visibility: 静默错误
+mitigation:
+  detect: 用内 2 轴转置或 slice 视图构造 bmm 的 expand batch 输入，与连续布局参考对拍；覆盖矩阵维 k/n=1 的边界（IsContiguous 会跳过 shape==1 维）。
+  fix: 回退 PR https://gitcode.com/cann/ops-nn/merge_requests/20054 （open，移除 9.3.0 的 expand 折叠）；修复 PR https://gitcode.com/cann/ops-nn/merge_requests/20059 （open，折叠前显式校验矩阵维 ND 连续）。均未发布。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/pull/20059
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-nn/pull/20054
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2808
+original:
+  mechanism: cann/ops-nn 9.3.0 合入 !19128 后，BatchMatMulV3 的 batch_matmul_util.cpp 用 CollapseExpandBroadcastBatch 对 batch 维 stride=0 的 expand 输入折叠 batch 维以降低 OOM。该优化假设输入内 2 轴是标准 ND 连续布局；当输入叠加内 2 轴转置（stride[last]!=1）或 slice（stride[last-1]>shape[last]）时，折叠后的连续寻址破坏原 stride 语义，读写错位，bmm 输出出现精度错误。修复 PR !20059 在折叠前显式检查 strides[last]==1 且 strides[last-1]==shape(last)，转置或 slice 直接不折叠；并特意不用 IsContiguous，因为它在 shape==1 的维上会跳过、k/n=1 的内 2 轴转置视图会被误判为连续。UT 新增 KeepWhenTransposedView。另 PR !20054 直接回退 !19128、移除 CollapseExpandBroadcastBatch 及调用点。两 PR 均 open。
+  source: https://gitcode.com/cann/ops-nn/pull/20059 ；回退：https://gitcode.com/cann/ops-nn/pull/20054
+  behavior: 在 9.3.0 上用 bmm 处理带 expand 广播 batch 的输入时，如果输入同时是内 2 轴转置或 slice 视图，算子不报错、形状也对，但输出与连续布局参考不一致；普通 ND expand 正常。调用方常把转置/切片视图直接喂进 bmm，错误会被后续层吸收，只在逐位对拍或精度回归时暴露。
+  trigger_surface: cann/ops-nn 9.3.0（!19128 合入后）+ BatchMatMulV3 + expand 广播 batch（stride=0）+ 内 2 轴转置或 slice 视图；矩阵维 k/n=1 更易误判。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  updates:
+  - date: '2026-12-14'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

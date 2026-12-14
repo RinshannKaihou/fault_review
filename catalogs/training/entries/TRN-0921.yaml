@@ -1,0 +1,52 @@
+id: TRN-0921
+legacy_ids: []
+slug: op_plugin_foreach_inplace_missing_version_bump
+aliases: []
+title: foreach 原位快路径漏增版本致错梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: _foreach_* 原位快路径
+  behavior: ACLNN foreach 原位快路径直接向输入写结果，绕过逐张量原位操作的版本递增；视图共享版本计数时也未按写入项累计。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: _foreach_mul_([x],3) 后 x 数据 2→6 但 _version 增量可为 0，backward 读被覆盖的值给出错误梯度且不报错；标量乘列表长度 1/48/49/97 均未通过版本检查。
+  visibility: 静默错误
+mitigation:
+  detect: 对 foreach 原位操作前后断言 x._version 增量等于写入次数；构造 square().sum() 后 foreach 修改再 backward，与逐张量 mul_ 的报错行为对照。
+  fix: 待定（issue open，2026-12-12；修复方向：快路径补版本递增、共享视图按写入项累计、回退逐项路径避免重复递增；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0444（foreach 非连续视图静默不生效）同为 torch_npu foreach 快路径静默语义缺失，但本条是 autograd 版本计数未递增，机制不同，不合并来源。
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/880
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend/op-plugin master cc1ae3b + Ascend/pytorch master 530ca48d（910B2、CANN 9.2、PyTorch/torch_npu 2.15.0、Python 3.12）上，支持 ACLNN foreach 快速路径的 _foreach_mul_ 直接向输入张量写结果，没有像逐张量 mul_ 那样递增张量的版本计数器。最小复现：x=torch.full((8,), 2., device="npu", requires_grad=True); loss=x.square().sum(); 在 torch.no_grad() 下执行 torch._foreach_mul_([x], 3.)，x 的数据从 2 变为 6，但 x._version 的增量可仍为 0；随后 loss.backward() 读到已被覆盖的前向保存值，给出错误梯度，而不会像逐张量 mul_ 那样触发“变量被原地修改”的报错。上游实机覆盖标量乘法列表长度 1、48、49、97，均未通过版本递增检查；多个一元、二元和三元 foreach 原位算子共用这一执行方式。处理视图列表时，共享版本计数器的视图应按写入项数累计递增，只共享存储但拥有独立计数器的张量应分别更新，回退到逐项原位算子时应避免重复递增。
+  source: 'Ascend/op-plugin issue #880（open，2026-12-12，含最小复现与影响范围）https://gitcode.com/Ascend/op-plugin/issues/880'
+  behavior: 训练脚本用 torch._foreach_mul_ / _foreach_add_ 等批量原位算子做梯度裁剪、权重更新或对抗扰动时，张量数据已经变了，但它的版本号可能没有增加。autograd 因此误以为前向保存的值仍然有效，backward 直接拿被改过的数据算梯度：结果偏移、不报错，而且看起来和正常训练一样。只有显式检查 x._version，或者把同一段操作换成逐张量 mul_ 做对照，才会发现本该报“变量被原地修改”的地方被静默放过。
+  trigger_surface: torch_npu ACLNN foreach 原位快路径（_foreach_mul_/_foreach_add_ 等一元、二元、三元算子）；在 no_grad 中修改需要梯度的张量后再 backward，或传入共享版本计数的视图列表。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

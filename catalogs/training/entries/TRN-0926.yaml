@@ -1,0 +1,65 @@
+id: TRN-0926
+legacy_ids: []
+slug: triton_ascend_libdevice_large_input_reduction
+aliases: []
+title: triton-ascend libdevice 大输入归约与 erfc 抵消
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: triton-ascend
+    component: libdevice __hmf_*_fp32 内建
+  behavior: A5 上 libdevice 的 sin/cos/tan 与 fmod 走 __hmf_*_fp32 内建，FP32 大参数归约失效；erfc 用 1-erf(x) 相减，x≥3.95 抵消为 0，均未报错。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: sin(1e10)=-1.015e24（应-0.4875）、cos(1e10)=5.707e25（应0.8731）、fmod(1e9,3)=-26（应1）、erfc(4.0)=0（应1.54e-8）；3.2.0计算sin(1e10)/cos(1e10)正确，3.6.0切换内建引入回归。
+  visibility: 数值异常
+mitigation:
+  detect: 用 |x|=1e8~1e12 的 sin/cos/tan、1e9~1e38 的 fmod、3.9~5 的 erfc 与 torch CPU 对拍；同时对照 tl.sin/tl.cos 以区分 libdevice 内建路径。
+  fix: 待定（#3848/#3850/#3852 均 open，2026-12-12；#3848 指出 3.6.0 切换 __hmf_*_fp32 引入，可用 3.2.0 对照；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0821（triton-ascend 数学函数次正规归零）同为 libdevice 边界数值域静默错值，但本条是大输入参数归约/互补误差函数抵消，根因不同，不合并来源。
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3848
+  kind: github_issue
+- url: https://github.com/triton-lang/triton-ascend/issues/3850
+  kind: github_issue
+- url: https://github.com/triton-lang/triton-ascend/issues/3852
+  kind: github_issue
+relations: []
+original:
+  mechanism: triton-ascend 3.6.0+dev20261212（Ascend 950PR、CANN 9.1.0、torch 2.10.0+cpu、torch-npu 2.10.0.post7）的 libdevice 在 A5 上把 sin/cos/tan 与 fmod 下沉到 __hmf_sin_fp32/__hmf_cos_fp32/__hmf_tan_fp32/__hmf_fmod_fp32 内建，FP32 大参数的参数归约失效，未约化的输入直接进入多项式：sin(1e10)=-1.0150773e24（参考 -0.4875060）、cos(1e10)=5.7072769e25（参考 0.8731197）、tan(1e10)=75.386（参考 -0.5583496），|x|≥1e12 时 sin/cos 返回 ±inf；cos 在 1e8 已偏成 0.1996578（参考 -0.3633851）。fmod 同样在 |x|≈1e9 起退化：fmod(1e20,3)=2199023255552、fmod(1e9,3)=-26、fmod(1e38,1)=nan（参考 2/1/0）。erfc 则用 1-erf(x) 相减：x=3.9 返回 1.788139e-7（参考 3.479e-8），x≥3.95 因 erf(x) 舍入到 1 而直接返回 0（4.0 应 1.54e-8，5.0 应 1.54e-12）。tl.sin/tl.cos 走 create_sin/create_cos，同输入正确（82 点边界 0 处不匹配），说明缺陷特定于 libdevice 内建路径；Triton-Ascend 3.2.0 计算 sin(1e10)/cos(1e10) 正确，3.6.0 切换内建引入回归。
+  source: 'triton-ascend issue #3848（sin/cos/tan 大输入归约）、#3850（fmod 大输入归约）、#3852（erfc 抵消为 0），均 open，2026-12-12：https://github.com/triton-lang/triton-ascend/issues/3848 https://github.com/triton-lang/triton-ascend/issues/3850 https://github.com/triton-lang/triton-ascend/issues/3852'
+  behavior: 在 Ascend A5 上用 Triton 写自定义 kernel（RoPE 的 sin/cos、位置编码、周期取模、erfc 类损失）时，只要输入进入 1e8~1e38 的大数区间，libdevice.sin/cos/tan/fmod 就会返回完全超出值域的结果（sin(1e10) 得到 -1e24、fmod 得到 2^41 或 nan），erfc 在 x≥3.95 直接变成 0。kernel 编译运行都不报错，正常量级输入也正确，所以单元测试很容易漏掉；训练中表现为个别大坐标/大 logit 位置的激活或梯度突然爆掉，排查时很难怀疑到数学内建函数。
+  trigger_surface: Ascend 950PR (A5)、CANN 9.1.0、triton-ascend 3.6.0 nightly；libdevice.sin/cos/tan/fmod 的 FP32 大输入（|x|≥1e8~1e9），libdevice.erfc 的 x≥3.95。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 编译器
+        to: 算子/内核
+      visibility:
+        from: 静默错误
+        to: 数值异常
+    rewritten:
+    - detail

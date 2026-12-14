@@ -1,0 +1,67 @@
+id: TRN-0932
+legacy_ids: []
+slug: verl_gsm8k_reward_trailing_period_false_negative
+aliases: []
+title: verl gsm8k 答案带句号被判 0 奖励
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: verl
+    component: gsm8k reward scorer
+  behavior: extract_solution 的 [0-9.,] 会吞入句末句号，两种模式都不 strip 末尾 '.'；flexible 不移除千分位，strict 移除，规则不一致；compute_score 严格字符串相等。
+effect:
+  objects:
+  - 训练信号
+  - 训练轨迹
+  detail: '''... is 48.'' 提取为 ''48.'' 判 0（''**48**'' 判 1）；''1,234'' flexible 不去千分位判 0。GRPO 组内全对时该样本 advantage -1.5、其余 +0.5，策略被推离正确答案。'
+  visibility: 静默错误
+mitigation:
+  detect: 对 gsm8k scorer 跑边界用例：句末句号、加粗、千分位、strict/flexible；检查组内全对样本的 reward 是否一致，并回算 advantage。
+  fix: 修复 PR https://github.com/verl-project/verl/pull/9206 （open，未发布）：strict/flexible 共用归一化，去尾部句号与千分位，含 CPU 回归测试
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-13'
+remarks: 与 TRN-0741（OpenRLHF grade_answer 数学等价答案判错）同失效面：答案字符串归一化不足导致正确回答被判 0，GRPO 组内被当成错误样本。本条是 verl gsm8k 的句号/千分位问题。
+evidence:
+- url: https://github.com/verl-project/verl/issues/9205
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0741
+pattern: PAT-TRN-0095
+original:
+  mechanism: verl v0.10.0（769b3e60，scorer 在 main bb7ae42 未变，Python 3.12、torch 2.14.0+cu130、vLLM 0.34.0）的 verl/experimental/reward_loop/reward_score/gsm8k.py 中，extract_solution 的字符类 [0-9.,] 会把句子末尾的句号吞进答案，且两种模式都不 strip 末尾的 '.'；compute_score 用提取结果与 ground truth 做严格字符串相等，因此 'Therefore, the final answer is 48.' 提取成 '48.' 判 0，而 '**48**' 提取成 '48' 判 1。flexible 模式还从不移除千分位（'1,234' 判 0），strict 模式则 replace(',', '')，两套规则不一致；examples/data_preprocess/gsm8k.py 的 ground truth 本身不含千分位。3 步 GRPO smoke（Qwen2.5-1.5B-Instruct、train_batch_size=4、rollout.n=4、默认 std 归一化）中，48 条 rollout 有 2 条因句号被误判；两条都落在全对组：recorded rewards [1,0,1,1]/[1,1,1,0]，正确应为全 1，误判样本拿到 advantage (0-0.75)/0.5=-1.5，其余三条 +0.5，策略被推离正确回答。
+  source: 'verl-project/verl issue #9205（open，2026-12-12，含提取/判分复现与 3 步 GRPO 实测）https://github.com/verl-project/verl/issues/9205'
+  behavior: 用 verl 的 gsm8k reward 做 GRPO 时，模型答对但把答案写成“… is 48.”（句末带句号）会被提取成 '48.' 判 0 分；带千分位的 '1,234' 在 flexible 模式也判 0。训练不报错、reward 曲线只是略低，但在全对的组里这条正确回答会拿到负 advantage，策略被主动推离正确写法；同一答案加不加 ** 加粗会得到 0 或 1 两种分，数据里很难看出来。
+  trigger_surface: verl gsm8k compute_score/extract_solution（flexible 与 strict）；答案以句号结尾、含千分位或加粗；GRPO 组内全对时影响 advantage。
+  discovery: 2026-12-13 每日扫描
+  notes:
+  - '2026-12-14 回访：#9205 新增修复 PR #9206（shared normalization，strip 尾部句号/千分位，覆盖 48. 与 1,234；48.5 不回归），issue 仍 open。'
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  updates:
+  - date: '2026-12-13'
+    fields:
+    - pattern
+  - date: '2026-12-14'
+    fields:
+    - mitigation.fix
+    - original.notes
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

@@ -1,0 +1,51 @@
+id: INF-2809
+legacy_ids: []
+slug: sglang_hicache_d2h_backup_row_reuse_tear
+aliases: []
+title: HiCache D2H 备份与行复用竞态致备份内容撕裂
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sglang
+    component: HiCache start_writing
+  behavior: 写栅栏只排序同批 forward，不覆盖驱逐后的行复用：新请求的 forward 写在 forward stream，早先未加栅栏的 D2H 备份仍在 device_to_host_stream 读同一行
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: 备份存入旧代与新代混合的 KV，后续 load-back 把撕裂内容供给其他请求；无报错，长上下文、高并发下表现为评测分数下降或答案漂移
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 未核实（issue open，2026-12-12，含确定性复现与生产配置窗口测量）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/57694
+  kind: github_issue
+relations: []
+original:
+  mechanism: sglang issue 57694，commit da75d152（main，2026-12-11），单 GPU、eager，复现只用 MHATokenToKVPool、L2TransferEngine 和普通 stream 编排。HiCacheController.start_writing 的写栅栏（write_fence_stream → wait_stream(forward_stream)）只把 D2H 备份与同批 forward 排序，不覆盖行复用方向：驱逐把行还给分配器后，新请求的 forward 写可以在 forward stream 上执行，而更早、仍未完成的 D2H 备份还在 device_to_host_stream 上读同一批行，两者之间没有任何排序。备份因此静默存下“被要求备份的旧代 + 新请求写入的新代”的混合内容；后续 load-back 再把这份撕裂内容供给其他请求。代码注释只承认同批方向（“The copy may read KV a forward is still writing”），eviction-and-reuse 方向完全没有栅栏。
+  source: GitHub sgl-project/sglang issue https://github.com/sgl-project/sglang/issues/57694 （open，2026-12-12，含自包含复现与生产配置窗口测量）
+  behavior: 使用者在开 HiCache host offload 的服务上跑长上下文、高并发负载时，请求不会报错，但某些命中 L3 的请求会拿到混合了两代内容的 KV：回答偏离、重复或前后不一致，评测分数随并发和驱逐频率下降。低并发、短上下文或关闭 HiCache 时看不到，日志里也没有任何异常。
+  trigger_surface: sglang HiCache + host 备份 + 行驱逐后立刻被新请求复用；单请求、无驱逐或关闭 offload 不触发
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

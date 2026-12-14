@@ -1,0 +1,52 @@
+id: TRN-0941
+legacy_ids: []
+slug: megatron_dist_ckpt_process_group_integrity_bypass
+aliases: []
+title: dist_checkpointing 分组加载跳过完整性校验
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: megatron-lm
+    component: dist_checkpointing 校验路径
+  behavior: load 的 process_group 只传给 metadata 判定，未传给两个完整性校验；校验函数硬编码全局 rank0 与 WORLD 广播/早退。
+effect:
+  objects:
+  - 模型权重
+  - 测试判定
+  detail: 4×H200：pg0=[0,1] 载入完好 ckpt，pg1=[2,3] 载入删掉 integrity.json 的坏 ckpt，verify_integrity=True 静默成功；validate_access_integrity 也跳过重叠/缺分片检查。
+  visibility: 静默错误
+mitigation:
+  detect: 用两个不含全局 rank0 的子组分别 load 不同 checkpoint（一份删 integrity.json、一份制造 overlapping/missing shard），断言应抛 CheckpointingException；检查子组调用是否挂在 broadcast_object_list。
+  fix: 上游建议给 verify_integrity_manifest/validate_integrity_and_strict_load/validate_sharding_integrity/_validate_common_state_dict 增加 process_group 并转发，rank0 与广播按 get_global_rank(process_group,0) 限定；issue open，未见修复 PR。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10537
+  kind: github_issue
+relations: []
+original:
+  mechanism: NVIDIA/Megatron-LM main 的 megatron/core/dist_checkpointing/serialization.py：load() 接受 process_group 并把它传给 determine_global_metadata（L183-185），但 verify_integrity_manifest 调用（L130-131）没有传；validation.py:608-630 里 verify_integrity_manifest 硬编码 get_world_size()>1、get_rank()==0 与 broadcast_object_list(..., src=0)，默认使用 WORLD。结果是：(a) 只有 WORLD 子集参与的 load(..., verify_integrity=True, process_group=sub_pg) 会在 broadcast_object_list 上永久挂起；(b) 两个子组同时加载不同 checkpoint 时，只有全局 rank0 检查它看到的完好 ckpt 并向 WORLD 广播 None，另一个子组加载被删掉 integrity.json 的坏 ckpt 也会静默通过。validate_sharding_integrity 与 _validate_common_state_dict 同样用全局 rank0 早退，不含全局 rank0 的子组（如 pg1=[2,3]）直接跳过 overlap/missing-shard 校验。4×H200、pg0=[0,1]/pg1=[2,3] 的 Test 1/2 均确定性复现“坏 ckpt 静默成功”。
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10537
+  behavior: 用 Megatron 分布式检查点按子组加载（多副本推理的 checkpoint_group、非共置多模块加载）时，verify_integrity=True 与 validate_access_integrity=True 看起来都开着，但不在全局 rank0 的子组实际上完全没做完整性/分片校验：缺 integrity.json 或被篡改的 checkpoint 会静默加载成功，直到训练发散才暴露；某些子组单独 load 还会卡在 broadcast 不返回。
+  trigger_surface: Megatron-LM main + dist_checkpointing.load(..., process_group=<不含全局 rank0 的子组>) + verify_integrity=True 或 validate_access_integrity=True；多副本推理/多模块分组加载。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

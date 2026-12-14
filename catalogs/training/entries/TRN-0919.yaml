@@ -1,0 +1,62 @@
+id: TRN-0919
+legacy_ids: []
+slug: npu_fused_optimizer_stale_grad_buffer
+aliases: []
+title: 融合优化器换梯度后仍更新旧缓冲
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: torch_npu
+    component: NpuFusedSGD/AdamW 梯度缓冲
+  behavior: 首次 step 后把 p.grad 缓存进内部缓冲；后续替换 p.grad 或 zero_grad 仍读写旧缓冲，加载断点后合并步数与动量也可能沿用旧状态。
+effect:
+  objects:
+  - 模型权重
+  - 优化器状态
+  - 训练轨迹
+  detail: SGD首次step后改p.grad=3再step，仍按首次grad=1更新，得-1.0非-3.0；zero_grad只清旧缓冲，新p.grad仍为3。标准AdamW张量型step=1载入融合实例再step，步数可达3（标准2）；BertAdam预热存档重建恢复与连续执行不一致，逐参数步数可能仍为0。
+  visibility: 静默错误
+mitigation:
+  detect: 替换 p.grad / zero_grad 后检查优化器实际消费的梯度：单参数 SGD 两次不同梯度 step 与解析解对拍；加载标准 AdamW/BertAdam 状态后核对逐参数 step 与动量。
+  fix: 待定（issue open，2026-12-12；期望更换梯度时刷新合并缓冲、断点恢复重建步数与动量；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-13'
+remarks: 与 DeepSpeed 的 TRN-0317 同失效面：梯度在 optimizer.step 前被替换/掩蔽，但优化器仍消费内部旧缓冲。本条是 torch_npu 融合优化器的梯度缓存与断点恢复路径。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6827
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0317
+pattern: PAT-TRN-0094
+original:
+  mechanism: 'Ascend 910B2（CANN 9.2.0、PyTorch/torch_npu 2.15.0、master 530ca48d）上，NpuFusedSGD 首次 step 后把梯度合并进内部缓冲区；之后执行 p.grad = torch.full_like(p, 3.) 再 step，参数仍按第一次的 grad=1 更新：两次更新后 p=-1.0，而按 1-1-3 应为 -3.0；opt.zero_grad() 也只清旧缓冲，新的 p.grad 仍为 3。融合优化器对梯度从 None 切换到张量、混合精度分组、共享梯度视图的处理同样不刷新。断点恢复场景：把标准 AdamW 的张量型 step=1 状态加载到已有融合实例，再更新一次步数可达 3（标准实现为 2）；BertAdam 预热期间存档后重建优化器，恢复结果与连续执行不一致，逐参数步数可能仍为 0。issue 关联 #6124（AdamW 梯度出现/消失）与 #6594（共享梯度视图）。'
+  source: 'Ascend/pytorch issue #6827（open，2026-12-12，910B2 / CANN 9.2.0 / torch_npu 2.15.0 / master 530ca48d，含最小 SGD 复现与断点恢复场景）https://gitcode.com/Ascend/pytorch/issues/6827'
+  behavior: 用 torch_npu 的 NpuFusedSGD/NpuFusedAdamW 训练时，如果在第一次 optimizer.step() 之后替换或重新赋值 p.grad（梯度掩蔽、梯度手术、对抗训练、断点恢复后重建梯度都很常见），优化器仍然拿第一次缓存的那份梯度去更新参数：最小 SGD 例子中第二次 grad=3 完全没生效，最终参数 -1.0 而不是 -3.0，zero_grad() 也清不掉新梯度。整个过程没有报错、没有日志，loss 曲线只会慢慢偏离；加载外部或断点优化器状态后，逐参数 step 和动量还可能多走一步或少走一步。
+  trigger_surface: torch_npu 融合优化器（NpuFusedSGD/NpuFusedAdamW/BertAdam 等）；首次 step 后替换 p.grad、梯度在 None 与张量间切换、共享梯度视图，或加载标准/断点优化器状态后继续训练。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  updates:
+  - date: '2026-12-13'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

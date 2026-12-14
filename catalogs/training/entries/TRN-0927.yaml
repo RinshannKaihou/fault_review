@@ -1,0 +1,58 @@
+id: TRN-0927
+legacy_ids: []
+slug: msadapter_chunk_ce_inplace_div_not_written
+aliases: []
+title: MSAdapter 分块 CE 原地除法未写回梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: mindspore
+    component: MSAdapter 分块交叉熵
+  behavior: MSAdapter 中 CPU 上 add_、div_ 和分块视图的 copy_ 不更新原缓冲区；分块交叉熵以 grad.div_(有效 token 数) 原地归一化时，参数梯度保留未除累计值。
+effect:
+  objects:
+  - 梯度
+  - 训练信号
+  detail: 3 个有效 token、p=2、单 token 损失 2p+0.1p：平均 loss 显示 4.2，参数梯度 6.3（应 2.1），loss 正确而梯度 3 倍偏大且无报错；no_grad 下 grad_and_value 还直接报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对分块 CE 的平均 loss 与参数梯度分别和单块参考对拍；单独测试 grad.div_(n)、slice 视图 copy_ 是否写回原缓冲；覆盖全忽略标签时分母下限。
+  fix: 待定（issue open，2026-12-12，MindSpore next_gen 3e14fef；期望 add_/div_/copy_ 更新原缓冲区并恢复外层梯度模式；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0550（DeepSpeed SequenceTiledCompute 原地除共享入梯度）同为分块 loss 归一化污染梯度，但本条是 MSAdapter 适配层原地操作不写回，机制不同。
+evidence:
+- url: https://atomgit.com/mindspore/mindspore/issues/29890
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'MindSpore next_gen 基线 3e14fef65914a5d929481dbbac271c88dec588cb 的 MSAdapter（PyTorch API 适配层，Python 3.11、AArch64、CPU 与 Ascend 910B3 单卡）在分块交叉熵路径上存在三个问题。其一，标量缓冲区创建失败：x.new_zeros(()) / new_ones(()) 抛 TypeError: zeros() missing required argument ''size''，因为适配层没有把显式空元组识别为零维 shape。其二，torch.no_grad() 内调用 msadapter.func.grad_and_value 抛 RuntimeError: In no_grad context, you can not calculate gradient，未在局部求导后恢复外层梯度模式。其三，也是最隐蔽的：CPU 上 add_、div_ 和分块视图的 copy_ 不更新原缓冲区，调用方即使不接收返回值也以为已写回；分块 CE 对平均 loss 做原地归一化（grad.div_(有效 token 数)）时，loss 显示正确但参数梯度保留未除的累计值。最小算例：3 个有效 token、p=2、单 token 损失 2p+0.1p，平均 loss≈4.2，参数梯度实测 6.3，期望 2.1。问题在 CPU 和 NPU 两端均可观察到前两项，第三项在 CPU 复现；还涉及切片视图写回、无 ms_op_plugin 时 clamp_min 可用性、全忽略标签时分母下限为 1，以及多个微批按有效 token 总数归一化。'
+  source: 'mindspore issue #29890（open，2026-12-12，含三段 pytest 复现与环境信息）https://atomgit.com/mindspore/mindspore/issues/29890'
+  behavior: 在 MindSpore 的 MSAdapter 上跑分块交叉熵训练时，打印出来的平均 loss 是对的（约 4.2），但参数梯度是错的（6.3，期望 2.1）——原地 div_ 没有把归一化写回梯度缓冲，优化器拿到的是未除有效 token 数的累计值。训练不报错、loss 曲线看起来正常，只是模型更新幅度偏大、收敛轨迹和单块参考对不上；在 no_grad 里求导、创建零维标量、切片视图 copy_ 还会直接抛 TypeError/RuntimeError，掩盖真正的问题。
+  trigger_surface: MindSpore MSAdapter（next_gen 3e14fef）+ 分块交叉熵/分块 loss + 平均归约（grad.div_(有效 token 数)）；CPU 与 Ascend 910B3 单卡，无 ms_op_plugin。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 损失计算
+        to: 算子/内核
+    rewritten:
+    - behavior

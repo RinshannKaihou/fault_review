@@ -1,0 +1,53 @@
+id: INF-2795
+legacy_ids: []
+slug: sglang_pd_eagle_mamba_extra_buffer_state
+aliases: []
+title: PD+EAGLE 下 GDN extra_buffer 状态被清零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sglang
+    component: mamba extra_buffer PD
+  behavior: PD decode 每请求只传一个 mamba state slot，extra_buffer 却维护多个 ping-pong 槽；分配时置 mamba_needs_clear，延迟清零在异步 PD 传输之后执行，目标状态被清零。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: PD(mooncake)+EAGLE+extra_buffer 同开时每个 token 都错但 HTTP 200，draft 接受率仍 0.54；关 PD 或关推测任一即正确；改 no_buffer 后恢复。
+  visibility: 静默错误
+mitigation:
+  detect: PD 分离 + EAGLE + mamba extra_buffer 起服务，确认 transfer 的 mamba state 在 decode 首次 forward 前未被 _collect_deferred_mamba_cow_and_clear 清零；对照关 PD、关推测、改 no_buffer 三组输出
+  fix: 待定（issue 建议 PD decode 把传输态标记为已初始化、或在传输完成前清零；或像 extra_buffer_lazy 一样在 PD 下拒绝 extra_buffer；无 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/57460
+  kind: github_issue
+relations: []
+original:
+  mechanism: sglang v0.5.23（297e54f）在 PD 分离（mooncake 后端、intra-node NVLink）+ EAGLE/MTP 推测解码 + hybrid GDN（mamba）模型上，PD 路径每个请求只转移一个 Mamba state slot（mooncake/conn.py:_send_mamba_state，assert len(prefill_mamba_index)==1），而 --mamba-radix-cache-strategy extra_buffer 让 decode 为每个请求维护多个 tracking/ping-pong slot（memory_pool.py:_alloc_ping_pong_buffer，overlap scheduling 下 mamba_ping_pong_track_buffer_size=2）。两者没有对账：memory_pool.py:1602 在分配时置 req.kv.mamba_needs_clear=True，schedule_batch.py:_collect_deferred_mamba_cow_and_clear 在首次 forward 前把 slot 清零，而首次 forward 可能晚于异步 PD state 传输；开推测后首次 forward 是多 token TARGET_VERIFY，于是用被清零/过期的 recurrent state 做验证。复现于 8×RTX 5090、Qwen3.8-27B-NVFP4（48 线性注意力 + 16 全注意力层、NVFP4 W4A4 + FP8）、prefill TP4 + decode TP4、kv-cache-dtype fp8_e4m3、EAGLE 3 步。只有 PD×推测同时开启时输出乱码（每个 token 都错），draft 接受率仍 0.54、cached_tokens=0；关任一条件或改 no_buffer（配 --disable-overlap-schedule）即正确。
+  source: GitHub issue https://github.com/sgl-project/sglang/issues/57460 （open，2026-12-12，含完整启动参数、控制矩阵与源码定位）
+  behavior: 用 SGLang 做 PD 分离部署、同时开 EAGLE 推测解码，模型是 hybrid GDN（线性注意力/Mamba）且使用 --mamba-radix-cache-strategy extra_buffer 时，生成的每个 token 都是乱码（如把「1+1等于2」答成「}。}8。}سبوك…」），HTTP 仍返回 200，draft 接受率看着正常（0.54），日志无异常。只要关掉 PD 或关掉推测解码，或把 extra_buffer 改成 no_buffer，同一模型同一 checkpoint 立刻恢复正常；普通用户看到的是长回答逐步崩坏、完全不可用。
+  trigger_surface: sglang v0.5.23，PD disaggregation（mooncake/NVLink）+ EAGLE 推测解码 + hybrid GDN/Mamba 模型 + --mamba-radix-cache-strategy extra_buffer（overlap scheduling）；Qwen3.8-27B-NVFP4 等。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

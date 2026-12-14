@@ -1,0 +1,51 @@
+id: TRN-0937
+legacy_ids: []
+slug: megatron_vocab_parallel_kl_zero_times_neg_inf_nan
+aliases: []
+title: vocab_parallel_kl_div 遇 -inf 出 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: megatron-lm
+    component: mtp_kl_loss._local_kl
+  behavior: p=exp(log_p) 后算 p*log_p；log_p 为 -inf 时 p=0，0*(-inf) 产生 NaN；两项熵相减 (p*log_p)-(p*log_q) 在分布接近时发生大数抵消，且做两次归约。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  detail: teacher/student 任一词表项为 -inf 时 KL 全为 NaN；TP>1 时单个 rank 的 padding 词表项即可经 all_reduce 污染所有 rank。H200 fp32/bf16 复现：4×2×128 全 NaN。
+  visibility: 数值异常
+mitigation:
+  detect: 构造 padded_vocab_size > orig_vocab_size 或带 -inf mask 的 teacher/student logits 跑 vocab_parallel_kl_div，检查 NaN；TP>1 时逐 rank 查 NaN 来源。
+  fix: 上游建议改为 torch.where(p==0, 0.0, p*(log_p-log_q)).sum(-1)，用一次归约并保留 p>0 的 +inf；issue open，未见 PR。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10540
+  kind: github_issue
+relations: []
+original:
+  mechanism: NVIDIA/Megatron-LM main fd8330e 的 megatron/core/ops/mtp_kl_loss.py：_local_kl 计算 log_p=teacher.float()*scale-teacher_norm、log_q=student.float()*scale-student_norm、p=log_p.exp()，返回 (p*log_p).sum(-1)-(p*log_q).sum(-1)。当任一词表项 teacher==-inf（padded_vocab_size>orig_vocab_size 的 padding 槽、masked token 或 top-k 截断 teacher）时 log_p=-inf、p=0，p*log_p 等于 0.0*(-inf)=NaN；student==-inf 时 p*log_q 同样 NaN。张量并行下只要一个 rank（例如持有 padding 词表槽的最后一个 TP rank）本地出现 -inf，torch.distributed.all_reduce(loss, group=tp_group) 会把 NaN 传播到所有 TP rank。第二个问题是两项熵相减 (p*log_p)-(p*log_q) 在分布接近时发生大数抵消，且做两次归约。issue 在 H200/PyTorch 2.8 用 4×2×128、student/teacher[...,100:]=-inf 的用例确定性得到全 NaN。
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10540
+  behavior: 用 MTP KL 或词表并行蒸馏损失训练时，只要 teacher 或 student 的 logits 里有 -inf（padding 词表、mask 或 top-k 截断），KL 与总 loss 会变成 NaN，日志通常只显示 loss NaN；TP>1 时即使只有持有 padding 槽的那个 rank 命中，所有 rank 也会一起 NaN，随后梯度与参数被污染。
+  trigger_surface: Megatron-LM main + vocab_parallel_kl_div/_local_kl + TP>1 + teacher/student logits 含 -inf 或 padding 词表槽；bf16/fp32 均可。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

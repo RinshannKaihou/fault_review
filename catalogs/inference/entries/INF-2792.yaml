@@ -1,0 +1,47 @@
+id: INF-2792
+legacy_ids: []
+slug: qgmm_dequant_smoothscale_small_rows_zero
+aliases: []
+title: QGMMDequant smoothScale 小值行量化为全零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: QGMMDequant 行系数阈值
+  behavior: '行系数用 (pts > 1e-7) ? 1/pts : 0 计算，平滑后行最大值 2^-17 时 pts≈6e-8 低于阈值，整行乘数变成 0。'
+effect:
+  objects:
+  - 数值结果
+  detail: x 全 2^-8、smoothScale 全 2^-9、weight 全 1：1024 个输出全 0（应 0.001953125）；smoothScale 改 1 时全为 1，只在平滑后幅度小的非零行触发。
+  visibility: 静默错误
+mitigation:
+  detect: 用小幅度非零行（如 x=2^-8、smoothScale=2^-9）跑动态 pertoken 用例，与公式 K*x*smoothScale*w 对拍；同时覆盖 smoothScale=1 的对照行，检查是否被 DQ_MAX_EPS 归零
+  fix: 待定（issue 建议区分全零行与有效非零最大值行，并用小幅值路径验收；未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9788
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer 的 QuantGroupedMatmulDequant（master ba5162411，CANN 9.0.0 编 Kernel、CANN 8.3.RC1 的 Ascend310P1 PV 模拟器，Host Tiling key 10000005）在启用 smoothScale 的动态 pertoken 路径上，先算 pts = running_max * FLOAT_RECIP_127，再用 (pts > DQ_MAX_EPS) ? (1.0f/pts) : 0.0f 求行乘数（op_kernel/quant_grouped_matmul_dequant_phase_x.h:129/172，阈值常量在 config.h:117，DQ_MAX_EPS=1e-7）。当平滑后的行最大值为 2^-17 时 pts≈6.01e-8 低于阈值，整行乘数被置 0，量化结果与输出全为 0，即使该行原本是非零有效数据。复现 G=M=4、K=N=256、groupList=[1,2,3,4]、weightScale 全 1 FLOAT32、输出 FP16，x 全 2^-8、smoothScale 全 2^-9、INT8 weight 全 1，每个输出应 0.001953125，实测 1024 个全 0；仅把 smoothScale 改为 1 时输出恢复为 1。'
+  source: GitCode issue https://gitcode.com/cann/ops-transformer/issues/9788 （open，2026-12-12，含模拟器复现与源码行号）
+  behavior: 开 smoothScale 的量化 GEMM 遇到幅度很小的非零行（如激活整体在 2^-8 量级、smoothScale 2^-9）时，这一行被整行乘 0，输出全为 0：按公式应为 0.00195 的 1024 个结果实测全 0，接口返回成功、无 NaN、无告警。对照把 smoothScale 设为 1 就恢复正常，因此在量化校准或小激活的专家/层上表现为某些 token 的整行输出消失，下游 attention 或残差里出现局部零块，常规大激活用例完全测不出来。
+  trigger_surface: cann/ops-transformer QuantGroupedMatmulDequant 动态 pertoken + smoothScale，平滑后行最大值使 pts<1e-7；Ascend310P1 模拟器与 CANN 9.0.0 Kernel。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

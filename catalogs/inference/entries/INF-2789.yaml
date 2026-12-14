@@ -1,0 +1,53 @@
+id: INF-2789
+legacy_ids: []
+slug: moe_distribute_combine_v2_end_flag_oob
+aliases: []
+title: MoE CombineV2 结束标志越界写致归约缺失
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: cann
+    component: CombineV2 结束标志
+  behavior: A3 hierarchy 模板写 RDMA_TOKEN_END_FLAG 时未校验写入位置，特定 AIV 核数与 BS 下覆盖相邻 Server 的数据到达标志，通信核提前结束发送。
+effect:
+  objects:
+  - 数值结果
+  detail: A3 双机跨超 RoCE、BS=256、HS=7168、topK=8、BF16：正常 diff≈2.5e-6，异常达 0.230352（阈值 1e-5），算子仍正常返回；50 次循环概率性出现。
+  visibility: 静默错误
+mitigation:
+  detect: A3 双机跑 DeepEP low-latency（DEEP_USE_MODE=ops）DispatchV2+CombineV2 循环 50 次，固定每 token 选两 Server 各 4 专家使两边有效 token 均为 256，比较 Combine 输出与 token×权重和；人为延迟标志读取可提高复现率
+  fix: 待定（issue 仅给源码分析与复现步骤，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9822
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-0923
+original:
+  mechanism: cann/ops-transformer 的 MoeDistributeCombineV2 在 Atlas A3 双机跨超 RoCE 场景下，A3 hierarchy 模板的 SumToWindowAdd 写入 RDMA_TOKEN_END_FLAG 时缺少写入位置边界检查。特定 AIV 核数与 BS 配置下，当前 Server 的结束标志地址与相邻 Server 的数据到达标志重叠，提前置位使对端通信核认为数据已全部到达并结束发送，跨机归约缺少部分 token 的数据。复现用 sgl-kernel-npu 的 DeepEP low latency 用例（DEEP_USE_MODE=ops），BS=256、Hidden Size=7168、TopK=8、moeExpertNum=256、sharedExpertNum=0、quantMode=0、BF16 输入/FP32 专家权重，DispatchV2 输出直接喂 CombineV2、中间不做专家计算，Golden 为原始 token 乘 TopK 专家权重之和；固定每 token 选两个 Server 各 4 专家使两边有效 token 均 256 可稳定触发地址重叠。正常 diff 约 2.5e-6，异常 0.230352，超过 BF16 阈值 1e-5；人为延迟指定通信核读取标志的时机可显著提高复现概率。
+  source: GitCode issue https://gitcode.com/cann/ops-transformer/issues/9822 （open，2026-12-12，含 A3 双机复现参数与源码定位）
+  behavior: A3 双机 RoCE 跑 MoE 推理、开启 DeepEP low-latency 的 Dispatch/Combine 时，偶发某次请求的 Combine 输出与参考差到 0.23 量级（正常 2.5e-6），但算子不报错、服务不中断、返回码全成功；同一配置循环跑 50 次可能只错一两次，表现为个别请求回答突然跑偏、MoE 层输出缺了部分 token 的归约，靠日志和健康检查完全看不出来。
+  trigger_surface: Atlas A3 双机、跨机 RoCE、MoeDistributeDispatchV2 + MoeDistributeCombineV2、BS=256/HS=7168/topK=8/256 专家、BF16、非量化通信。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  updates:
+  - date: '2026-12-13'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

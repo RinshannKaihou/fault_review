@@ -102,3 +102,12 @@
 ## B.16 Slurm 启动脚本在训练步失败后仍返回 0
 
 `OpenRLHF/OpenRLHF #1462`（open，2026-11-30，main 83b31ec）：`examples/scripts/train_nonrl_slurm.sh` 在前台 `srun` 之后又写一行时间戳；若训练进程以非零码退出、但写日志成功，脚本最终返回 0。报告者用本地 `srun` stub 退出 17 实测：marker 与末尾时间戳都写入日志，wrapper 仍退出 0。带 `afterok` 验证作业的流水线会把失败训练当成成功；Ray Slurm 示例有同样的尾部日志命令。属编排层假绿，没有可分析的训练步，按口径记盲区不占故障条目。
+
+## B.17 mssanitizer 动态插桩漏 noinline 子函数致 100% 假阴性、反汇编器误解码致 initcheck 误报
+
+2026-12-13 同工具新增两条，均 Ascend 950PR / CANN 9.2.0 / mssanitizer 26.2.0，属检测工具自身的漏检与误报，不转述为模型计算已损坏：
+
+- [#302](https://gitcode.com/Ascend/mssanitizer/issues/302)（open）：`mssanitizer --tool=memcheck` 等多 TilingKey 工具走 `bisheng-tune --action=instru-probe --tiling-key=<key>` 插桩时，只对函数名匹配 `<key>` 的顶层入口 `*_mix_aic/*_mix_aiv` 插桩，静默跳过入口调用的 `__attribute__((noinline))` 子函数；`bisheng-tune` 退出码 0，最终输出 `No error detected.`，即使人为构造严重 GM 读写越界正控用例也 100% 假阴性。ops-transformer 多个大型算子（如 GenericBlockSparseAttention 的 `GbsaInferMxfp4Head`）正实际使用 noinline 子函数。
+- [#303](https://gitcode.com/Ascend/mssanitizer/issues/303)（open）：`hiipu64` 反汇编器（`llvm-objdump`/`bisheng-tune` 共用）在 `MMAD.*` 的第 4 操作数 `rs3=X7`（bits[31:28]=0xF 且 bits[6:0]=0x1d）时无条件误解码为 `VAG_V310`，`--mcpu=dav-c310-cube` 也一样。插桩因此漏报该 `MMAD` 对 L0C 的初始化写，`initcheck` 对随后合法的 `FIX_L0C_TO_UB` 报 `uninitialized read`（GBSA MXFP8、tiling key 9250002900000341 实测 8192 字节误报）；`racecheck`/`memcheck` 同时丢失该指令对 L0A/L0B/L0C 的访存记录。
+
+两条都让「sanitizer 无报错」失去证明力：一条是漏报导致问题被放过，一条是误报侵蚀告警可信度；按口径记盲区，不占故障条目。

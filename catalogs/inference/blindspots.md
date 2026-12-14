@@ -71,3 +71,8 @@
 
 - [Ascend/torchair !3823](https://gitcode.com/Ascend/torchair/merge_requests/3823)：`TORCHINDUCTOR_ASCENDC_EAGER_OVERRIDE` 依赖 `precision_check._extract_aten_fragment` 从 `IR.origins`/`read_writes` 事后重建融合 kernel 的 aten 子图；provenance 被跨 kernel 累积、`origin_node` 常为 `None`、matmul→epilogue 的寄存器内传递对 `read_writes` 不可见，导致还原不出的 fragment 输入退化为 `fabricate`（喂零）。`eager_fn` 拿零当真实张量重放，精度对拍结果静默错误；属对拍工具盲区，不能据此判定融合 kernel 已损坏。修复 PR 改用 `traced_graph` 在 lowering 期记录精确 aten 子图（open）。
 - [Ascend/msprobe #728](https://gitcode.com/Ascend/msprobe/issues/728)：分布式通信 dump 的输入输出错配、异步路径漏采；dump 文件不能直接作为通信算子输入/输出正确性的证据，需与显式 IPC/Notify 对照或 kernel 侧计数交叉验证。
+
+## IB.11 2026-12-13 批次的测试/构建假绿盲区
+
+- [cann/ops-transformer #9760](https://gitcode.com/cann/ops-transformer/issues/9760)：4 个 attention pytest 启动脚本吞掉失败退出码，pytest 失败或零用例仍返回 0；CI 绿不能作为这些 attention 用例通过的证据，需核对报告中的实际用例数与 fail 计数。
+- [cann/ops-transformer #9781](https://gitcode.com/cann/ops-transformer/issues/9781)、[#9784](https://gitcode.com/cann/ops-transformer/issues/9784)：`compile.sh` 的构建失败断言在保存 `BUILD_EXIT_CODE` 后仍断言 0，`build_opp_kernel_static.py` 另有四层吞错，static 编译失败仍可能返回成功并缺失 kernel resource；以构建退出码判断产物完整性的流水线存在假绿窗口。

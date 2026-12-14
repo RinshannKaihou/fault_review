@@ -1,0 +1,51 @@
+id: TRN-0942
+legacy_ids: []
+slug: inductor_npu_exp2_fp32_ulp_fp8_quant
+aliases: []
+title: Inductor exp2 偏差 4 ULP 改变 FP8 梯度量化
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: pytorch
+    component: triton_experimental exp2
+  behavior: triton_experimental 把整数 FP32 输入的 exp2 编译成近似实现，exp2(13) 输出 8192.00390625（比可精确表示的 8192 偏 4 ULP）；eager 路径输出 8192。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: 双卡 FP8 行并行训练中，反向输入量化前梯度一致，但两 rank 各有 6/11 个 scale 由 8192 变 8192.00390625，改变 32/53 个 E4M3 量化码值；换回 eager 左操作数后权重梯度逐位一致。
+  visibility: 静默错误
+mitigation:
+  detect: 用整数输入 -126..127 跑 exp2，TorchInductor triton_experimental 与 eager 逐位对拍；再检查下游 FP8 per-row/per-token 量化码是否变化。
+  fix: 修复 PR https://gitcode.com/Ascend/pytorch/merge_requests/51614 （open，未发布；让整数 FP32 exp2 返回精确的正规二次幂）。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6838
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/merge_requests/51614
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: Ascend 950DT、PyTorch 2.15 开发版、torch-npu 2.15 开发版，设置 TORCHINDUCTOR_NPU_BACKEND=triton_experimental 后，FP32 输入 13 的 exp2 输出 8192.00390625，数学结果 8192 可由 FP32 精确表示，偏差 4 ULP；同机 NPU eager 输出 8192。复现只需 torch.compile(torch.exp2, backend="inductor", fullgraph=True) 对 torch.arange(-16,25,dtype=torch.float32).npu() 执行。issue 进一步在双卡 FP8 行并行训练中观察到：反向输入量化前的梯度一致，但两个 rank 各有 6 和 11 个 scale 从 8192 变为 8192.00390625，改变了 32 和 53 个 E4M3 量化值；仅把 exp2 的左操作数换回 eager 后，权重梯度即与 eager 逐位一致。修复 PR !51614 针对整数输入返回精确二次幂，小数/非有限值/范围外输入保持原语义；PR open 未发布。
+  source: https://gitcode.com/Ascend/pytorch/issues/6838 ；修复：https://gitcode.com/Ascend/pytorch/merge_requests/51614
+  behavior: FP8 训练用 torch.compile 的 triton_experimental 后端时，含 exp2 的门控或缩放路径不会报错、也不出 NaN，单算子看只是最后几位不同；但分布式 FP8 行并行里少数 scale 会被推过量化边界，权重梯度与 eager 无法逐位对齐，且偏差随 rank 不同，属于典型的“精度也能跑、对拍才发现”的静默漂移。
+  trigger_surface: Ascend 950DT；PyTorch 2.15 开发版 + torch-npu 2.15；TORCHINDUCTOR_NPU_BACKEND=triton_experimental；FP32 exp2 的整数（二次幂）输入；下游 FP8 per-token/per-row 量化。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

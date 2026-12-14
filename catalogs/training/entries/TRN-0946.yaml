@@ -1,0 +1,50 @@
+id: TRN-0946
+legacy_ids: []
+slug: triton_ascend_simd_mixed_cv_select_load
+aliases: []
+title: triton-ascend 混合 CV 路径错编译 select 与 load
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: simd+mixed_cv 代码生成
+  behavior: simd+enable_mixed_cv 混合 CV 向量化下，谓词依赖 libdevice 结果的第二个 tl.where 对部分元素返回≈0；同内核正/负 stride load 并存时负 stride 载入除首行外全错。
+effect:
+  objects:
+  - 数值结果
+  detail: tl.where 链 110/4096 元素超 0.01、最大误差 0.34；负 stride load 992/1024 错，深图中经 sum/cumsum 放大到约 6.4e6。默认编译选项与单独算子均正确。
+  visibility: 静默错误
+mitigation:
+  detect: 同一 kernel 用默认选项与 compile_mode="simd"+enable_mixed_cv 各跑一次逐位对拍；构造 libdevice 结果作谓词的两级 where，以及正/负 stride 混合 load。
+  fix: 待定（#3859/#3860 open，2026-12-13；未见修复 PR）。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: 与 TRN-0926（libdevice 大输入归约/erfc）、TRN-0928（Inductor width-2 tl.where）机制不同：本条限定 simd+mixed_cv 混合 CV 代码生成。
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3859
+  kind: github_issue
+- url: https://github.com/triton-lang/triton-ascend/issues/3860
+  kind: github_issue
+relations: []
+original:
+  mechanism: triton-ascend 3.6.0.post3、Ascend 950PR、CANN 9.1.0，两个独立最小复现：#3859 中链 x/y→where→sinh→compare→where→exp10 的第二个 tl.where 谓词 a1>libdevice.sinh(a1)，编译后对数据相关的部分元素返回 ≈0 而非 x/y，下游 exp10/exp/exp2/sin/tan/sinh 全错（110/4096 元素误差 >0.01，最大 0.34；cos/cosh 因在 0 附近≈1 而掩盖）；去掉 sinh、第二个 where 或下游 tl.sum 任一则不复现。#3860 中同一 kernel 同时含 backward（负 stride）tl.load 与 forward（正 stride）tl.load，在 compile_mode="simd" + enable_mixed_cv=true 下负 stride load 除第 0 行外全部读错（992/1024），默认编译选项或只保留负 stride load 时正确；原始深图里错值经 div_rn→tl.sum→tl.cumsum→flip→cumsum 放大到约 6.4e6。两例均为结构性 codegen 错误、与数据内容无关，报告者称同属 mixed-CV 一类缺陷但是不同算子。
+  source: https://github.com/triton-lang/triton-ascend/issues/3859 ；https://github.com/triton-lang/triton-ascend/issues/3860
+  behavior: 在 Ascend 上用 Triton 写训练 kernel 时，只要打开 compile_mode="simd" 和 enable_mixed_cv，含“libdevice 结果参与谓词的 tl.where”或“正负 stride 混合 load”的内核就可能静默算错：输出不报错、不 NaN，部分元素变成接近 0 或整行读错，经过归约/cumsum 后误差可放大到百万量级。关掉这两个选项或单独跑对应算子又完全正常，常规单测很难覆盖。
+  trigger_surface: triton-ascend 3.6.0.post3 + Ascend 950PR + compile_mode="simd" + enable_mixed_cv=true；谓词依赖 libdevice 结果的 tl.where，或同内核正/负 stride load 并存。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

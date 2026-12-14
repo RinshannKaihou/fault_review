@@ -1,0 +1,48 @@
+id: INF-2794
+legacy_ids: []
+slug: sglang_dsv4_swa_cache_skip_fp8_g32
+aliases: []
+title: DSV4 SWA 缓存末 64 通道跳过 FP8 G32
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sglang
+    component: DSV4 SWA cache writer
+  behavior: SWA 窗口缓存写入时对最后 64 个 key 通道直接存 BF16，未按 checkpoint 参考对全部 512 通道做 G32 FP8 量化/反量化。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: H200 默认 v4 布局：单位 RMS/恒等 RoPE 时 channel 448 读回 0.50390625，参考 G32 为 0.5；两值均为 BF16 可表示，跨实现缓存无法无损导入。
+  visibility: 静默错误
+mitigation:
+  detect: 用单位 RMS、恒等 RoPE 的合成 key，比较 SGLang SWA 缓存与 checkpoint 参考 G32 量化/反量化后的逐通道值；重点检查 448–511 通道，并验证同一 cache 在参考实现中的可导入性
+  fix: 待定（issue 给出 checkpoint 参考实现 kernel.py:98-123 与窗口写 model.py:701-719；无 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/57431
+  kind: github_issue
+relations: []
+original:
+  mechanism: SGLang 在 NVIDIA H200（SM90）上服务 deepseek-ai/DeepSeek-V4.1-Flash-1017 时，默认 CUDA 路径（commit 1338c00c09e1e9dc469317c9f407626216a647c5，KV layout v4，auto 在 SM90 也选 V4）把 SWA 窗口 key 的最后 64 个通道在 RoPE 后直接写成 BF16，而 checkpoint 参考对 RoPE 后的全部 512 个通道按 32 一组做 FP8 量化再反量化后存入窗口缓存（inference/model.py:701-719、inference/kernel.py:98-123）。两者在逻辑值上即可区分：单位 RMS、恒等 RoPE 的 key，channel 448 从 H200 cache 读回 0.50390625，参考 G32 规则给 0.5；两个值都能用 BF16 精确表示，因此差异与物理行宽无关。混合 writer 只对部分通道量化，导致跨实现（其他引擎或 checkpoint 自带 cache）无法无损导入已有 H200 cache，也使依赖参考 G32 值的下游计算出现偏差。
+  source: GitHub issue https://github.com/sgl-project/sglang/issues/57431 （open，2026-12-12，含 checkpoint 源码链接与逐通道数值）
+  behavior: 在 H200 上用 SGLang 跑 DeepSeek-V4.1 的滑动窗口注意力时，窗口 KV 缓存里最后 64 个 key 通道没有按模型参考做 FP8 分组量化，读回来是未经量化的 BF16 值：单位 key 的 channel 448 是 0.50390625，而参考应为 0.5。服务本身正常、输出肉眼难辨，但与同模型其他实现（或 checkpoint 自带 cache）对拍时注意力分数有系统偏差，已有 H200 cache 也不能无损迁移；长上下文滑动窗口层的累积误差会表现为质量轻微退化。
+  trigger_surface: SGLang + DeepSeek-V4.1-Flash-1017，H200/SM90，KV layout v4（默认/auto），SWA 窗口缓存写入；FP8 KV 量化参考。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

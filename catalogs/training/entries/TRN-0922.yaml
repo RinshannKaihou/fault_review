@@ -1,0 +1,59 @@
+id: TRN-0922
+legacy_ids: []
+slug: op_plugin_foreach_copy_host_queue_wrong_value
+aliases: []
+title: _foreach_copy_ 主机队列未同步偶发错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: ForeachCopy 拷贝队列
+  behavior: 阻塞拷贝直接取设备流而未等待主机队列前序写下发；异步队列只持地址不跟踪主机缓冲生命周期；按源 dtype 分组还会改变跨组读写顺序。
+effect:
+  objects:
+  - 数值结果
+  - 优化器状态
+  detail: 默认队列 200 次阻塞 D2H 有 1 次读回错值；上一项目标作为下一项来源时，混合精度列表按组重排可让后续项读到旧值；异步主机视图复用也可损坏数据。
+  visibility: 静默错误
+mitigation:
+  detect: 固定时序重复跑阻塞 D2H 拷贝并断言目标全 1；用前一项输出作下一项来源的列表检测跨组重排；异步路径持主机视图反复复用后同步校验 NPU 内容。
+  fix: 待定（issue open，2026-12-12；期望阻塞路径同步传输设备流、异步队列跟踪主机缓冲、分组保持逐项语义；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与推理库 INF-2408 同为 ForeachCopy 静默错值但机制不同：本条是主机队列/异步缓冲生命周期与分组顺序，INF-2408 是重叠视图别名。
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/879
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend/op-plugin master cc1ae3b + Ascend/pytorch master 530ca48d（910B2、CANN 9.2、PyTorch/torch_npu 2.15.0、Python 3.12）的 ForeachCopyKernelOpApi.cpp 有三类缺陷。其一，阻塞路径直接取得设备流，主机队列中此前提交的写入可能尚未下发；当前设备与传输设备不同时还可能同步到另一张卡的流，导致阻塞返回时读不到传输设备上刚写入的值——默认队列下 200 次阻塞 D2H 有 1 次错值。其二，异步队列只保存源/目标地址，不跟踪非空主机缓冲区的使用，主机源张量可能在传输完成前被释放并复用，带偏移的 CPU 视图按块拷到 NPU 后立即释放再申请同大小缓冲即可破坏数据。其三，按源 dtype 分组会改变跨组读写顺序：列表 [fp32,fp16,fp32,fp16] 中若上一项目标成为下一项来源，重排后后续项可读到旧值（期望四个张量都为 1）。同类型 INT32 的主机传输即可触发，报告者用 64 次阻塞拷贝和交错来源/目标列表复现。
+  source: 'Ascend/op-plugin issue #879（open，2026-12-12，含阻塞/异步/混合精度三类复现）https://gitcode.com/Ascend/op-plugin/issues/879'
+  behavior: 训练里用 torch._foreach_copy_ 批量搬优化器状态或梯度（例如断点恢复、CPU/NPU 之间搬动量、混合精度分组拷贝）时，阻塞拷贝返回后偶尔读到旧值或错值：同样代码 200 次里可能错 1 次，重跑又不复现。更隐蔽的是列表里后一项的源正好是前一项的目标时，按 dtype 分组会打乱逐项顺序，后面的张量拿到旧内容；异步路径复用主机视图则可能整块数据损坏。全程无异常、无日志，表现为偶发 loss 抖动或恢复后参数不一致，极难定位。
+  trigger_surface: torch_npu _foreach_copy_ / aclnnForeachCopy；阻塞 D2H 前有主机队列写下、异步主机视图复用、混合 dtype 列表且来源/目标首尾相接；CANN 9.2 + torch_npu 2.15.0。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 运行时/执行
+        to: 算子/内核
+      visibility:
+        from: 不可复现
+        to: 静默错误

@@ -1,0 +1,57 @@
+id: INF-2796
+legacy_ids: []
+slug: torch_npu_inductor_rsplit_inplace_binding_drop
+aliases: []
+title: Inductor rsplit combine 因 inplace 绑定未发射
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: _npu_rsplit_out_binding
+  behavior: 被拆分 kernel 除 target_out 外还有无关 inplace_buffers 时，绑定收集超过 1 项返回 None，combine kernel 被静默跳过。
+effect:
+  objects:
+  - 数值结果
+  detail: triton_experimental 开启 rsplit 时目标输出保持未写入脏数据；Super_SloMo 推理最大误差约 9.09，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对同时含归约输出与融合 inplace buffer 的图开 rsplit，检查生成代码是否包含第二阶段 combine kernel、target_out 是否被写；用未开 rsplit 的结果作基线
+  fix: 待定（issue 建议 _npu_rsplit_out_binding 优先匹配 kernel._npu_rsplit_target_out；未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6835
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-2495
+pattern: PAT-INF-0242
+original:
+  mechanism: Ascend/pytorch 的 triton_experimental 后端在开启 rsplit（两阶段归约拆分）时，若被拆分的 kernel 除归约输出 target_out（在 output_buffers）外还带有无关 inplace_buffers（如融合的输入复用 buffer in_out_ptr0），_npu_rsplit_out_binding(partial) 会收集到多于 1 个绑定项并返回 None。于是 _npu_emit_rsplit_combine 静默跳过第二阶段 combine kernel 的发射，而第一阶段 partial kernel 早在 Pass 2 之前已把 target_out 的写入重定向到 workspace buffer，target_out 最终保持未写入状态（含脏数据）。复现为 Super_SloMo 推理输出最大误差约 9.09；该缺陷与 INF-2495 的 combo kernel standalone 路径不同，根因在绑定选择阶段未优先使用 Pass 2 之前记录的 kernel._npu_rsplit_target_out。
+  source: GitCode issue https://gitcode.com/Ascend/pytorch/issues/6835 （open，2026-12-12）
+  behavior: 用 torch.compile 的 triton_experimental 后端跑含两阶段归约的模型（如 Super_SloMo 视频推理），当同一个融合 kernel 里还复用了输入 buffer 时，编译不报错、运行不崩溃，但归约输出那一块显存从头到尾没被写，读回来是随机旧值：整网输出最大误差约 9，画面/结果肉眼可见地错。关掉 rsplit 或去掉无关 inplace buffer 才恢复，常规单归约或没有输入复用的图不受影响。
+  trigger_surface: Ascend/pytorch triton_experimental + rsplit 两阶段归约，被拆分 kernel 同时带无关 inplace_buffers；Super_SloMo 等含大归约的推理图。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  updates:
+  - date: '2026-12-13'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

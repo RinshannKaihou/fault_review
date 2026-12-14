@@ -1,0 +1,54 @@
+id: TRN-0939
+legacy_ids: []
+slug: megatron_fsdp_v2_init_optimizer_state_decay
+aliases: []
+title: Megatron-FSDP v2 初始化优化器状态静默衰减权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: megatron-lm
+    component: FSDP v2 优化器 state 初始化
+  behavior: init_optimizer_state 在零梯度上直接 step，不清零 lr/weight_decay，解耦 weight decay 静默衰减权重；部分 state 时提前返回，live grad 被清零。
+effect:
+  objects:
+  - 模型权重
+  - 梯度
+  detail: 2×H200复现：B1a max_diff=0.003496；B1b uninitialized_indices=[2,3]；B1c live_weight_diff=0.1、grads_remaining=0；B2 retry_err=AssertionError()。
+  visibility: 静默错误
+mitigation:
+  detect: 在 fully_shard_optimizer 后、加载 checkpoint 前调用 init_optimizer_state，比较参数是否变化、所有参数是否都有非空 state、live .grad 是否保留；再模拟 optimizer.step 抛异常后重试。
+  fix: 上游建议临时把 lr/weight_decay 置 0、按每个参数补齐 state、保留 live .grad；并在 step 异常时恢复 casted_grads 与 grad_dtype。issue open，未见修复 PR。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: 与 TRN-0109（MFSDP v2 下 clip 读错梯度）同属 Megatron-FSDP v2 优化器适配层，但本条是 state 初始化/权重衰减/异常恢复，机制不同。
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10519
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'NVIDIA/Megatron-LM main 888f7977cda6f23ae7bd71692028350fca6fd958 的 megatron/core/distributed/fsdp/src/megatron_fsdp/experimental/optimizer.py。Bug 1：init_optimizer_state() 在 optimizer.state 为空时给每个缺 grad 的参数造 torch.zeros_like，然后直接 optimizer.step() 与 zero_grad()；对 AdamW/SGD/Muon 等，零梯度 step 仍执行解耦 weight decay（p *= 1-lr*weight_decay），在加载 checkpoint 或训练开始前静默改动 main_weight/model_weight。若 optimizer.state 只有部分参数有条目（新增解冻参数组或 defaultdict 查找留下空 dict），`if optimizer.state: return` 会把其余参数留在未初始化状态；若参数已有 live .grad，则会被本次 step 消费后清零。Bug 2：fully_shard_optimizer() 的 step_pre_hook 把原梯度压入 casted_grads 并把参数转成 param.dtype、同时改写 grad_dtype；PyTorch 的 step_post_hook 在 pre_hook 或 optimizer.step() 抛异常时不会执行，之后每次 step 都撞上 assert not casted_grads，参数 grad_dtype 也永久停在 fp32。2×H200 复现输出：B1a max_diff=0.003496、B1b uninitialized_indices=[2,3]、B1c live_weight_diff=0.1/ grads_remaining=0、B2 retry_err=AssertionError()。'
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10519
+  behavior: Megatron-FSDP v2 训练在初始化优化器状态后，参数会在没有真正训练步的情况下被 weight decay 悄悄缩小（AdamW wd>0 时最明显），从 checkpoint 恢复后首步 loss 与权重对不上；部分参数还没有优化器 state，混合精度 DCP 加载后这些参数的更新会缺失或异常。若某次 step 抛出临时错误，后续所有 step 会一直 AssertionError，且参数梯度 dtype 卡在 fp32。
+  trigger_surface: Megatron-FSDP v2 + fully_shard_optimizer + init_optimizer_state；AdamW/SGD/Muon 且 weight_decay>0；部分参数已有 state 或 live grad；step_pre_hook/optimizer.step 抛异常后重试。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

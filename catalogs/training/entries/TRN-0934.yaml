@@ -1,0 +1,54 @@
+id: TRN-0934
+legacy_ids: []
+slug: torchtitan_resume_optimizer_config_ignored
+aliases: []
+title: torchtitan 续训改优化器配置被 ckpt 覆盖
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: torchtitan
+    component: optimizer load_state_dict
+  behavior: optimizer load_state_dict 除 params/param_names/capturable 外拷贝 checkpoint，lr/weight_decay/betas/eps 用旧值；调度器仅重算 lr，二者不同步。
+effect:
+  objects:
+  - 优化器状态
+  - 训练轨迹
+  detail: 续训改配置后首步仍用 ckpt lr，第二步起用新 lr；weight_decay/betas/eps 整轮保持 ckpt 旧值且无告警。CPU/DCP 复现：调度器报 lr 0.00375，param group 最终 0.00075。
+  visibility: 静默错误
+mitigation:
+  detect: 保存 ckpt 后用不同 lr/weight_decay/betas/eps 续训，打印首步与第二步 param group 实际超参及 _last_lr；对比调度器配置与 optimizer param_groups。
+  fix: 待定（issue 给出方向：_unflatten_optim_state_dict 保留 live lr，LRSchedulersContainer.load_state_dict 写 _last_lr 到 param groups，并更新既有测试；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-13'
+remarks: 与 TRN-0904（优化器 CUDA graph 固化 lr 与 weight decay）同属优化器超参未跟随配置，但本条发生在 resume 的 load_state_dict，且 betas/eps/weight_decay 被 ckpt 覆盖、lr 仅首步旧值。
+evidence:
+- url: https://github.com/pytorch/torchtitan/issues/6653
+  kind: github_issue
+relations: []
+original:
+  mechanism: torchtitan（torch 2.12/2.13 附近，main bd507bd0）在 resume 时，DCP 的 load 按 key 排序调用 load_state_dict，lr_scheduler 先于 optimizer。LRSchedulersContainer.load_state_dict（torchtitan/components/optim/lr_scheduler.py:300-314）只恢复 last_epoch，并用新配置的 base_lrs 重算 _last_lr，但不写回 param groups；随后 optimizer 的 _unflatten_optim_state_dict（torchtitan/components/optim/utils.py:203-223）除 params、param_names、capturable 外把所有 param-group 键从 checkpoint 拷贝，于是 lr、weight_decay、betas、eps 全部采用 checkpoint 的旧值。训练步在 optimizer 之后才跑 scheduler（optim.py:173-174），因此续训后第一步用 checkpoint 的 lr，第二步起 scheduler 把 lr 改成新配置值；而 weight_decay、betas、eps 在整轮训练中一直是 checkpoint 的旧值，没有任何告警。CPU/DCP 复现：新配置 lr=0.00375，续训后 param group 最终为 0.00075；不变配置续训不受影响。issue 还列出三项既有测试与修复方向的冲突：需要决定 lr 以 scheduler 还是 checkpoint 为准，并同步修改 _unflatten_optim_state_dict 与 LRSchedulersContainer。
+  source: 'pytorch/torchtitan issue #6653（open，2026-12-12，含 CPU/DCP 复现、代码定位与修复约束）https://github.com/pytorch/torchtitan/issues/6653'
+  behavior: 训练中断后想改优化器超参再续训（例如换了 weight_decay、betas、eps 或 lr）时，torchtitan 只部分应用新配置：第一步仍用 checkpoint 的 lr，第二步起 lr 才变成新值，而 weight_decay、betas、eps 整轮都还是旧 checkpoint 的值。脚本不报错、日志也不提示配置被覆盖，看起来像新配置已生效；结果是续训轨迹和预期不一致，调参实验得出的结论可能是错的。只有打印 param_groups 里的实际超参，或对比不变配置续训，才能发现。
+  trigger_surface: torchtitan DCP checkpoint resume + 修改 lr/weight_decay/betas/eps 后继续训练；DCP load 的 lr_scheduler 与 optimizer 加载顺序。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

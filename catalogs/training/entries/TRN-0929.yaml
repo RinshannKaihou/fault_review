@@ -1,0 +1,82 @@
+id: TRN-0929
+legacy_ids: []
+slug: ascend950_activation_grad_extreme_overflow_family
+aliases: []
+title: Ascend 950 激活与梯度极值中间溢出族
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: arch35 激活/梯度实现
+  behavior: arch35 多个激活与反向实现对有限输入先乘、先平方或先取指数，计算易溢出中间量，未改用代数等价、中间量有界形式。
+effect:
+  objects:
+  - 梯度
+  - 数值结果
+  - 隐状态
+  detail: MishGrad/SoftsignGrad/SoftplusGrad/LogSigmoidGrad 对有限大输入返回 0；SwishGrad 返回 NaN；Softplus beta=±2^-128、Elu alpha*scale=1 时前向变 Inf；AtanGrad 有限大输入梯度为 0。
+  visibility: 数值异常
+mitigation:
+  detect: 对 950 arch35 的 Mish/Softsign/Softplus/Swish/LogSigmoid/Atan/Elu 用大幅值有限输入与上游梯度扫描，与 CPU fp64 参考对拍梯度，特别检查返回 0 或 NaN 的样本。
+  fix: '待定（#12613/#12615/#12622/#12623/#12624/#12625/#12646 与 ops-math #6114 均 open，2026-12-12；多数给出有界重排方向，未见合并 PR）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-13'
+remarks: 与 TRN-0519（FastGeluGrad 大有限输入返回 NaN）同族：arch35 激活/反向先算易溢出中间量，未用代数等价的有界形式。本条汇总同日一批同类算子（Mish/Softsign/Softplus/Swish/LogSigmoid/Atan/Elu）。
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12613
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/12615
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/12622
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/12623
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/12624
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/12625
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/12646
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-math/issues/6114
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0519
+pattern: PAT-TRN-0078
+original:
+  mechanism: 'Ascend 950PR / arch35、CANN 9.2.0 与 9.3.0 分支上，一批激活与反向算子对有限输入先计算易溢出的中间量，导致结果越界或梯度被置零。ops-nn #12622：aclnnMishBackward 对大负 self 和大上游梯度先算 x*tanh(softplus(x)) 等中间量，返回 0 而非有限梯度；#12623：SoftsignGrad 分母平方在 |x| 大时溢出，有限梯度被置 0；#12624：SoftplusGrad 在 FP16 下 exp(beta*x) 分母提前溢出，非零梯度置 0；#12625：SwishGrad 的 beta*self 在有限 beta 与大 self 下溢出，返回 NaN；#12646：LogSigmoidGrad 在正输入和大上游梯度下返回 0；#12613：aclnnSoftplus 在 beta=±2^-128 时把可表示的 FP32 结果算成无穷；#12615：aclnnElu 在 alpha 与 scale 互为倒数时出现中间溢出。ops-math #6114：Ascend 950 的 AtanGrad 对有限大输入返回零梯度。报告均给出具体输入与与 CPU/参考实现的对比，接口返回成功、无异常。根因不是单一公式，而是同一类实现选择：先乘/先平方/先取指数，未改用代数等价、中间量有界的形式（如先形成 s*(s-1) 再乘有限 x）。'
+  source: 'cann/ops-nn issue #12613/#12615/#12622/#12623/#12624/#12625/#12646 与 cann/ops-math issue #6114，均 open，2026-12-12：https://gitcode.com/cann/ops-nn/issues/12613 https://gitcode.com/cann/ops-nn/issues/12615 https://gitcode.com/cann/ops-nn/issues/12622 https://gitcode.com/cann/ops-nn/issues/12623 https://gitcode.com/cann/ops-nn/issues/12624 https://gitcode.com/cann/ops-nn/issues/12625 https://gitcode.com/cann/ops-nn/issues/12646 https://gitcode.com/cann/ops-math/issues/6114'
+  behavior: 在 Ascend 950 上用 arch35 算子训练时，激活函数或其反向遇到幅值较大的有限输入会静默出错：Mish/Softsign/Softplus/LogSigmoid 的反向直接返回 0，Swish 反向返回 NaN，Softplus 在极小 beta、Elu 在 alpha*scale=1 时前向变成 Inf，Atan 反向对大输入给 0 梯度。算子不报错、loss 可能只是慢慢变差或突然 NaN；只有把同一批输入拿到 CPU 或 fp64 参考上对拍梯度，才会发现这些位置的梯度本应是有限的非零值。
+  trigger_surface: Ascend 950PR/950DT（arch35）、CANN 9.2.0/9.3.0；Mish/Softsign/Softplus/Swish/LogSigmoid/Atan/Elu 的 aclnn 前向或反向，输入为大幅值有限数或极小 beta/alpha 与 scale 互为倒数。
+  discovery: 2026-12-13 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-13'
+  updates:
+  - date: '2026-12-13'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 数值结果
+        to: 梯度
+    rewritten:
+    - behavior
+    uncertain:
+    - visibility

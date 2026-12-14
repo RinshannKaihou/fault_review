@@ -1,0 +1,66 @@
+id: TRN-0936
+legacy_ids: []
+slug: megatron_float16module_router_fp32_buffers_downcast
+aliases: []
+title: Float16Module 静默转型 Router FP32 计数
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: megatron-lm
+    component: TopKRouter FP32 计数 buffer
+  behavior: TopKRouter 的 ga_steps 与 global_tokens_per_expert 两个 FP32 buffer 未受 keep-in-fp32 保护，Float16Module 转型时被降为 bf16/fp16。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  detail: BF16 跑 260 个微批后 ga_steps 停在 256.0、global_tokens_per_expert.sum()=2048（应 2080）；FP16 单专家累计 >65504 token 时 buffer 变 inf，router 权重梯度出现 NaN。
+  visibility: 数值异常
+mitigation:
+  detect: 用 Float16Module 包 TopKRouter，跑 >256 个梯度累积微批后检查 ga_steps 是否仍递增、计数是否精确；FP16 下检查 buffer 是否 inf 及 router grad NaN。
+  fix: 上游建议在 TopKRouter.__init__ 用 mark_keep_in_fp32 标记并在 _maintain_float32_expert_bias 中恢复；issue open，未见修复 PR。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-14'
+remarks: 与 TRN-0149（torchtitan module.to 静默转型专用 buffer）同机制：刻意保持 FP32 的计数/累加 buffer 未做 dtype 保护，被整体转型后计数失准；本条是 Megatron Float16Module 下的另一实例。
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10535
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0149
+pattern: PAT-TRN-0020
+original:
+  mechanism: NVIDIA/Megatron-LM main fd8330e 的 megatron/core/transformer/moe/router.py:263-278：TopKRouter.__init__ 把 global_tokens_per_expert 与 ga_steps 注册为 torch.float32 buffer，但既没有 mark_keep_in_fp32(...)，也没有列入 _maintain_float32_expert_bias()（L401-424）的 FP32 恢复列表；同类的 local_tokens_per_expert/qb_histogram/qb_beta_count 用整型、expert_bias/qb_beta 等会在该函数恢复 FP32。Float16Module 的 convert_module_to_dtype_except_fp32_marked()（megatron/core/transformer/module.py:367-373）因此把这两个 buffer 静默转成 bf16/fp16。BF16 下 ulp(256)=2，ga_steps += 1 在 256 处四舍五入回 256.0 并永久停滞，global_tokens_per_expert 继续累加且在大计数处按 ulp(16384)=128 截断，averaged_tokens_per_expert 与 global_aux_loss 被系统性放大；FP16 下任一专家跨 tp_dp_cp_group 与梯度累积累计超过 65504 token 后 buffer 溢出为 inf，router 权重梯度变 NaN。issue 给出 H200 确定性复现：BF16 260 微批 ga_steps=256.0、计数和 2048（期望 2080）；FP16 5×16384 token 时 isinf 为真且 weight.grad 出现 NaN。
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10535
+  behavior: MoE 训练开 global_aux_loss 并用 BF16 时，跑到 256 个梯度累积步后 ga_steps 不再增长，averaged_tokens_per_expert 与 global_aux_loss 持续被放大，负载均衡信号慢慢偏离；切 FP16 时某专家累计 token 超过 65504 后计数 buffer 变 inf，router 权重梯度直接 NaN。两种都不会在日志里单独报错，只有 aux loss 曲线或梯度异常可循。
+  trigger_surface: Megatron-LM main + Float16Module（--bf16 或 --fp16）+ TopKRouter(moe_router_load_balancing_type=global_aux_loss)；梯度累积步数 ≥256 或单专家累计 token >65504。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  updates:
+  - date: '2026-12-14'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 模型定义
+        to: MoE路由
+      visibility:
+        from: 静默错误
+        to: 数值异常

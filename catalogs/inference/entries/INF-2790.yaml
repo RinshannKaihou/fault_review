@@ -1,0 +1,58 @@
+id: INF-2790
+legacy_ids: []
+slug: op_plugin_bn_inference_saved_stats_regression
+aliases: []
+title: BN 推理保存统计量未初始化回归
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: batch_norm 推理保存量
+  behavior: c5853e35 删除推理路径 save_mean/save_invstd 补写，gen_opapi 仍按 C 分配输出 buffer 但内核不再写入，eval 模式返回未初始化内存。
+effect:
+  objects:
+  - 数值结果
+  detail: training=False 的 native_batch_norm 家族 6 个 test_ops 用例失败：save_mean 为 NaN 或偏差 6.49/12.97；F.batch_norm 只读 output 故通过。
+  visibility: 静默错误
+mitigation:
+  detect: eval 模式调用 native_batch_norm/native_batch_norm_legit，检查返回元组第 2、3 项是否等于 running_mean 与 rsqrt(running_var+eps)；对比 F.batch_norm（只消费 output）与 test_ops 的保存量比较
+  fix: 待定（截至 issue 提交 op-plugin master 7c4d939f 与 torch_npu master 均无回补；需恢复 c5853e35 删除的推理保存量补写）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-12'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6816
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/op-plugin/commit/c5853e35fec78b5046d59a80f85da900be7d676c
+  kind: other
+relations:
+- kind: cross
+  target: TRN-0518
+original:
+  mechanism: 'op-plugin 提交 c5853e35（2026-12-10 17:23 +0800，标题「fix(batch_norm): 撤回推理保存统计量补写以消除推理额外开销」）删除了 op_plugin/ops/opapi/BatchNormKernelOpApi.cpp 中推理路径的 save_mean.copy_(running_mean) 与 at::rsqrt_out(save_invstd, variance+eps) 补写，同时切到 gen_opapi 生成路径：生成配置仍按 out1/out2 size={input.size(1)} 分配输出 buffer，但内核路径不再写任何内容。训练态不受影响；training=False 时 save_mean/save_invstd 变成未初始化显存（NaN 或历史残留）。该补写原本由 82cf9f23（2026-11-05）为对齐 pytorch #5694 的 BN 保存量契约而加，本次相当于部分撤销。2026-12-11 08:49:42Z 的 cross-repo PR 流水线（run 48748351533）在 test/test_ops.py 报 6 个失败，全部是 native_batch_norm/_legit、training=False、返回元组第 2 项 save_mean：NaN 或偏差 6.49/12.97；同一批次 nn.functional.batch_norm 用例通过，因为它只比较第 1 项 output。'
+  source: GitCode issue https://gitcode.com/Ascend/pytorch/issues/6816 （open，2026-12-12，含失败用例、根因提交与契约依据）；相关提交 https://gitcode.com/Ascend/op-plugin/commit/c5853e35fec78b5046d59a80f85da900be7d676c
+  behavior: 在 NPU 上以 eval 模式调 native_batch_norm（或 _native_batch_norm_legit）时，返回的 save_mean/save_invstd 不再是 running_mean 和 rsqrt(running_var+eps)，而是未初始化的显存：同一输入可能拿到 NaN，也可能拿到 6.49、12.97 这种与统计量无关的数。只看模型输出（F.batch_norm 只消费 output）完全正常，只有下游代码或测试去读保存统计量时才发现；依赖这些量做量化校准、梯度或部署校验的流程会静默用错数。
+  trigger_surface: op-plugin c5853e35 之后的 master / torch_npu master，native_batch_norm 家族 training=False（eval/推理模式）；任意 dtype 与设备。
+  discovery: 2026-12-12 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-12'
+  audit:
+    round: daily-audit-2026-12-13
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 数值异常
+        to: 静默错误

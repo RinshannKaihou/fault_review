@@ -1,0 +1,50 @@
+id: TRN-0943
+legacy_ids: []
+slug: aclnn_normal_broadcast_random_reuse
+aliases: []
+title: aclnnNormal 广播时复用同一随机样本
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnNormalTensorTensor
+  behavior: A2/A3 V2 分支用 mean 副本作形状模板生成一份随机数 z，元素数等于 mean；mean 小于 out 时同一 z 被 broadcast 复制到所有输出位置，缺少 950 V3 的 self 预广播。
+effect:
+  objects:
+  - 数值结果
+  detail: mean=[1]×std=[4] 时 out 的 4 个元素逐位相同（distinct=1/4），同形对照 4/4 不同；作为 dropout 噪声或批量采样时同 batch 元素完全相关，分布方差不变、无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 同 seed 跑 mean 广播形状与同形对照，统计 out 的不同比特数；mean 元素数小于 out 时 distinct < numel 即命中。
+  fix: 修复 PR https://gitcode.com/cann/ops-math/merge_requests/9352 （open：采样前把 self broadcast 到 out 形状；未发布）。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6120
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-math/merge_requests/9352
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-math master fafb604b4aed、A2 910B2 / CANN 9.3.0.P253：aclnnNormalTensorTensor 在 A2/A3 走 V2 分支，随机数 z 由 l0op::StatelessRandomNormalV2(self, ...) 生成，而 self 传的是 mean 的副本（op_api/aclnn_normal_out.cpp:402-405），所以 z 的元素数等于 mean 的元素数；当 mean 形状小于 out、依赖 broadcast 扩张时，同一个 z 被 Mul/AddInplace 的 broadcast 复制到所有 out 位置（同文件 :342-352），这些位置拿到同一个随机样本。950 的 V3 分支在进算子前已把 self broadcast 到 out 形状（同文件 :250），A2/A3 的 V2 分支没有这一步。issue 给出 A2 直调 ACLNN 复现：mean=[1]×std=[4]→out=[4] 时 distinct=1/4、4 个值完全相同；同形对照 distinct=4/4。文档 aclnnNormalTensorTensor.md 明确要求 out 每个元素来自独立正态分布。
+  source: https://gitcode.com/cann/ops-math/issues/6120 ；修复：https://gitcode.com/cann/ops-math/merge_requests/9352
+  behavior: 用 mean 广播形状调用 Normal 采样（例如 per-channel 均值配整批 std）时，接口不报错、均值方差看起来正常，但被广播的维度上所有元素拿到完全相同的噪声样本；同形调用则正常。训练里用作 dropout 噪声、数据增强或初始化时，同 batch 样本之间失去独立性，方差没变但去相关能力下降，常规 loss/精度曲线很难发现。
+  trigger_surface: aclnnNormalTensorTensor A2/A3 V2 路径，mean 形状小于 out 且依赖 broadcast；CANN 9.3.0.P253 / 910B2 实测，seed/offset 与 dtype 按资料合法输入。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-14
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
