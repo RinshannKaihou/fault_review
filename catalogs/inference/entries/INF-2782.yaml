@@ -1,0 +1,53 @@
+id: INF-2782
+legacy_ids: []
+slug: vllm_ascend_disagg_encoder_proxy_utf8_split
+aliases: []
+title: PD encoder 代理跨读截断 UTF-8 字符
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 调度/服务
+    stack: vllm-ascend
+    component: encoder proxy 流式转发
+  behavior: 代理每 1024 字节 read 单独做一次 UTF-8 解码再转发，多字节字符跨 read 边界时被丢弃；同一路由在打开下游请求前就返回 200 并开始 SSE，decoder 的 400 无法到达客户端
+effect:
+  objects:
+  - 输出内容
+  - 可用性/进度
+  detail: 跨 1024 字节 read 边界的多字节 UTF-8 字符在客户端收到的事件和 [DONE] 中消失；decoder 返回 400 时代理已提交 200/SSE，只能重试 decoder，复现中调用 3 次，客户端看到 200 而无有效错误。
+  visibility: 静默错误
+mitigation:
+  detect: 用 loopback decoder fixture 构造跨 1024 字节边界的多字节字符，比较公共 wire 与上游字节；让 decoder 返回 400，检查客户端是否先收到 200
+  fix: 待定（issue open，2026-12-11，无 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-11'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/25694
+  kind: github_issue
+relations: []
+original:
+  mechanism: vllm-ascend examples/disaggregated_encoder/disagg_epd_proxy.py，CPU-only Linux x86-64 Docker，uvicorn 跑真实代理、aiohttp 做 loopback decoder fixture，无需模型权重与设备。流式 chat 路由把 decoder 字节按每 1024 字节一次 read 读取，每次 read 单独做 UTF-8 解码再转发；一个多字节字符跨 read 边界时，前一次 read 的半个字符被解码丢弃，后一次 read 的剩余字节也不再拼接，字符从转发文本中消失（复现把“中”的首字节放在 offset 1023，其余字节与 [DONE] 放后一次 read，客户端收到的事件和 [DONE] 里都没有该字符）。同一路由在打开下游请求之前就返回 HTTP 200 并开始 SSE，decoder 对非法 prompt 返回 400 时代理已提交响应头，只能重试 decoder（复现中调用 3 次），客户端看到 200 而没有有效错误。
+  source: 来源：GitHub vllm-project/vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/25694 （open，2026-12-11，含 CPU-only 复现）
+  behavior: 用 disaggregated encoder proxy 转发流式 chat 时，跨 1024 字节读边界的多字节 UTF-8 字符会静默消失：客户端收到的 SSE 事件和结尾的 [DONE] 都正常，只是正文里少了一个汉字或符号。下游 decoder 拒绝请求（400）时，代理已经先回了 200 并开始推流，客户端看不到错误，decoder 却被重复调用多次；对中文/emoji 较多的输入表现为随机缺字，难以归因到代理。
+  trigger_surface: vllm-ascend examples/disaggregated_encoder/disagg_epd_proxy.py、流式 chat、多字节 UTF-8 输入、decoder 拒绝请求；CPU-only 可复现
+  discovery: 2026-12-11 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-11'
+  audit:
+    round: daily-audit-2026-12-12
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
