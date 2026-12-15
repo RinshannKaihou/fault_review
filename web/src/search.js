@@ -151,8 +151,20 @@ export class Index {
 
     let denseR = new Map(), bm25R = new Map();
     if (mode === "hybrid" || mode === "dense") denseR = ranks(this.denseScores(qv, eligible), eligible);
-    if (mode === "hybrid" || mode === "bm25") bm25R = positiveRanks(this.bm25Scores(tokenize(query)), eligible);
+    const lexical = mode === "hybrid" || mode === "bm25" ? this.bm25Scores(tokenize(query)) : null;
+    if (lexical) bm25R = positiveRanks(lexical, eligible);
     const fused = rrfScores(denseR, bm25R);
+    // RRF loses the magnitude of a lexical lead. Restore half the relative
+    // gap, capped at a quarter of one channel's top vote. No boost for ties.
+    if (mode === "hybrid" && bm25R.size >= 2) {
+      const [first, second] = bm25R.keys();
+      const lead = 1 - lexical[second] / lexical[first];
+      // Never promote past the score of a lexical winner already supported
+      // by a dense rank of K/2, or change that strong consensus itself.
+      const ceiling = 1 / RRF_K + 1 / (RRF_K + RRF_K / 2);
+      const score = fused.get(first);
+      if (score < ceiling) fused.set(first, Math.min(ceiling, score + Math.min(0.25, lead / 2) / RRF_K));
+    }
     const order = [...fused.keys()].sort((a, b) => fused.get(b) - fused.get(a));
 
     return order.slice(0, topk).map((i, n) => {
