@@ -1,0 +1,55 @@
+id: INF-2832
+legacy_ids: []
+slug: vllm_indexer_k_quant_cache_fp16_scale_bitpattern
+aliases: []
+title: vLLM indexer_k_quant_cache fp16 scale 错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: indexer_k_quant_cache
+  behavior: fp16 k 的 scalar_t 被实例化为 uint16_t，计算每个 block 绝对最大值时 fabsf(float(...)) 将 fp16 原始位模式当整数转 float，使 scale 取决于位模式而非数值。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: 'fp16 k：scale 按 bit pattern 算，单位 randn 得 128（应约 0.0078125）；|k|≈0.01 时全部量化为 0；fp8 解码用同一错 scale 自洽，不报错只丢精度；PR #74098 用 vllm::to_float 修复。'
+  visibility: 静默错误
+mitigation:
+  detect: 对 float16 k 跑 indexer_k_quant_and_cache，检查每 token 存储的 scale 是否等于按 half 数值计算的 amax/448（单位 randn 应约 0.0078125 而非 128），并对 |k|≈0.01 检查是否全零
+  fix: PR https://github.com/vllm-project/vllm/pull/74098 （open，2026-12-14，合入/发布未核实）：用 vllm::to_float 正确读取 uint16_t 为 half 计算绝对最大值，新增 fp16 scale 回归测试
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/74098
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm PR 74098（2026-12-14，作者在排查 #74004 时发现）。csrc/cache_kernels.cu 的 indexer_k_quant_and_cache 在 k 为 float16 时，DISPATCH_BY_KV_CACHE_DTYPE 把 scalar_t 实例化为 uint16_t；kernel 计算每个 block 的绝对最大值时使用 fabsf(float(k_val_ptr[i]))，把 fp16 的原始位模式当成整数再转 float，导致 scale 取决于位模式而不是数值：对 randn 输入任何幅度下 scale 都是 128.0（正确应约 0.0078125）。量化步骤本身在 fp8::scaled_convert 里用 half_to_float 正确处理 uint16_t，所以写出的量化值与解码端使用同一个错误 scale 时能自洽解码，不会报错或 NaN，但小值完全丢精度：|k|≈0.01 时所有元素被存成 0。fp16 可经 sparse_attn_indexer 进入该算子（CUDA 上 k 用模型 dtype，deepseek_v2.Indexer.forward 有 non-bf16 q 分支，FlashAttnMLASparseBackend SM90 与 FlashInferMLASparseTRTLLMBackend SM100 的 supported_dtypes 都包含 float16）。修复把绝对最大值计算改用 vllm::to_float（有 float/__nv_bfloat16/uint16_t 重载，uint16_t 按 half 读），并在 tests/kernels/test_compressor_kv_cache.py 的 test_indexer_quant_cache_roundtrip 增加 float16 用例和每 token scale 断言。'
+  source: GitHub vllm-project/vllm PR https://github.com/vllm-project/vllm/pull/74098 （open，2026-12-14，含根因、修改与测试）
+  behavior: 在 CUDA 上用 vLLM 的 sparse attention indexer 量化 K 并写入 KV cache（模型 dtype 为 FP16、走 sparse_attn_indexer 或支持 fp16 的 FlashAttnMLASparse/FlashInferMLASparseTRTLLM 后端）时，接口不报错、cache 也能正常反量化，但每个 block 的 FP8 scale 按 fp16 位模式而非数值算出：单位幅度 randn 的 scale 变成 128，幅度约 0.01 的 K 全部被量化成 0，索引器选择质量静默下降；BF16/FP32 输入不受影响，只测 BF16 或看端到端 loss 很难发现。
+  trigger_surface: CUDA + vLLM indexer_k_quant_and_cache + k dtype float16（非 bf16/fp32），经 sparse_attn_indexer 路径；bf16/fp32 不触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    uncertain:
+    - detail

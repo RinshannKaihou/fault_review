@@ -1,0 +1,60 @@
+id: TRN-0964
+legacy_ids: []
+slug: triton_ascend_fp16_vexpdif_sub_exp_garbage
+aliases: []
+title: triton-ascend fp16 exp(x-y) 错编
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: fp16 sub+exp 融合 vexpdif
+  behavior: Ascend 950PR fp16 内联差 (x-m) 的 exp/sinh/cosh/expm1 被融合为同类型 vexpdif，其混合精度行为与期望不符，四个函数整数组输出垃圾值。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: x/m 为 fp16 时 126–128/128 元素错：exp(-2.1) 输出 15056/-111，sinh 真值 -4.6 输出 14000，cosh 出现负值；fp32 路径和 tanh/asinh/log1p 正常。无编译报错。
+  visibility: 数值异常
+mitigation:
+  detect: 在 950PR fp16 上对 exp/sinh/cosh/expm1(x-m) 与 fp32/CPU 参考逐元素比较；检查生成 IR 是否出现 vexpdif。
+  fix: '待定（issue open，2026-12-14；上游 AscendNPU-IR #882，未见修复 PR）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: 推理库 INF-2818 已收录同源；训练侧 fp16 融合 kernel 计算 exp(x-bias)/expm1 会静默污染前反向。
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3864
+  kind: github_issue
+relations:
+- kind: cross
+  target: INF-2818
+original:
+  mechanism: 'triton-ascend 3.6.0 在 Ascend 950PR 上把 fp16 的内联差 (x - m) 再取 exp 的表达式融合成同类型 vexpdif（上游缺陷 AscendNPU-IR #882），其混合精度行为与预期不符。受影响函数不是只有 tl.exp：libdevice.sinh/cosh/expm1 内部也计算 exp((x-m))，因此一并输出垃圾值；tl.tanh/asinh/log1p(x-m)、tl.exp(x+m)、tl.exp(x-rowmax) 以及任何 fp32 路径都正确。issue 最小复现用 N=128 fp16 x/m：tl.exp(x-m) 出现负值和 NaN（exp(-2.1) 输出 15056/-111），sinh 真值 -4.6 输出 14000，cosh 真值 4.7 输出约 14600 且出现不可能为负的值，expm1 输出负数与 -13000 量级；126–128/128 元素都错。环境：Ascend 950PR、CANN 9.2.0、triton-ascend 3.6.0；所有编译选项组合均复现。'
+  source: 'triton-lang/triton-ascend issue #3864（open，2026-12-14，含最小复现；上游 AscendNPU-IR #882）https://github.com/triton-lang/triton-ascend/issues/3864'
+  behavior: 在 Ascend 950PR 上用 fp16 写 Triton kernel 且计算 exp(x - m)、sinh(x - m)、cosh(x - m) 或 expm1(x - m) 时，编译器把减法和 exp 融合成 vexpdif 后整组输出完全失真：exp 出负值/NaN、cosh 竟为负值、expm1 出 -13000 量级；不报编译错误也不报运行时错误，fp32 路径却正常，通常要等训练 loss/注意力权重崩坏才发现。
+  trigger_surface: Ascend 950PR + CANN 9.2.0 + triton-ascend 3.6.0；fp16 内联 (x-m) 送 exp/sinh/cosh/expm1，simd/default 模式且 enable_mixed_cv 等配置均可触发。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 数值异常
+    uncertain:
+    - behavior

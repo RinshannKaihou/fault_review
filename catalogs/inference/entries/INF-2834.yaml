@@ -1,0 +1,48 @@
+id: INF-2834
+legacy_ids: []
+slug: vllm_chat_template_value_order_prompt_embeds_misaligned
+aliases: []
+title: 值依赖排序 chat template 致 prompt 向量错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 分词/模板
+    stack: vllm
+    component: HfRenderer 渲染
+  behavior: HfRenderer 对含 prompt_embeds 的消息渲染两次：先用索引占位符定顺序，再换成相同占位符重渲染；模板排序依赖消息值时两轮顺序不同但数量相同，校验漏过，embedding 位置错配。
+effect:
+  objects:
+  - 输入编码
+  - 输出内容
+  detail: messages 含 user=embed(1.0)、assistant=embed(2.0)，模板按 content 倒序：实际渲染 user=2;assistant=1（两者互换），期望 user=1;assistant=2；改用 reverse 或普通文本正常，服务不报错。
+  visibility: 静默错误
+mitigation:
+  detect: 构造含两个 distinguishable prompt_embeds 且 chat_template 排序依消息值的请求，通过 HfRenderer.render_messages 后按 prompt_is_token_ids 解码位置检查 embedding 对应关系
+  fix: 待定（issue open，2026-12-14；建议在已渲染文本上归一化占位符后直接分词，或保留占位符身份/拒绝无法支持的值依赖模板）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/74385
+  kind: github_issue
+relations: []
+original:
+  mechanism: vllm-project/vllm issue 74385（2026-12-14，main 2415be71ad345f72589e3ba2ae60e6462274175b，可在 macOS/CPU 复现，无需模型权重与 GPU）。当 chat message content 使用 prompt_embeds 且 chat template 的渲染顺序依赖这些消息的值/内容时，embedding 会被关联到错误的消息，即使每个 embedding 占位符恰好渲染一次也没有 warning/错误。复现：messages 含 user content=embed(1.0)、assistant content=embed(2.0)，chat_template 形如 {% for m in messages|sort(attribute='content', reverse=true) %}{{m.role}}={{m.content}};{% endfor %}；实际输出 user=2;assistant=1，期望 user=1;assistant=2（或 assistant=2;user=1 等保留对应关系的任一顺序）。根因：HfRenderer 对 prompt_embeds 先渲染带唯一索引占位符的模板确定可见 embedding 及顺序，再把占位符替换为相同的 <prompt_embeds> 放入 conversation，第三次?... 实际第二步重新渲染 normalized conversation 并分词，最后按第一次渲染顺序位置插入 embeddings；如果模板排序依赖占位符值，第一次顺序与第二次顺序不同，而占位符数量仍相同，现有校验不报错（_filter_prompt_embeds_by_template / synchronous / asynchronous rendering，vllm/renderers/hf.py:121-157、1293-1320、1407-1439）。相关：#62765 引入索引占位符过滤，#40720 引入 prompt embeddings 消息内容。
+  source: GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/74385 （open，2026-12-14，含最小复现与源码定位）
+  behavior: 使用者在 vLLM 的 chat 接口把 prompt_embeds 作为消息内容，并配一个按内容排序或选择渲染顺序的 chat template 时：请求不报错、token 数也匹配，但 embedding 会被插到别的消息位置（用户和助手的向量互换），模型拿到错位的输入编码后答非所问；换成不依赖值的模板（如 reverse）就正确，普通文本 token 不受影响，因此只有核对 embeddings 位置或对比输出才能发现。
+  trigger_surface: vLLM HfRenderer + prompt_embeds 消息内容 + 模板渲染顺序依赖消息值（如 sort(attribute='content')）+ 两次渲染顺序不同但占位符数相同；普通文本或顺序无关模板不触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

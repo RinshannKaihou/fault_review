@@ -1,0 +1,60 @@
+id: TRN-0952
+legacy_ids: []
+slug: trl_grpo_tool_results_out_of_order
+aliases: []
+title: GRPOTrainer 工具结果错序
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: trl
+    component: GRPOTrainer tool loop
+  behavior: GRPOTrainer 含 async def 工具，且同一 assistant turn 中 async 调用后跟 sync 工具/失败调用时，同步结果先入列、异步结果 gather 后入列，消息按列表顺序构造，致结果与调用错序。
+effect:
+  objects:
+  - 训练样本流
+  - 训练信号
+  detail: 调用 [async_add(2,3), multiply(4,5)] 生成 [multiply→20, async_add→5]；tool 结果 token 被 mask 不直接训练，但后续 assistant turn 与 reward 看到错误配对。需含 async 工具。
+  visibility: 静默错误
+mitigation:
+  detect: 构造含 async 与 sync 工具混合的单轮调用，检查生成 tool 消息顺序/内容与调用顺序；对照 AsyncGRPOTrainer 的按序 await。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8994
+  kind: github_issue
+relations: []
+original:
+  mechanism: trl/trainer/grpo_trainer.py 的 _tool_call_loop 按调用顺序遍历一个 assistant turn 的 tool calls，但结果写入 tool_call_results[idx] 的时机不同：同步工具结果（以及未知工具名、同步调用参数报错）在调用点立即 append（L2209-2218）；异步工具的 coroutine 只入队，结果要等 asyncio.gather 完成后才 append（L2211-2212、2236-2241）。随后 tool 消息按 list 顺序构造（L2249-2261），于是所有立即产生的结果都排到同一 turn 中所有 pending async 结果之前。若模型同一 turn 调用 [async_add(2,3), multiply(4,5)]，消息变成 [multiply→"20", async_add→"5"]；Qwen3 等按位置渲染 tool response 的 chat template 会把 20 显示成 async_add 的答案。tool 结果 token 本身 loss-masked（tool_mask=0），但它们是 post-tool assistant turn 的上下文（该 turn 被训练），reward 函数也看到同样错序的消息。AsyncGRPOTrainer._execute_tool_calls 按顺序 await 并 append，没有此问题。触发条件：GRPOTrainer 的 tools 至少含一个 async def 工具，且同一 assistant turn 中 async 调用后跟 sync 工具/失败调用（文档里的 multiply+async_add 混合示例即可触发）。
+  source: 'huggingface/trl issue #8994（open，2026-12-14，含精确代码行与顺序示例）https://github.com/huggingface/trl/issues/8994'
+  behavior: 用 GRPOTrainer 做带工具的 agentic RL 时，若同一 assistant turn 里既有 async 工具又有 sync 工具（或失败调用），生成给模型/trainer 的 tool 消息顺序会乱：同步结果排到所有异步结果前面，工具返回值与调用对不上；后续 assistant 回复是在错误的（调用, 结果）上下文上生成的，reward 函数也按错序消息打分。训练不报错，只是上下文和奖励被悄悄污染。
+  trigger_surface: trl GRPOTrainer 带 tools 参数且至少一个 async def 工具；同一 assistant turn 内 async 调用后出现 sync 工具调用或未知/失败调用（GRPOTrainer._tool_call_loop）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 数据管线
+        to: RL训练回路
+    rewritten:
+    - behavior
+    uncertain:
+    - effect

@@ -1,0 +1,54 @@
+id: INF-2814
+legacy_ids: []
+slug: cann_matmul_slice_m_k_precision_error
+aliases: []
+title: Matmul 非连续 slice 同时切 M/K 精度错误
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnMatmul 3510 slice 路径
+  behavior: 3510系列ValidateSliceParams未拒绝M/K同时切片视图，combined场景落入K分支，仅校验K'*dtype>=64B，跳过M轴16对齐约束，tiling下发后，M、K同时非平凡时kernel读取偏移不可靠。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend 3510 3D storage {2,32,64}->view {2,16,32} stride {2048,64,1} 同时切 M/K 走 slice 融合，精度比对失败；修复 PR !20252 增加 lastDimSliced 拒绝并回退 Contiguous。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 3D 左矩阵同时沿 M/K 切片且 K 满足 64B 但 M 不满足 16 对齐的视图送入 aclnnMatmul，与 contiguous/NumPy 参考逐元素比对
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/merge_requests/20252 （closed 2026-12-14，合入/发布未核实）：ValidateSliceParams 增加 lastDimSliced，M/K 同时切片时拒绝 slice 融合回退 Contiguous
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12750
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/20252
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-nn issue 12750，Ascend 3510 系列（DAV_3510/9201/9202），CANN master。aclnnMatmul 的非连续 slice 融合通路（3510）中，ValidateSliceParams 没有拒绝“倒数第二维 M 轴切片 + 最后一维 K 轴切片”同时存在的视图：combined 场景落入 K 分支，只校验 K'*dtype >= 64B，跳过 M 轴 16 % sliceM == 0 的对齐约束；tiling 随后下发 sliceM/srcNdStride/rowStride，当 M、K 同时非平凡时 kernel 读取偏移不可靠，结果精度错误。复现特征：左矩阵为 3D 视图，storage {2,32,64} -> view {2,16,32} stride {2048,64,1}，IsSliceNonContiguous 旧逻辑会放行并走 slice 融合通路；期望回退 Contiguous 与 numpy/torch 参考一致。修复见 PR !20252：ValidateSliceParams 增加 lastDimSliced 标记，M/K 同时切片直接 return false。
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12750 （open，2026-12-14）；修复 PR https://gitcode.com/cann/ops-nn/merge_requests/20252 （closed 2026-12-14）
+  behavior: 使用者在 Ascend 3510 系列上把 3D 左矩阵的非连续 slice 视图（同时沿 M 轴和 K 轴切片）送入 aclnnMatmul，接口返回成功、shape 与 dtype 正确，但 slice 融合路径按错误偏移读取，输出与 PyTorch/NumPy 参考不一致；把同一逻辑张量先 contiguous 或只切一侧就恢复正常。连续张量或单轴切片测试看不到问题，只有同时留两侧切片并做数值对拍时才会暴露。
+  trigger_surface: Ascend 3510（DAV_3510/9201/9202）+ aclnnMatmul + 3D 非连续 slice 同时切 M/K（K 满足 64B 但 M 不满足 16 对齐），如 storage {2,32,64} view {2,16,32} stride {2048,64,1}
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

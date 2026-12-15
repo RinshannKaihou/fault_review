@@ -1,0 +1,51 @@
+id: TRN-0954
+legacy_ids: []
+slug: torch_npu_fused_adamw_missing_grad_unscale
+aliases: []
+title: 融合 AdamW 漏 GradScaler 梯度反缩放
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: torch_npu
+    component: 融合 AdamW
+  behavior: 融合 AdamW 在 GradScaler.step 路径接收缩放倍率后，调用底层更新接口时直接使用已缩放梯度，未在矩更新前反缩放。
+effect:
+  objects:
+  - 优化器状态
+  - 模型权重
+  detail: 原始梯度 1、scale=8、betas=(0.5,0.75)：更新后 p.grad 仍 8，exp_avg=4、exp_avg_sq=16（应 0.5/0.25）；参数更新与后续训练轨迹随之错，无报错。910B2/CANN 9.2.0/torch_npu 2.15.0。
+  visibility: 静默错误
+mitigation:
+  detect: GradScaler('npu', init_scale=8)+fused AdamW 最小复现，检查 scaler.step 后 grad/exp_avg/exp_avg_sq 是否等于未缩放梯度对应的理论值。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: 与 TRN-0607（ForeachUnscale 非连续梯度不反缩放）同属 AMP 反缩放失效，但本条是整个融合 AdamW 未用 scale 参数。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6871
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend/pytorch（torch_npu 2.15.0 源码构建 f81558a06701，op-plugin 99a3a6243207，Ubuntu 24.04 AArch64、Ascend910B2、CANN 9.2.0、PyTorch 2.15.0）的融合 AdamW 在 GradScaler.step 路径接收了 scaler 传入的缩放倍率，但调用底层更新接口时直接使用已缩放的梯度，没有先做 gradient unscaling。最小复现：p=ones(3,npu)，torch.optim.AdamW([p], lr=0.125, betas=(0.5,0.75), fused=True)，GradScaler('npu', init_scale=8.0) 对 p.sum() scale 后 backward，p.grad=8；scaler.step(optimizer) 后 p.grad 仍为 8，optimizer.state['exp_avg']=4.0、exp_avg_sq=16.0。按 betas=(0.5,0.75)、原始梯度 1（未缩放）理论首步 exp_avg=0.5、exp_avg_sq=0.25，实测分别放大 8×与 64×。定位线索：融合 AdamW 收到了 scale 参数却没有在矩更新前反缩放。
+  source: 'Ascend/pytorch issue #6871（open，2026-12-14，含最小复现与矩数值）https://gitcode.com/Ascend/pytorch/issues/6871'
+  behavior: 在 NPU 上用 GradScaler + 融合 AdamW（fused=True）做混合精度训练时，首个 step 就会把缩放后的梯度直接喂给 AdamW 矩更新：梯度仍是 8 倍，一阶矩/二阶矩被放大 8×/64×，参数更新幅度和方向都偏，训练不报错也不出 NaN；只有对照理论矩或关闭 GradScaler/fused 才看出来。
+  trigger_surface: torch_npu 2.15.0（源码构建 f81558a06701）+ op-plugin 99a3a6243207；Ascend910B2 / CANN 9.2.0 / PyTorch 2.15.0；torch.amp.GradScaler('npu') + fused AdamW（torch.optim.AdamW(fused=True)）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

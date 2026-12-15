@@ -1,0 +1,53 @@
+id: INF-2833
+legacy_ids: []
+slug: vllm_sharded_state_loader_tp_mismatch_uninit
+aliases: []
+title: ShardedStateLoader 加载不同 TP 分片静默留未初始化权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: vllm
+    component: ShardedStateLoader
+  behavior: load_weights 对 shard 小于参数的每维无条件 narrow（本为 LoRA padding），未校验 TP；TP8 checkpoint 在 TP1 加载只写 1/8 行，其余留初始化值，只 WARNING 无异常。
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: 最小复现：参数 [1536,64] 加载 384 行 shard 后仅前 384 行等于 1，后 1152 行保持 0，loader 正常返回；真实 TP8 checkpoint 在 TP1 服务时每参数 7/8 未初始化，启动打印数百条 WARNING 仍继续服务。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 shard 形状小于目标参数的用例调用 ShardedStateLoader.load_weights 后检查尾部是否保持初始化值；对非 LoRA padding 场景应拒绝加载
+  fix: 待定（issue open，2026-12-14；建议校验分片形状/TP 一致性并拒绝不匹配，仅对 LoRA padding 放行）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/74155
+  kind: github_issue
+relations: []
+original:
+  mechanism: vllm-project/vllm issue 74155（2026-12-14，vLLM 0.15.0、CUDA 12.8、PyTorch 2.9.1，2×RTX 6000 Ada）。ShardedStateLoader.load_weights 在加载 sharded_state 检查点时，对 tensor.shape 每一维若 size < param_shape[dim]，就 param_data = param_data.narrow(dim, 0, size) 然后 copy_(tensor)，尾部从未写入，也没有报错或异常。这个容忍原本用于 LoRA padding，但被无条件应用于所有分片；用 examples/offline_inference/save_sharded_state.py 在 --tensor-parallel-size=8 保存的 checkpoint，再用 --tensor-parallel-size=1 服务，每参数 rank-0 文件只有 1/8 的行，vLLM 只加载这部分，其余 7/8 保持初始化值，启动打印数百条 WARNING 后继续服务。CPU 最小复现：参数 w=[1536,64] 初始 0，保存 384×64 全 1 safetensors，loader.load_weights 返回后 (w==1).all(dim=1).sum()=384/1536，w[384:] 全 0。
+  source: GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/74155 （open，2026-12-14，含无 GPU 最小复现）
+  behavior: 使用者把用 TP8 保存的 sharded_state checkpoint 拿到 TP1（或其它 TP 配置）的 vLLM 服务上加载：进程不报错、只打印大量 WARNING，模型照常启动，但每个参数只有约 1/8 的行被正确加载，其余部分保留随机初始化值，生成内容整体无意义或严重退化；小模型或正确 TP 加载完全正常，只有对比权重或启用严格校验才能发现。
+  trigger_surface: vLLM ShardedStateLoader + 加载 shard 形状小于参数形状的 checkpoint（如 TP8 保存、TP1 服务，或相反 tp 不匹配）+ load_format=sharded_state；只有 WARNING，无异常
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility

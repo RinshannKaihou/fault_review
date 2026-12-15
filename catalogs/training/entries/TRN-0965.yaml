@@ -1,0 +1,59 @@
+id: TRN-0965
+legacy_ids: []
+slug: triton_ascend_libdevice_ll2float_lanes_corrupted
+aliases: []
+title: triton-ascend ll2float 后半车道损坏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: libdevice.ll2float_*
+  behavior: libdevice.ll2float_rn/_rz/_rd/_ru 向量化 int64→fp32 把 64 位元素当两个 32 位车道处理，N≥2 时后半车道输出 int64 高低 32 位重解释的垃圾值。
+effect:
+  objects:
+  - 数值结果
+  detail: N=2 [123456789]×2 得第二车道 nan/1.0；N=8 后四车道为 1.65e-34、0.0 等位模式垃圾；标量 N=1、x.to(tl.float32) 和 int32 int2float 正常。simd/default 模式均受影响。
+  visibility: 静默错误
+mitigation:
+  detect: 对 N=2/3/5/8/16 的 int64 向量调用 libdevice.ll2float_rn 与 tl.cast 参考逐 lane 比较。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3881
+  kind: github_issue
+relations:
+- kind: cross
+  target: INF-2825
+original:
+  mechanism: triton-ascend 的 libdevice.ll2float_rn / _rz / _rd / _ru（以及配套 ll2float_* 系列）在对 int64 向量做 →fp32 转换时存在向量化错误：N≥2 时只有前 ceil(N/2) 个车道正确，后 floor(N/2) 个车道输出垃圾。观察到的垃圾值恰好是 int64 输入的低/高 32 位被 reinterpret 成 float 的位模式（123456789=0x075BCD15 → 1.65e-34），说明 64 位元素被当作两个 32 位车道处理。issue 在 Ascend 950PR、CANN 9.2.0、triton-ascend 3.6.0 上实测：N=2 输入 [123456789,123456789] → [123456792.0, nan/1.0]；N=3、5、7、9、17 后 floor(N/2) 车道同样损坏；N=4 得 [1.4e-45,0.0]；N=8 后四车道 1.65e-34/0.0；N=16 后八车道 0.0。标量 N=1、普通 cast x.to(tl.float32) 和 int32 输入的 int2float_rn 都正确；float2ll_*、float2int_* 正常；simd 与 default 模式都受影响。
+  source: 'triton-lang/triton-ascend issue #3881（open，2026-12-14，含 lane sweep 与最小复现）https://github.com/triton-lang/triton-ascend/issues/3881'
+  behavior: 在 Ascend NPU 的 Triton kernel 中用 libdevice.ll2float_* 把 int64 索引/整数向量转成 fp32 时，序列长度≥2 的后半部分车道全是垃圾（NaN、0 或把 int64 位模式当 float 的 1e-34 级数值）；标量和普通 cast 正常，编译无警告，因此按 lane 做坐标/索引/归一化时一半数据静默损坏。
+  trigger_surface: Ascend 950PR / CANN 9.2.0 / triton-ascend 3.6.0；libdevice.ll2float_rn/_rz/_rd/_ru 对 N≥2 的 int64 向量转换（simd 与 default 模式）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 编译器
+    uncertain:
+    - visibility

@@ -1,0 +1,52 @@
+id: TRN-0968
+legacy_ids: []
+slug: cann_scatter_nd_arch35_indices_ub_overflow
+aliases: []
+title: scatter_nd arch35 UB 队列越界写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: scatter_nd arch35 UB 队列
+  behavior: arch35 scatter_nd InitBuffer 给 indices UB 队列只多预留 +=2 个索引，tile 错位时单次需多一整行 rankSize 个索引；溢出写到相邻 inQueX 污染 x 数据。
+effect:
+  objects:
+  - 数值结果
+  detail: 常规 shape（输出 2^6×3×25000 fp16、indices (192,7) int32、x (192,25000)）随机合法索引即精度 FAIL，输出出现 1112.0（x∈[1,192]），多次运行失败率 94.18–99.62%，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 用 issue 的 repro 脚本在 950PR 复现随机合法索引 scatter_nd，与 numpy golden 对比；或检查 InitBuffer 预留是否为一整行 rankSize。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/merge_requests/20320（open，未合入）：改为 += (rankSize>2?rankSize:2)
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12771
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/20320
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2815
+original:
+  mechanism: 'cann/ops-nn 的 index/scatter_nd arch35 kernel 在 InitBuffer 中给 indices UB 队列只多预留 +=2 个元素（注释假设边界场景只多 2 个）；实际 tile 起点相对 sliceSize 错位时单次搬运可达 (m+1)*rankSize 个索引，分配为 m*rankSize+2，溢出写入相邻队列 inQueX 污染 x 数据，输出行被错误值覆盖。触发需 rankSize≥5 且 blockTiling 不整除 sliceSize，常规 shape 即可，不需要超大输入。实测 Ascend 950PR / CANN 9.3.0：输出 (2,2,2,2,2,2,3,25000) fp16、indices (192,7) int32、x (192,25000) 下随机合法索引即精度 FAIL，输出出现 x 值域 [1,192] 之外的 1112.0；该用例 rankSize=7、sliceSize=25000、ubTilingSize=50000，分配 64B、实际需 84B，越界 20B；多次运行 FAIL 94.18%/94.37%/99.62%，无设备异常。修复 PR #20320 改为按一整行 rankSize 预留。'
+  source: 'cann/ops-nn issue #12771（open，2026-12-14，含源码定位与复现脚本）https://gitcode.com/cann/ops-nn/issues/12771 ；修复 PR https://gitcode.com/cann/ops-nn/merge_requests/20320'
+  behavior: 在 Ascend 950PR（arch35）上调用 scatter_nd 做嵌入/特征 scatter 更新，哪怕 shape 和索引都完全合法（如 indices (192,7)、输出多维 25000 尾维），输出也会随机出现值域外的错位数值（复现中 x∈[1,192] 却出现 1112.0），多次运行失败率 94%–99%；接口返回 0、无越界告警，训练中的嵌入/特征表会被静默写脏。
+  trigger_surface: cann/ops-nn scatter_nd arch35 kernel；Ascend 950PR / CANN 9.3.0；rankSize≥5 且 blockTiling 不整除 sliceSize（常规 shape，如输出 (2,2,2,2,2,2,3,25000)、indices (192,7)、x (192,25000)）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

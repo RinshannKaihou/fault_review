@@ -1,0 +1,52 @@
+id: INF-2828
+legacy_ids: []
+slug: sgl_kernel_npu_sgemmv_shrink_multislice_blockdim
+aliases: []
+title: sgemmv_shrink 多切片 blockDim 少算漏写尾行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sgl-kernel-npu
+    component: sgemmv_shrink tiling
+  behavior: blockDim 把 batch*slice/token 向上取整而非分开取整；slice>1 且 batch 不整除时少启动 block，部分 (group,slice) 不执行、尾部未写，>65535 超上限。
+effect:
+  objects:
+  - 数值结果
+  detail: batch=97、sliceCount=3、aivNum∈{40,48}：blockDim 旧 97 新 99，旧版 y[96,32:96] 64 个元素未写，maxErr=9999.265625；修复后通过。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 batchSize 不整除 numTokensPerCore 且 sliceCount>1 的 ragged-tail 用例（如 batch=97,slice=3,aiv=40/48），逐元素检查每个 (token,slice) 是否都被写入
+  fix: PR https://github.com/sgl-project/sgl-kernel-npu/pull/1205 （open，2026-12-14，合入/发布未核实）：blockDim 改为 CeilDiv(batch,numTokensPerCore)*sliceCount 并校验 <=65535，权重偏移提升 uint64，加 ragged-tail 用例；host harness 97→99
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/pull/1205
+  kind: github_pr
+relations: []
+original:
+  mechanism: sgl-project/sgl-kernel-npu PR 1205（2026-12-14）。csrc/lora/sgemmv_shrink/op_host/sgemmv_shrink_tiling.cpp 中旧公式 blockDim=(batchSize*sliceCount+numTokensPerCore-1)/numTokensPerCore；sgemmv_shrink.cpp 用 groupIdx=blockIdx/sliceCount、sliceIdx=blockIdx%sliceCount 映射。当 sliceCount>1 且 batchSize 不能被 numTokensPerCore 整除（如 batchSize=97、sliceCount=3、aivNum 40/48 → numTokensPerCore=3），ceil(97*3/3)=97，比所需 ceil(97/3)*3=99 少 2 个 block，(groupIdx=32,sliceIdx=1) 与 (groupIdx=32,sliceIdx=2) 永不运行，y[96,32:96] 的 64 个输出元素保持未写。另大 sliceCount 可使 blockDim>65535 超过 CANN SetBlockDim 16 位上限；sgemmv_shrink.cpp 中权重偏移 32 位乘法在大 LoRA 权重表上有溢出风险。修改校验 sliceCount∈[1,65535]，计算 maxTokenGroups=min(aivNum,65535/sliceCount)、numTokensPerCore=CeilDiv(batchSize,maxTokenGroups)、tokenGroups=CeilDiv(batchSize,numTokensPerCore)、blockDim=tokenGroups*sliceCount<=65535；权重偏移提升 uint64；新增 ragged-tail 用例。A3 验证：host harness (97,3,aiv40/48) blockDim 97→99，(63,2048) 64512→43008；bisheng dav-2201 上修复前 maxErr=9999.265625、droppedElems=64，修复后通过。
+  source: GitHub sgl-project/sgl-kernel-npu PR https://github.com/sgl-project/sgl-kernel-npu/pull/1205 （open，2026-12-14，含根因、修改与 A3 验证）
+  behavior: 在昇腾上用 sgl-kernel-npu/vLLM-Ascend 的 LoRA sgemmv_shrink 且 sliceCount>1（多切片 LoRA 投影）、batchSize 不能被核数整除时，接口不报错，但少启动的 block 对应输出切片完全没被写入，表现为 LoRA 输出尾部元素保持旧值或零，模型回答静默偏差；把 sliceCount 设为 1 或 batch 对齐时正常，只有构造 97×3 这类 ragged 形状逐元素对拍才能发现。
+  trigger_surface: sgl-kernel-npu csrc/lora/sgemmv_shrink + sliceCount>1 + batchSize 不整除 numTokensPerCore（如 batch=97,slice=3,aiv=40/48）；sliceCount>65535 也会超硬件上限
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

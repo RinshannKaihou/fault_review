@@ -1,0 +1,52 @@
+id: TRN-0971
+legacy_ids: []
+slug: cann_layernorm_stats_early_rounding_constant_rows
+aliases: []
+title: LayerNorm统计量可能提前舍入且某些行宽常量行非零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: LayerNormV4/AddLayerNorm
+  behavior: 高精度 LayerNorm 请求保存 FP32 mean/rstd 时，仍可能按低精度仿射参数（gamma/beta）的类型提前保存/舍入；某些行宽下 LayerNormV4/AddLayerNorm 均值规约不准。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: BF16/FP16 x=ones(7,64)+ε 样例：160 组高精度统计量 96 组与修正参考不同；BF16 常量行融合输出 max abs diff 0.0048；174 组常量样例 90 组均值不准，输出/输入梯度最大差 0.9981/120.1992。无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对比 aclnnLayerNormWithImplMode/AddLayerNorm 的 FP32 mean/rstd 与 FP64 参考，并检查常量行（x≡c）输出/input grad 是否为 0。
+  fix: 待定（issue open，2026-12-14；需统计量按请求 FP32 保存、常量行均值准确，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12809
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn 基线 f0572f59f5ec10aeba1947c4789d4d33b52079b0（Ascend910B2 / CANN 9.2.0 / PyTorch 2.15.0 / torch_npu 2.15.0）的 LayerNorm 实现有两类范围问题。其一：高精度 LayerNorm 即使请求保存 FP32 的 mean/rstd，仍可能按低精度仿射参数（gamma/beta）的类型提前保存/舍入；160 组高精度统计量检查中 96 组与修正后的参考路径不同。其二：在某些行宽下 LayerNormV4 与 AddLayerNorm 的均值规约不准，会使常量行出现非零输出且误差传入反向。复现1：x=torch.ones(7,64,BF16或FP16)，x[:,::16]+=finfo(dtype).eps，权重全 1、bias 全 0、normalized_shape=(64,)、eps=1e-5，调用 aclnnLayerNormWithImplMode mode=0 请求 FP32 mean/rstd，与输入转 FP64 的逐行参考对比；BF16 常量样例融合路径输出最大绝对差约 0.00482178。复现2：BF16 [7,7] 每行分别填 0.75,1,8,128,255,1024,32768，skip 全零，gamma=1、beta=0，调用 npu_add_layer_norm(x,skip,gamma,beta,1e-5,True)，再用全一上游梯度执行反向；174 组常量样例中 90 组均值不准，融合输出和输入梯度最大绝对差约 0.9981 与 120.1992。
+  source: 'cann/ops-nn issue #12809（open，2026-12-14，含两组最小复现与统计）https://gitcode.com/cann/ops-nn/issues/12809'
+  behavior: 用 NPU 的 LayerNorm/AddLayerNorm（BF16/FP16 训练）时，即使请求 FP32 统计量，保存下来的 mean/rstd 也可能先被低精度舍入；而且某些行宽下常量行（所有权重相同）归一化后输出不为 0、输入梯度也不为 0（实测最大差可达 0.9981 和 120.1992）。前向不报错、无 NaN，偏差进入反向，模型在平凡输入上也学出错误梯度。
+  trigger_surface: cann/ops-nn f0572f59f5ec10aeba1947c4789d4d33b52079b0；Ascend910B2 / CANN 9.2.0 / torch_npu 2.15.0；BF16/FP16 输入、请求 FP32 mean/rstd 的 aclnnLayerNormWithImplMode，或 npu_add_layer_norm 融合路径（常量行/特定行宽）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior
+    - title

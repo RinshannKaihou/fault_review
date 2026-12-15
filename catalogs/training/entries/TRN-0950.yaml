@@ -1,0 +1,56 @@
+id: TRN-0950
+legacy_ids: []
+slug: trl_onlinedpo_full_truncation_off_by_one
+aliases: []
+title: OnlineDPO 全截断 prompt 错位打分
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: trl
+    component: OnlineDPOTrainer._forward
+  behavior: prompt 截断到长度 0 时 _forward 走 start_idx=0、end_idx=None 分支，logits 从 0 起与 completion_ids 配对，token t 用自身位置 logits 打分，错位一位。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  detail: 仅 max_new_tokens>=max_length 时触发（默认 64/512 不触发）：completion token 与其后一位 logprob 配对，policy/ref 打分、DPO loss、logps/rewards 全错位；配置警告未说明 loss 变错，训练静默继续。
+  visibility: 静默错误
+mitigation:
+  detect: 设 max_new_tokens>=max_length，比较 OnlineDPOTrainer 的 completion logprob 与逐 token 手工 shift 参考；检查 logits 是否应为 [:, :-1]。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8996
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'trl/experimental/online_dpo/online_dpo_trainer.py 的 _forward 把 prompt 左截断到 prompt+completion 适配 max_length；当 padded completion 宽度 >= max_length 时整个 prompt 被丢掉，prompt_len==0，代码进入 special branch start_idx=0、end_idx=None（L1205-1209），随后 `logits = output.logits[:, 0:None]` 再 `take_along_dim(logits.log_softmax(-1), completion_ids.unsqueeze(-1), dim=2)`（L1212）。因为位置 t 的 logits 预测的是 token t+1，这里却用位置 t 的 logits 给 token t 打分，所有 completion token 的 log-probability 都错位一位；这些值同时用于 policy 和 reference model（L1254-1264），进而影响 DPO loss 以及 logged logps/rewards。正确做法应为 token t 用位置 t-1 的 logits，prompt 完全消失后 token 0 应被 mask 或拒绝该配置。该分支由 #4193 引入，把原先会 shape mismatch 崩溃的情况变成静默错值。触发条件为 max_new_tokens >= max_length（默认 64/512 不触发；OnlineDPOConfig 已有截断告警但只提示 prompt 会被截断/移除，未提示 loss 错）。'
+  source: 'huggingface/trl issue #8996（open，2026-12-14，含代码定位与复现入口）https://github.com/huggingface/trl/issues/8996'
+  behavior: 用 TRL OnlineDPOTrainer 且把 max_new_tokens 设到不小于 max_length 时，prompt 会被整体截掉，训练虽然继续跑且不报错，但每个 completion token 都拿自己位置的 logits（实际预测下一个 token）算 logprob，policy/ref 打分、DPO loss 和日志里的 logps/rewards 全部错位一位；默认配置不触发，只有调大 max_new_tokens 的用户会静默踩到。
+  trigger_surface: trl OnlineDPOTrainer（experimental/online_dpo）；max_new_tokens >= max_length（如 max_new_tokens 拉到 512 以上而 max_length 未改）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 损失计算
+        to: RL训练回路

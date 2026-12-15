@@ -1,0 +1,67 @@
+id: TRN-0957
+legacy_ids: []
+slug: torch_npu_fusion_attention_dropout_seed_offset_ignored
+aliases: []
+title: FA dropout 显式 seed/offset 被忽略
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: FA dropout RNG
+  behavior: 融合注意力掩码生成无条件从默认生成器获取随机状态，覆盖调用方显式传入的 seed/offset；只有未给定非零 seed 时才应申请默认生成器状态。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  - 梯度
+  detail: manual_seed(24681) 后以 keep_prob=0.75、seed=123、offset=12 调 npu_fusion_attention，前向返回 (24681,0) 而非 (123,12)；同一显式 seed 无法复现掩码，反向重建 mask 也错。
+  visibility: 不可复现
+mitigation:
+  detect: 传显式非零 seed/offset 调用 npu_fusion_attention，检查返回随机状态是否为入参；对比两次同参调用输出。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-15'
+remarks: 与 TRN-0776（ops-transformer npu_fusion_attention seed 恒 1、offset 累加）同机制，本条为 torch_npu 前端显式 seed/offset 被默认生成器覆盖的新实例。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6876
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0776
+pattern: PAT-TRN-0082
+original:
+  mechanism: Ascend/pytorch 的 torch_npu.npu_fusion_attention（Ascend910B2 / CANN 9.2.0 / torch_npu 2.15.0 源码构建 f81558a06701、op-plugin 99a3a6243207）在生成 dropout 掩码的路径上无条件从默认 NPU 生成器获取随机状态，覆盖调用方显式传入的 seed/offset；只有调用方未给定非零 seed 时才应申请默认生成器的随机状态。最小复现：torch.npu.manual_seed(24681) 后，q=ones((2,4,32,64),fp16)、k=ones((2,2,48,64),fp16)，调用 npu_fusion_attention(q,k,k,4,"BNSD",scale=0.125,keep_prob=0.75,seed=123,offset=12)，前向返回的 seed/offset 为 (24681,0) 而非显式 (123,12)。相同显式 seed 不能复现同一 dropout 掩码，反向重建 mask 也会与前向不一致。
+  source: 'Ascend/pytorch issue #6876（open，2026-12-14，含最小复现）https://gitcode.com/Ascend/pytorch/issues/6876'
+  behavior: 用 torch_npu.npu_fusion_attention 且 keep_prob<1、显式传 seed/offset 时，调用方给的随机状态被默认生成器状态完全覆盖（返回 (默认 seed,0) 而不是入参），同一组 seed/offset 无法复现相同的 dropout 掩码，前向/反向掩码重建不一致；输出分布和梯度无声偏离预期，调试复现也失去依据。
+  trigger_surface: torch_npu 2.15.0 源码构建 f81558a06701 + op-plugin 99a3a6243207；Ascend910B2 / CANN 9.2.0；npu_fusion_attention keep_prob<1 且显式传非零 seed/offset。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 输出分布
+        to: 数值结果
+      visibility:
+        from: 静默错误
+        to: 不可复现

@@ -1,0 +1,48 @@
+id: INF-2826
+legacy_ids: []
+slug: sgl_kernel_npu_sinks_attention_page_overread_nan
+aliases: []
+title: sinks_attention 页越读与掩码 KV NaN 污染
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sgl-kernel-npu
+    component: sinks_attention
+  behavior: prefill 用 kv_seq_len+Br 推 page_num（应为 +tile_q_len-1）越界读 block_tables；K/V load 缺 mask 使 NaN 槽进 tl.dot；页偏移 int32 乘法溢出。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 5 个新增用例修复前失败：seq=16/context=128 时 page_num=129>128 越界读 sentinel block_tables；未掩码 NaN KV 使有效 query 输出 NaN；block_idx 页偏移 32 位相乘溢出；修复后 A3 11/11 通过。
+  visibility: 数值异常
+mitigation:
+  detect: 用页边界精确整除、ragged tail、block_tables 含 -1 哨兵、未用 KV 槽预填 NaN 的用例跑 sinks_attention，并检查输出 NaN 与逐元素精度
+  fix: PR https://github.com/sgl-project/sgl-kernel-npu/pull/1204 （open，2026-12-14，合入/发布未核实）：page_num 按 cdiv(max_kv_len,PAGE_SIZE) 并 clamp，Q/K/V load 加 mask/other=0，block_idx 提升 int64；新增 4 类回归用例
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/pull/1204
+  kind: github_pr
+relations: []
+original:
+  mechanism: sgl-project/sgl-kernel-npu PR 1204（2026-12-14）。sinks_attention 的 prefill 与 decode kernel（implementation/triton/attention/sinks_attention.py 及镜像旧路径 attention/sinks_attention.py 的 attention_sinks_prefill_kernel / attention_sinks_kernel）存在三处正确性缺陷：1) prefill 的 kv_seq_len 是 query i_s 的 1-based 因果长度，tile 高 tile_q_len=min(q_end_offset-i_s,Br)，最多 attend 到 max_kv_len=kv_seq_len+tile_q_len-1；旧代码用 kv_seq_len+Br 推 page_num，即使满 Br=16 tile 且结束在页边界也会多算（seq_len=16, context_len=128 时 113+16=129>128），ragged tail 同样越界读取 block_tables 的 -1/sentinel 项。2) K/V 的 tl.load 缺少 mask=mask_kv, other=0.0，未使用或未初始化的 KV 槽中含 NaN 时会进入 tl.dot 污染有效 query 输出。3) block_idx 乘以 PAGE_SIZE*k_head_num*D 在 int32 内计算，大分页 KV cache 会回绕。修改同步修正 page_num clamp、K/V 掩码、block_idx 提升 int64，并在 tests/python/operators/attention/test_attention_sinks.py 增加精确页边界、ragged tail、sentinel block_tables 与 NaN 预填用例。修复前新增测试 5 failed/2 passed，修复后 Atlas A3（Ascend910_9362、CANN 9.0.0、torch_npu 2.7.1.post4、Triton 3.2.0）11 passed。
+  source: GitHub sgl-project/sgl-kernel-npu PR https://github.com/sgl-project/sgl-kernel-npu/pull/1204 （open，2026-12-14，含根因、修改与 A3 验证）
+  behavior: 在 Ascend 上用 sgl-kernel-npu 的 sinks_attention（prefill/decode）跑带 attention sinks 的模型时，query 行可能读到 block_tables 哨兵或未初始化 KV 槽：未掩码的 NaN 经 tl.dot 把正常 query 输出整行染成 NaN，边界 tile 还可能越界读页；接口不报错，表现为输出 NaN/分布异常或精度下降，尤其是分页 KV 尾部有残留值或上下文长度落在页边界与 ragged tail 时。
+  trigger_surface: Ascend NPU + sgl-kernel-npu sinks_attention prefill/decode + 分页 KV 边界（seq_len/context_len 落在页边界或 ragged tail）+ 未使用 KV 槽含 NaN/未初始化；大页偏移超 int32 时也触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

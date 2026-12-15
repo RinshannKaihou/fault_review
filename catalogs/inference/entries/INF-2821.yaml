@@ -1,0 +1,52 @@
+id: INF-2821
+legacy_ids: []
+slug: cann_norm_rope_concat_seq_head_dim_uint32_wrap
+aliases: []
+title: NormRopeConcat 超 2^32 读到首段 cos
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: cann
+    component: norm_rope_concat kernel
+  behavior: norm_rope_concat 的 curSeq 与 ropeDim_ 都是 uint32_t，sin/cos 行下标 curSeq*ropeDim_ 在 32 位内相乘，≥2^32 回绕到首段；tiling 未校验上限。
+effect:
+  objects:
+  - 数值结果
+  detail: A2/A3、seq=4195128、headDim=1024（乘积 4,295,811,072）：前 2^22 行 cos=3.0 正确，tail 行全写成首段 3.0（应 2.0），max|diff|=1.0，返回 0；seq=4096 对照为 0。
+  visibility: 静默错误
+mitigation:
+  detect: 在 A2/A3 上用 seq×headDim≥2^32 构造 NormRopeConcat 输入并填充 sin=0、cos 分段常量，检查 tail 位置输出是否等于当前位置 cos 而不是表首段
+  fix: 待定（issue open，2026-12-14；报告已定位 kernel 行 uint32 乘积与 tiling 缺少上限校验，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9872
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer issue 9872，Ascend A2/A3（arch22 与 950 共用同一 Ascend C kernel），CANN 9.3.0。aclnnNormRopeConcat 在 query 的序列长度×头维度跨过 2^32 时（实测 seq=4195128=2^22+824、headDim=1024，seq×1024=4,295,811,072），位置 ≥2^22 的 tail 段读到 rope_sin/rope_cos 开头几行：norm_rope_concat_base_kernel.h:167-168 的 DataCopyPad(rope, sinGm_[curSeq * ropeDim_], ...) 中 PreProcess 形参 curSeq 与成员 ropeDim_ 都是 uint32_t，乘积在 32 位无符号内回绕；数据通道 inOffset/normOffset/ropeOffset 已用 uint64，所以只有 sin/cos 行下标回绕。tiling 只校验 seq 不超过 maxSeq_，未限制 seq×headDim。实测 q 全 1、sin 全 0、cos 前 2^22 行=3.0、之后=2.0、输出预填 7.0：seq=4096 对照 max|diff|=0；seq=4195128 时 head 段输出 3.0 正确、tail 段全部被写但值为首段 3.0（应 2.0），max|diff|=1.0，无报错。
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9872 （open，2026-12-14，含 A2/A3 实测表与源码行号）
+  behavior: 使用者在 A2/A3 上调用 aclnnNormRopeConcat，当序列长度×头维度超过 2^32（如 seq 419 万、headDim 1024）时，接口正常返回、无报错，但尾部位置拿到的不是对应位置的 rope_sin/rope_cos，而是表首段的值：实测 tail 行 cos 全变成 3.0（应为 2.0），max|diff|=1.0；较小序列完全正确。长上下文模型的 RoPE 输出会静默错位，只有超大序列并逐元素对拍才会暴露。
+  trigger_surface: Atlas A2/A3 + CANN 9.3.0 + aclnnNormRopeConcat + query seq×headDim ≥2^32（seq 4195128、headDim 1024）；连续输入输出也触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem

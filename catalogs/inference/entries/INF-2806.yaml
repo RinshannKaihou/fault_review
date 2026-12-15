@@ -15,7 +15,7 @@ effect:
   objects:
   - 数值结果
   - 隐状态
-  detail: seqLen>=2、hidden_size 非 8 的整数倍且 x 含 Inf 时，t=0 输出正确，t>=1 所有真实 gate 变为 NaN，整段序列输出不可用
+  detail: 循环层 LSTM 输入含无穷 Inf 后，第一步输出正常，多步后输出异常、整段变 NaN；seqLen>=2、hidden_size 非 8 整数倍时 t>=1 所有真实 gate 为 NaN，服务只见后续层空结果。
   visibility: 数值异常
 mitigation:
   detect: 待定
@@ -31,6 +31,8 @@ evidence:
   kind: gitcode_issue
 - url: https://gitcode.com/cann/ops-nn/pull/20083
   kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-nn/issues/12743
+  kind: gitcode_issue
 relations: []
 original:
   mechanism: cann/ops-nn issue 12654（closed），single_layer_lstm 的 arch35 实现。hidden_size 按 8 对齐后存在填充隐藏通道，这些通道读取全零权重列；当输入 x 中出现 Inf 时，其输入投影变为 Inf*0=NaN。算子会在每个公共输出里裁掉填充通道，因此该时间步产生的 NaN 被隐藏；但 NaN 会随 h_t 进入下一时间步的循环 matmul，在 K 维求和处遇到 NaN*0，导致所有真实 gate 也变成 NaN。修复向 VectorLoop 传入 logicalHiddenSize，计算 padCols，并在触达填充尾部时调用 ZeroPaddedGateColumns，用 Duplicate+Compares+Select 把四个 gate 平面的填充列前激活值置零（不能用乘法掩码，因为 NaN*0 仍为 NaN）。
@@ -38,6 +40,8 @@ original:
   behavior: 使用者在推理中运行单层 LSTM（hidden_size 非 8 的倍数、seqLen>=2）且输入因前层溢出出现 Inf 时，第一个时间步输出仍然正常，从第二个时间步开始整段输出全 NaN，服务侧只看到后续层 NaN 或空结果；若只跑单步或 hidden_size 恰为 8 的倍数，则看不到问题。
   trigger_surface: arch35 + seqLen>=2 + hidden_size 非 8 整数倍 + 输入含 Inf；单步或对齐 hidden_size 不触发
   discovery: 2026-12-13 每日扫描
+  notes:
+  - '2026-12-14 同 kernel 新报告 #12743：除 Inf 输入补齐通道 NaN 传播外，补充 fp16/bf16 极值溢出经 inf-inf 产生 NaN 的另一触发面；修复后 89 条 aclnn L0 用例全过。'
 migration:
   method: scan
   scanned: '2026-12-13'
@@ -52,3 +56,11 @@ migration:
       effect:
         from: 隐状态
         to: 数值结果
+  updates:
+  - date: '2026-12-14'
+    fields:
+    - effect.detail
+  - date: '2026-12-14'
+    fields:
+    - evidence
+    - original.notes

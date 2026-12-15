@@ -76,3 +76,14 @@
 
 - [cann/ops-transformer #9760](https://gitcode.com/cann/ops-transformer/issues/9760)：4 个 attention pytest 启动脚本吞掉失败退出码，pytest 失败或零用例仍返回 0；CI 绿不能作为这些 attention 用例通过的证据，需核对报告中的实际用例数与 fail 计数。
 - [cann/ops-transformer #9781](https://gitcode.com/cann/ops-transformer/issues/9781)、[#9784](https://gitcode.com/cann/ops-transformer/issues/9784)：`compile.sh` 的构建失败断言在保存 `BUILD_EXIT_CODE` 后仍断言 0，`build_opp_kernel_static.py` 另有四层吞错，static 编译失败仍可能返回成功并缺失 kernel resource；以构建退出码判断产物完整性的流水线存在假绿窗口。
+
+
+## IB.12 2026-12-14 批次的测试/参考/构建假绿盲区
+
+- [cann/ops-nn #12663](https://gitcode.com/cann/ops-nn/issues/12663)：FlatQuant 内核 UT 在量化系数全零或输出文件缺失时仍返回成功，测试通过不能证明量化计算已执行。
+- [cann/ops-nn #12667](https://gitcode.com/cann/ops-nn/issues/12667)：Loss 内核 UT 比较脚本忽略不足一个 float32 的尾部字节，尾部错误可被比较器跳过。
+- [cann/ops-nn #12734](https://gitcode.com/cann/ops-nn/issues/12734)：InplaceAddRmsNorm golden 参考实现大幅值行的中间精度溢出，upstream 参考本身可能给错值。
+- [cann/ops-math #6137](https://gitcode.com/cann/ops-math/issues/6137)：HistogramV2 Golden 整数分桶溢出且输入适配器改变反向范围用例，golden/适配器不能作为该算子正确性的唯一依据。
+- [cann/ops-math #6131](https://gitcode.com/cann/ops-math/issues/6131)：FloorDiv FP32 内核 UT 缺少本次输出时可误用遗留的 FP16 数据通过，用例覆盖存在假绿窗口。
+- [cann/ops-transformer #9863](https://gitcode.com/cann/ops-transformer/issues/9863)：PartialRotaryMul 测试 Golden 解析缺失，且 Grad 必需输出漏比较，测试通过不代表全部输出正确。
+- [cann/ops-nn #12689](https://gitcode.com/cann/ops-nn/issues/12689)：GroupNorm ACLNN 测试 Golden 未注册且调用签名不匹配，用例/参考侧问题会掩盖算子判断。

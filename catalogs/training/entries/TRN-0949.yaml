@@ -1,0 +1,61 @@
+id: TRN-0949
+legacy_ids: []
+slug: trl_sdpo_dapo_local_microbatch_norm
+aliases: []
+title: SDPO dapo 归一化退化为 bnpo
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: trl
+    component: SDPOTrainer dapo
+  behavior: SDPOTrainer 的 dapo 分支与 bnpo 使用同一表达式，按当前进程 micro-batch 的 completion_mask 总数归一，忽略 num_items_in_batch 与跨进程/梯度累积窗口 token 数。
+effect:
+  objects:
+  - 训练信号
+  - 梯度
+  detail: gradient_accumulation_steps=2、变长 completion 时，SDPO dapo 的 loss/grad_norm 与 bnpo 完全一致、与 GRPO dapo 不同；文档承诺的全局 token 归一未生效，长回答被过度加权/短回答被压。
+  visibility: 静默错误
+mitigation:
+  detect: 对比 SDPOTrainer dapo/bnpo 与 GRPOTrainer dapo 在 GA>1、变长 completion 下的 loss/grad_norm；检查 compute_loss 是否使用 num_items_in_batch。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-15'
+remarks: 与 TRN-0173（ms-swift DAPO 族 loss 在梯度累积下被二次除以 G）同为 DAPO 归一化在梯度累积下错配的新栈实例。
+evidence:
+- url: https://github.com/huggingface/trl/issues/8967
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0173
+pattern: PAT-TRN-0014
+original:
+  mechanism: TRL 的 SDPOTrainer（trl/experimental/sdpo/sdpo_trainer.py L1191-1196）在 _compute_policy_loss 中，loss_type="dapo" 与 "bnpo" 走完全相同的 `(per_token_loss * completion_mask).sum() / completion_mask.sum()`，即只用当前进程当前 micro-batch 的 completion token 数；compute_loss 之后又除以 gradient_accumulation_steps，而传入的 num_items_in_batch 从未使用。SDPOConfig 文档（L230-240）却写 dapo 应按整个累积 batch 的 active token 数归一、bnpo 才按 local batch。对照 GRPOTrainer 的 dapo 分支会按跨进程全局累积 batch 的 token 总数归一，因此在梯度累积和变长 completion 下 SDPO 默认 loss_type=dapo 的 loss 与梯度缩放和文档/GRPO 口径不一致。issue 给出 4 prompt、GA=2、completion 长度 3–13 的 CPU/GPU 复现，打印 step-1/2 的 loss 与 grad_norm：SDPO dapo 与 bnpo 相同、与 GRPO dapo 不同。
+  source: 'huggingface/trl issue #8967（open，2026-12-14，含 SDPO vs GRPO 对照复现）https://github.com/huggingface/trl/issues/8967'
+  behavior: 用 TRL 的 SDPOTrainer（默认 loss_type="dapo"）配梯度累积>1 训练、completion 长度不一时，打印出的 loss 和 grad_norm 与选 bnpo 一模一样、却和 GRPOTrainer 的 dapo 不一致：梯度按单个 micro-batch 的 token 数缩放，长回答被过度加权/短回答被压，训练不报错，文档承诺的全局 token 归一化没有生效。
+  trigger_surface: trl experimental SDPOTrainer loss_type="dapo"（默认）、gradient_accumulation_steps>1 或跨进程、completion 长度不一；CPU/GPU 最小复现。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

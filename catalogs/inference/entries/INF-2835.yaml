@@ -1,0 +1,51 @@
+id: INF-2835
+legacy_ids: []
+slug: vllm_spec_padding_fresh_1token_prompt_recurrent_state
+aliases: []
+title: 投机解码 padding 污染新 1-token prompt 循环状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 调度/服务
+    stack: vllm
+    component: Scheduler.schedule
+  behavior: Scheduler 有 running 请求时给 1-token 新 prompt 补 1+spec 个 -1 draft；MRV2 按 prefill 跑 [t,-1,-1]，prefill 只留最终 recurrent state。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: Qwen3.5-0.8B MTP K=2：新 1-token prompt 在别的请求解码时进入，15/15 在输出 token 1-2 与单独运行分叉（logprob gap 0.5~∞，9 个 ∞）；去掉 padding 后 15/15 相同，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 在 hybrid Mamba/GDN 模型上以 MTP K=2 同时跑一个长请求和一个新到 1-token prompt，对比该 prompt 单独运行与同批运行的 greedy token/logprob
+  fix: 待定（issue open，2026-12-14；建议 padding 条件去掉 scheduled_running_reqs 只保留 num_computed_tokens>0，并加回归测试）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/74388
+  kind: github_issue
+relations: []
+original:
+  mechanism: vllm-project/vllm issue 74388（2026-12-14，main，Qwen3.5-0.8B hybrid Mamba/GDN + MTP K=2，enforce_eager=True、enable_prefix_caching=False）。1) Scheduler.schedule() 在 not prefill_scheduled 且 (scheduled_running_reqs or num_computed_tokens>0) 时，把 num_new_tokens==1 的 waiting 请求补成 1+num_spec_tokens 个 token，使用 -1 占位 draft；新的 1-token prompt（num_computed_tokens==0）只要与其它 running 请求同批就满足条件。2) Model Runner V2 只有当 num_computed_prefill_tokens>0 时才把 padded prompt 行当 decode 跑（model_runner.py 的 one_token_ext；mamba_attn.py 注释：First prompt chunks have no prior Mamba state and must stay prefills），因此这一行用 prefill kernels 处理 [t,-1,-1]。3) prefill kernels 只保留最终 recurrent state，其中包含两个占位步；占位 draft 被拒绝后 num_computed_tokens 变为 1，之后每个 decode step 都从包含占位步的错误状态开始。复现输出：MTP 主分支 15/15 个新 prompt 在输出 token 1–2 与单独运行不同（logprob gap 0.5~∞，9 个 ∞）；把 padding 条件改为仅 num_computed_tokens>0 的补丁后 15/15 相同；无 MTP 时 8/15 差异仅近 tie 噪声（gap≤0.125）。
+  source: GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/74388 （open，2026-12-14，含最小复现与根因分析）
+  behavior: 在 vLLM 上对 hybrid Mamba/GDN 模型开 MTP 投机解码时，一个新到达的 1-token prompt 若恰好和正在解码的其他请求同批，服务不报错，但该请求从第 1~2 个输出 token 起就与单独运行时确定性分叉（单跑一致、同批偏掉），logprob gap 可达无穷大；关闭投机解码或同批没有其他 running 请求时正常，属于批内状态污染型静默错误。
+  trigger_surface: vLLM + 投机解码（MTP K=2）+ hybrid Mamba/GDN 模型（如 Qwen3.5-0.8B）+ 新到 1-token prompt 与 running 请求同批（即使 enable_prefix_caching=False）；无投机或无其它 running 请求不触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

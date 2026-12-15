@@ -1,0 +1,51 @@
+id: INF-2820
+legacy_ids: []
+slug: cann_kv_quant_sparse_fa_partial_block_truncation
+aliases: []
+title: KvQuantSparseFA 部分有效块逆序索引截断尾 token
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: kv_quant_sparse_fa
+  behavior: arch22 V_TEMPLATE 取 curActualSeqLen=min(块数×sparseBlockSize,threshold)，未按每个稀疏块预留槽位；部分有效块在前半段时末尾有效 token 被截断，奇数块第二索引未屏蔽。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4/CANN9.3.0，sparseBlockSize>1且部分有效块不足一块（sparseMode=3或KV长度非块整数倍），该块在sparseIndices前半段如逆序[15..0]或乱序前8位时相对低精度量化参考U误差0.01963~0.04039；ATK正式集千例283精度失败。
+  visibility: 静默错误
+mitigation:
+  detect: 在 910B 上用 sparseBlockSize>1、threshold 非块整数倍且含部分有效块的逆序/乱序 sparseIndices 跑 aclnnKvQuantSparseFlashAttention，与低精度 golden 逐元素比对
+  fix: 修复 PR https://gitcode.com/cann/ops-transformer/merge_requests/19792 （open，未核实合入）：按稀疏块预留槽位、修正 actualSingleProcessSInnerSize，并在区间长度为奇数倍块时屏蔽第二个索引
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9896
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/merge_requests/19792
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'cann/ops-transformer issue 9896，Ascend 910B4（arch22）、CANN 9.3.0、FP16/BF16；aclnnKvQuantSparseFlashAttention 在 sparseBlockSize>1 且存在有效 token 不足一个 sparseBlockSize 的部分有效块（sparseMode=3 因果截断末块，或 actualSeqLengthsKv 非 sparseBlockSize 整数倍），若该部分块位于 sparseIndices 前半段（逆序 [15..0] 或乱序落在前 8 位），输出相对低精度量化参考 U 出现 0.01963~0.04039 的误差；同探针 |U-FP64| 仅 0.0001109。ATK 正式集 1000 例中 717 通过、283 精度失败、0 执行错误：sparseMode=0 77/375 失败、sparseMode=3 206/625 失败，其中 sbs>1 153/270 失败，不能全部归为单一标杆原因。修复 PR #19792 说明根因为 arch22 V_TEMPLATE 的 GetSparseActualSeqLen 取 min(sparseBlockCount*sparseBlockSize, threshold) 未按每个选中稀疏块预留 sparseBlockSize 槽位；MergeKvOptimized/MergeKvTq4 在部分有效块落于前半段/前序 S2 分块时 actualSingleProcessSInnerSize 仍按原阈值，后续 MM/Elewise/Softmax/MM2 截断位于末尾槽位的有效 token，且区间为奇数倍块时成对读取未屏蔽第二个索引。'
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9896 （open，2026-12-14，含 ATK 与原生探针数据）；修复 PR https://gitcode.com/cann/ops-transformer/merge_requests/19792 （open）
+  behavior: 在 Ascend 910B 上用 aclnnKvQuantSparseFlashAttention 做稀疏量化注意力，当 sparseBlockSize>1、KV 长度或因果阈值不是块大小的整数倍且有效 token 不满一块时，如果部分有效块落在稀疏索引前半段（例如逆序排列），接口返回成功、无报错，但输出相对参考出现大误差（定向探针 0.04039，约为 FP64 基准误差的 364 倍）；改为对齐满块、正序索引或 sparseBlockSize=1 后不触发。长序列/稀疏注意力的答案会因此静默偏离，只有逐元素对拍才能发现。
+  trigger_surface: Ascend910B4/arch22 + CANN 9.3.0 + aclnnKvQuantSparseFlashAttention + sparseBlockSize>1 + 存在不足一块的有效 token（sparseMode=3 或 KV 长度非块整数倍）+ 部分有效块位于索引前半段/逆序
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

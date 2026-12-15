@@ -1,0 +1,58 @@
+id: TRN-0948
+legacy_ids: []
+slug: trl_ref_model_quantized_config_leak
+aliases: []
+title: TRL 参考模型被静默量化
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: trl
+    component: GRPO/RLOO 参考模型加载
+  behavior: trainer 收到实例化模型时警告 quantization_config 被忽略、策略保持全精度，但构建 reference model 仍把它加入 init kwargs，参考模型静默转 4/8bit。
+effect:
+  objects:
+  - 训练信号
+  - 训练轨迹
+  detail: v1.8.0–v1.20.0，beta!=0 时 KL 从首步即非零并偏离：RLOO 默认 beta=0.05 实测 step-1 KL 1.41e-4（应为 0）；GRPO beta=0.04 为 2.45e-6；训练继续无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 传实例化模型 + quantization_config 跑一步 lr=0，检查 policy 与 ref_model 的 is_loaded_in_4bit 标记及 step-1 KL 是否为 0。
+  fix: 待定（issue open，2026-12-14；建议实例化模型路径不要向 reference model 传播 quantization_config；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: 与 TRN-0193（TRL teacher 回落 fp32）同属参考模型与策略不一致，但本条是量化配置泄漏。
+evidence:
+- url: https://github.com/huggingface/trl/issues/8968
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'trl v1.8.0（#6157 引入 quantization_config 参数）到 v1.20.0 的 GRPOTrainer/RLOOTrainer 中，当 model 以已实例化对象传入时，构造器会警告 quantization_config 将被忽略并保持策略全精度；但 beta!=0 且无 peft_config 时构建 reference model 仍把 args.quantization_config 加入 init kwargs（grpo_trainer.py L1088-1099、rloo_trainer.py L773-784），导致 reference model 静默以 4bit/8bit 加载。于是 KL penalty 从第一步起相对量化参考计算而非全精度参考，产生非零偏差并影响训练。DPO/KTO 在 #6312 已修同类问题；issue 附 RLOOTrainer 最小复现（tiny-Qwen2、lr=0、BitsAndBytesConfig load_in_4bit，打印 model.is_loaded_in_4bit=False、ref_model=True、step-1 KL=1.4086e-4；去掉 quantization_config 后 KL=0）及 GRPO beta=0.04 复现（2.45e-6 vs 0）。'
+  source: 'huggingface/trl issue #8968（open，2026-12-14，含 RLOO/GRPO 最小复现）https://github.com/huggingface/trl/issues/8968'
+  behavior: 用 TRL 的 GRPO/RLOO 训练且把已经加载好的模型实例传给 trainer、同时设置 quantization_config 做 4bit/8bit 参考模型时，控制台会提示该量化配置已被忽略，但实际只有策略模型是全精度，参考模型被悄悄量化；KL 惩罚从第一步就非零（RLOO 默认 beta=0.05 实测 1.4e-4，本应为 0），训练不报错但被系统性带偏。
+  trigger_surface: trl v1.8.0–v1.20.0 的 GRPOTrainer/RLOOTrainer；model 以已实例化对象传入且传 quantization_config；beta!=0（RLOO 默认 0.05、GRPO 手动设 beta）且无 peft_config。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 权重/检查点
+        to: RL训练回路
+    uncertain:
+    - behavior

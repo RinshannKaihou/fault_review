@@ -1,0 +1,47 @@
+id: INF-2827
+legacy_ids: []
+slug: sgl_kernel_npu_chunk_local_cumsum_head_first_transpose
+aliases: []
+title: chunk_local_cumsum head_first 二次转置错排
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sgl-kernel-npu
+    component: chunk_local_cumsum
+  behavior: HEAD_FIRST=True 时 (H,BLOCK_T)->(H,N,C) 后用 (2,0,1) 变 (C,H,N) 累加，逆变换再次用 (2,0,1)（3-cycle 非对合），输出留在 (N,C,H)，跨 head/chunk 错位。
+effect:
+  objects:
+  - 数值结果
+  detail: HEAD_FIRST=True、x (2,4,1024) 与 (1,8,1024)、bf16/fp16/fp32、reverse False/True：修复前 12 个新用例全失败（对 torch_native），修复后 60 passed；head_first=False 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 对 head_first=True 的 chunk_local_cumsum 用位置编码的输入，与 torch_native 逐元素比对，覆盖非方形 (2,4,1024) 与多 block (1,8,1024) 及 reverse 两种模式
+  fix: PR https://github.com/sgl-project/sgl-kernel-npu/pull/1203 （open，2026-12-14，合入/发布未核实）：逆变换改为 tl.trans(b_o,(1,2,0))，同步修 fla/cumsum.py 副本并加 12 个 head_first 回归用例；修复后 A3 60 passed
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/pull/1203
+  kind: github_pr
+relations: []
+original:
+  mechanism: sgl-project/sgl-kernel-npu PR 1203（2026-12-14）。chunk_local_cumsum_scalar_kernel 在 HEAD_FIRST=True 时把加载的 (H,BLOCK_T) tile reshape 为 (H,N,C)（N=BLOCK_T//CHUNK_SIZE、C=CHUNK_SIZE），再用 tl.trans(b_s,(2,0,1)) 转为 (C,H,N) 以便沿 axis=0 做 tl.cumsum；累加后应使用逆置换恢复 (H,N,C)，旧代码却再次调用 tl.trans(b_o,(2,0,1))。由于 (2,0,1) 是三循环而非对合，输出留在 (N,C,H) 而不是 (H,N,C)，所有 head_first=True 输出跨 head 与 chunk 错乱。修改把逆置换改为 tl.trans(b_o,(1,2,0))，同步修 implementation/triton/attention/gdn/chunk_local_cumsum.py 与 fla/cumsum.py 两处副本，并在 tests/python/operators/attention/gdn/test_chunk_local_cumsum.py 增加 head_first 用例（非方形 (2,4,1024)、多 block (1,8,1024)，reverse False/True，bf16/fp16/fp32）。Atlas A3（Ascend910_9362、CANN 9.0.0、Triton 3.2.0）修复前 12 个新用例失败，修复后 60 passed；默认 head_first=False 路径不受影响。
+  source: GitHub sgl-project/sgl-kernel-npu PR https://github.com/sgl-project/sgl-kernel-npu/pull/1203 （open，2026-12-14，含根因、修改与 A3 验证）
+  behavior: 在 Ascend 上用 sgl-kernel-npu 的 GDN/线性注意力 chunk_local_cumsum 且输入为 head_first=True 布局时，算子正常返回、形状不变、无报错，但输出把 head、chunk、时间三个维度的顺序搞错，所有 head/chunk 的累积和互相串位，下游 GDN 输出静默错误；默认 head_first=False 的测试完全正常，所以只有覆盖 head_first=True 并逐元素对拍 torch_native 才能发现。
+  trigger_surface: Ascend NPU + sgl-kernel-npu chunk_local_cumsum_scalar_kernel + HEAD_FIRST=True（任意 H/C，含非方形或单 batch 多 block）；head_first=False 不触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

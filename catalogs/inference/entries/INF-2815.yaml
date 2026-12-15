@@ -1,0 +1,56 @@
+id: INF-2815
+legacy_ids: []
+slug: cann_scatter_nd_arch35_ub_queue_overflow
+aliases: []
+title: scatter_nd arch35 UB 索引队列预留不足越界写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: scatter_nd arch35
+  behavior: arch35 scatter_nd 的 indices UB 队列只多预留 +=2 个索引，slice 错位 tile 实际需多一整行 rankSize，越界写入相邻 inQueX 污染 x 数据并输出错乱。
+effect:
+  objects:
+  - 数值结果
+  detail: 常规 shape：输出 (2,2,2,2,2,2,3,25000) fp16、indices (192,7)、x (192,25000)，随机合法索引即 FAIL（x∈[1,192] 输出出现 1112.0），多次运行 FAIL 94.18%~99.62%，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 用 rank≥5 且 blockTiling 不整除 sliceSize 的常规 shape 跑 scatter_nd（如输出 7 维、indices (192,7)、slice 25000），检查输出是否出现超出 x 值域/错位值并重复多次
+  fix: 待定（issue open，2026-12-14；含自包含 repro_scatter_nd_issues.sh，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12771
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-0968
+original:
+  mechanism: cann/ops-nn issue 12771，Ascend 950PR（958b，64 AICore）、CANN 9.3.0（builtin 与开源仓 master kernel md5 相同）。scatter_nd（index/scatter_nd）arch35 的 InitBuffer 在 op_kernel/arch35/scatter_nd.h:149-161 计算 indiceUbTilingSize = ceil(ubTilingSize/sliceSize)*rankSize 后只 += 2；当 tile 起点相对 sliceSize 错位时，拷贝侧单次可覆盖 (m+1)*rankSize 个索引（m=ceil(min(ubTiling,blockTiling)/slice)），分配 m*rankSize+2 不足，溢出写入相邻队列 inQueX 污染 x 数据，输出行被错误值覆盖。触发条件 rankSize≥5 且 blockTiling 不整除 sliceSize（常规 shape 即可，与索引取值无关）。实测输出 (2,2,2,2,2,2,3,25000) fp16、indices (192,7) int32、x (192,25000) fp16，随机合法索引在 x∈[1,192] 下输出出现 1112.0，多次运行 FAIL 94.18%/94.37%/99.62%；分配 64B、错位 tile 实拷 84B，越界写 20B。提供自包含 repro_scatter_nd_issues.sh。
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12771 （open，2026-12-14，含源码定位与复现脚本）
+  behavior: 在 Ascend 950PR 上用 scatter_nd（arch35）处理常规 rank≥5 的合法索引时，接口正常返回、没有任何报错或设备异常，但输出里会混入 x 值域之外或错位的值：实测 x∈[1,192] 却输出 1112.0，随机合法索引多次运行 94%–99% 精度失败。缩小 rank 或换对齐 shape 可能绕过，正常测试只做 smoke 或单次运行未必注意，只有逐元素对 numpy golden 才能发现。
+  trigger_surface: Ascend950PR + CANN 9.3.0 + scatter_nd arch35 + rankSize≥5 且 blockTiling 不整除 sliceSize（如 rank 7、slice 25000、ubTiling 50000）；与索引取值无关
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

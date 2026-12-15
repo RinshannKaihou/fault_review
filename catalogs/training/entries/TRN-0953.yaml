@@ -1,0 +1,56 @@
+id: TRN-0953
+legacy_ids: []
+slug: ms_swift_megatron_dpo_packing_pair_weights
+aliases: []
+title: ms-swift Megatron DPO packing 权重不均
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: ms-swift
+    component: Megatron DPO loss_func
+  behavior: loss_func 对 packed 序列内所有 pair 的 DPO loss 取 mean，Megatron 再按 num_microbatches 平均，pack 内 N 对各得 1/(N*num_microbatches)。
+effect:
+  objects:
+  - 梯度
+  - 训练信号
+  detail: 48 长对+720 短对、max_length 4096、packing true：28 个 pack 内 20–73 对，长对占 6.2% 却拿 8.6% 梯度权重（1.4× 短对）；rpo_alpha NLL 也按整包 token 平均。无报错，长短样本权重依赖分箱结果。
+  visibility: 静默错误
+mitigation:
+  detect: packed DPO 数据统计每 pair 梯度权重是否等权；对比 loss_func mean 与按 pair 总数归一；用偏斜长短偏好集检查每对等效学习率。
+  fix: issue 作者称已有修复（sum of pair losses / average pairs per pack，基于 PackingDataset.packed_idx）并将开 PR；未见 PR（open，2026-12-14）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10795
+  kind: github_issue
+relations: []
+original:
+  mechanism: ms-swift swift/megatron/trainers/dpo_trainer.py 的 MegatronDPOTrainer.loss_func 对一个 micro-batch 内所有 pair 的 DPO loss 求 mean 返回；启用 --packing true 时，一个 micro-batch 是一条 packed sequence，里面装着 binpack 结果决定的 N 个 pair（N 可变）。Megatron 后续按 num_microbatches 平均，因此 pack 内每个 pair 的梯度权重变成 1/(N*num_microbatches)：与许多短 pair 挤在一个 pack 里的 pair 被降权，独占一个 pack 的长 prompt/长 response/多模态 pair 被加权；同一个 pair 的权重取决于同 pack 其他 pair 的长度。rpo_alpha 的 NLL 项按整包 token 平均也受影响。非 packing 时每个 micro-batch 固定 micro_batch_size 个 pair，mean 正确。issue 复现：48 个长 pair（~500 词 prompt、~250 词 response）+720 个短 pair，Qwen3-0.6B LoRA、max_length 4096、packing、MBS=1/GBS=8、12 步；binpack 得到 28 个 pack（每包 20–73 对，平均 27.4），长 pair 占 6.2% 却拿到 8.6% 梯度权重，即长 pair 权重约为短 pair 的 1.4×。
+  source: 'modelscope/ms-swift issue #10795（open，2026-12-14，含复现命令与权重统计）https://github.com/modelscope/ms-swift/issues/10795'
+  behavior: 用 ms-swift 的 Megatron DPO 训练并开启 --packing true 时，一个 packed 包里装多少对样本全由长度分箱决定，loss 却按整包求 mean：和很多短样本挤在同一包的样本梯度被摊薄，独占一包的长样本梯度被放大（复现里长对权重约为短对的 1.4 倍）；训练不报错，但样本间的等效学习率随分箱结果漂移，且长短样本长度会互相影响。
+  trigger_surface: ms-swift MegatronDPOTrainer（--rlhf_type dpo --packing true），变长偏好数据（长短 pair 混合）且 --micro_batch_size 1、global_batch_size 8 等 binpack 场景。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 训练信号
+        to: 梯度

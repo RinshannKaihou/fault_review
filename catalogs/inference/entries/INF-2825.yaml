@@ -1,0 +1,58 @@
+id: INF-2825
+legacy_ids: []
+slug: triton_ascend_libdevice_ll2float_lanes_corrupt
+aliases: []
+title: triton-ascend libdevice.ll2float 后半车道损坏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: libdevice 向量化
+  behavior: libdevice.ll2float_* 将 int64 向量转 fp32 时，N=1 正确，N≥2 后半车道为垃圾值；垃圾值是 int64 低/高 32 位按 float 重解释的位模式，说明 64 位元素被当成两个 32 位 lane。
+effect:
+  objects:
+  - 数值结果
+  detail: N=2 输入 [123456789,123456789] 得 [123456792, nan/1.0]；N=8 后 4 车道为 1.65e-34/0/...；N=2/3/5/7/9/17 均在后半出错，float2ll/float2int 与 x.to(tl.float32) 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 在 Ascend 上用 N≥2 的 int64 向量调用 libdevice.ll2float_rn/_rz/_rd/_ru，与 x.to(tl.float32) 或 CPU 结果逐元素比对，覆盖奇数/偶数长度
+  fix: 待定（issue open，2026-12-14；规避改用 x.to(tl.float32) 或 int2float_rn，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3881
+  kind: github_issue
+relations:
+- kind: cross
+  target: TRN-0965
+original:
+  mechanism: triton-lang/triton-ascend issue 3881。libdevice.ll2float_rn 及 _rz/_rd/_ru 在标量 N=1 正确，但向量 N≥2 时后半车道为垃圾值：N=2 输入 [123456789,123456789] 得到 [123456792.0, <garbage>]（一次观察到 nan，另一次 1.0）；扩展扫描 N=2/3/5/7/9/17 呈固定模式——前 ceil(N/2) 车道正确，后 floor(N/2) 车道为垃圾；N=4 后两车道 1.4e-45/0.0，N=8 后四车道 1.65e-34/0.0/1.65e-34/0.0，N=16 后八车道全 0。垃圾值恰是 int64 输入低/高 32 位字按 float 重解释的位模式（123456789 的 bits 0x075BCD15 -> 1.65e-34），说明 64 位元素被当成两个 32 位 lane。compile_mode='simd' 与默认模式都受影响，_rn/_rz/_rd/_ru 均复现；普通 cast x.to(tl.float32) 全车道正确，int2float_rn 正确；float2ll_*（fp32→int64 输出）与 float2int_* 也在扫描中正确。最小复现 kernel 对 N=8 的 int64 向量调 libdevice.ll2float_rn。
+  source: GitHub triton-lang/triton-ascend issue https://github.com/triton-lang/triton-ascend/issues/3881 （open，2026-12-14，含最小复现与车道扫描）
+  behavior: 在 Ascend 上用 triton-ascend 调 libdevice.ll2float_rn/_rz/_rd/_ru 把 int64 向量转 fp32 时，编译和运行不报错、N=1 也正确，但任何 N≥2 的向量后半车道会变成垃圾值（前 N/2 正确）：例如 8 个 123456789 得到前四个正常值、后四个是 1.65e-34/0；坏值每次运行还可能不同（NaN/1.0）。改用普通 x.to(tl.float32) 或 int32 的 int2float 就正确，依赖 libdevice 精度转换的索引/计数 kernel 会静默错值。
+  trigger_surface: Ascend NPU + triton-ascend + libdevice.ll2float_rn/_rz/_rd/_ru 的 int64 向量（N≥2）+ compile_mode='simd' 或默认；float2ll/float2int、x.to(tl.float32) 不触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

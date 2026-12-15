@@ -1,0 +1,53 @@
+id: TRN-0973
+legacy_ids: []
+slug: cann_gbsag_grad_dq_l1_buffer_race
+aliases: []
+title: GBSAG 反向 dQ 缺同步非确定
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: GBSAG arch22 反向
+  behavior: arch22 GBSAG 反向对含因果尾键的行额外发尾块任务，与前任务复用同一 K L1 双缓冲槽前未等待 MTE1 读完 dQ，MTE2 新 K 覆盖旧 K 造成读后写竞态。
+effect:
+  objects:
+  - 梯度
+  detail: 同一输入同卡连跑 dQ 逐位不同；910B3 12 条长序列用例 dQ 违例 767–20,584、每次污染位置不同；O-C-O 加同步后 20,637→0→18,958 证因；dV 违例固定为独立精度问题。
+  visibility: 不可复现
+mitigation:
+  detect: 同一输入连续多次运行 GBSAG 反向逐点比较 dQ；检查 L1 双缓冲槽复用前是否有 MTE1→MTE2 同步/事件。
+  fix: 'issue #9886 已 closed；修复 PR/合入版本未核实（正文未列 PR 链接）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9886
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer 的 generic_block_sparse_attention_grad（QSAG 配置：TND 布局、layout_sparse_pattern=0、residual_block_mode=1、mask_mode=1 因果掩码，arch22 内核，Ascend 910B3）反向 dQ 存在非确定性错误。内核把每个查询行的 256 个键拆成两个 128 键 tile；含 1–3 个因果尾键的行会额外发第三个尾块任务，该任务与第一个任务复用同一 K 的 L1 双缓冲槽，但复用前没有保证上一任务为 dQ 发起的 MTE1（L1→L0B）搬运已完成，后续任务即可用 MTE2 把新 K 写入同一槽覆盖旧 K。dQ 任务读到部分旧部分新的 K，dQ 元素级出错，且由于时序竞争每次运行污染位置和程度不同；dK 完全正确，dV 有固定少量违例（如用例 926202 固定 90 个），经同卡 O-C-O 对照证明与本事无关。实测 910B3 12 条长序列 GBSAG 用例（926201–926203、926207–926215）dQ 违例 767–20,584；同卡 O-C-O 干预（原版→加精确 K 同步→恢复原版）dQ 超阈 20,637→0→18,958，直接证因。该缺陷在统计容差口径下 12/12 PASS（0.16% 违例、max_abs~0.03），只有逐元素或多次运行对比才暴露。
+  source: 'cann/ops-transformer issue #9886（closed，2026-12-14，含 O-C-O 实验与用例编号）https://gitcode.com/cann/ops-transformer/issues/9886'
+  behavior: 在 Ascend 910B3 上用 generic_block_sparse_attention_grad（因果稀疏 attention 反向）训练/评测时，同一份输入同一张卡连续多次运行，dQ 的结果逐位不一致、每次出错元素位置都不同（12 条长序列用例 dQ 违例 767–20,584），dK 正常；dQ 的误差多集中在 1e-3~1.5e-2 量级、占比约 0.16%，常规容差统计测试还会 PASS，很难察觉，但梯度同步/复现会被破坏。
+  trigger_surface: cann/ops-transformer generic_block_sparse_attention_grad arch22（Ascend 910B3）；QSAG/TND、layout_sparse_pattern=0、residual_block_mode=1、mask_mode=1 因果掩码，BF16 q [Q,4,128]、k/v [K,1,128]，block_shape=[1,4]，topk=64。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

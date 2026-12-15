@@ -1,0 +1,54 @@
+id: TRN-0969
+legacy_ids: []
+slug: cann_gru_backward_arch35_two_precision_defects
+aliases: []
+title: aclnnGRUBackward arch35 两处精度缺陷
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnGRUBackward arch35
+  behavior: arch35 GRU 反向：ReduceS1 在 MTE3 读 ubTmp 后缺 MTE2 写等待形成 WAR 竞争；dgate 驻留路径 L0A chunk 偏移与 mStep 无关，mStep>16 时 chunk≥1 读未写区域。
+effect:
+  objects:
+  - 梯度
+  detail: S1 路径 H∈(2048,4096]、奇数 B≥57 时某些行梯度随时间步被随机污染，同输入重复调用结果不同（30%–75%）；mStep>16（实测 B=49/63/64/113/127、H=128）时 dgate 路径确定性算错某些 chunk 梯度。前向/loss 正常、无报错。
+  visibility: 不可复现
+mitigation:
+  detect: 同一输入 T128/B65/I512/H4096 连跑≥20次比较各行 dx 是否稳定；按接口门控做 fp32 精确反向递推逐行对拍 dgate。
+  fix: 待定（issue open，2026-12-14；需补 MTE3→MTE2 同步与修正 L0A chunk 偏移，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12784
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn 的 aclnnGRUBackward arch35 kernel（rnn/gru_grad/op_kernel/arch35/，Ascend 950PR，CANN 9.3.0，master e687df56b5）有两处精度缺陷。1）S1 K 切分规约 ubTmp 的 WAR 竞争（输出非确定）：gru_grad_aic_arch35.h ReduceS1 逐行循环中，DataCopy(dhPrevF32Gm[row] ← ubTmp)（MTE3 读 ubTmp）之后只有 SyncM3toV()，下一行的 DataCopy(ubTmp ← s1PartGm[...])（MTE2 写 ubTmp）没有等待 MTE3 读完，本行写出可能读到被覆盖数据；触发域 S1 路径 × 2048<H≤4096 × 奇数 B≥57（同 cluster 两 AIV 子块行数不对称），受影响的是持多行 AIV 的倒数第二行（B=63 第 12 行、B=65 第 16 行），该行 dhPrev 随机时间步污染并沿时间反传，同一输入重复调用输出不同。2）dgate 驻留路径 L0A chunk 偏移在 mStep>16 时错位（确定性错误）：gru_grad_dgate_arch35.h RunDgateResident 把全 K 像一次 SplitA（mSub=16 行）装入 L0A，各 chunk 起始按 cIdx×ceil(kChunk/16)×256 元素，与 mStep 无关；原按 cIdx×l1AElems 取视图，而 l1AElems=ceilAlign(mStep,16)×kChunk 正比于 mStep，仅 mStep=16 时碰巧相等；host 分块 mStep>16 时（实测 B=49/63/64/113/127、H=128 为 32）chunk≥1 的 Mmad 读未写 L0A 区域。issue 给出 acLNn 直调与 fp32 精确反向递推的逐行比对步骤。
+  source: 'cann/ops-nn issue #12784（open，2026-12-14，含源码位置、触发域与实机步骤）https://gitcode.com/cann/ops-nn/issues/12784'
+  behavior: 在 Ascend 950PR 上用 aclnnGRUBackward 做 GRU 训练反向时，一方面 H 在 2048–4096、奇数 batch≥57 的某些行（如 B=65 第 16 行）梯度会随时间步被随机污染，同一输入反复跑结果都不一致（30%–75% 调用出现）；另一方面 mStep>16 时 dgate 路径确定性算错某些 chunk 的梯度。前向/loss 正常、无报错，但 GRU 的梯度与训练轨迹已错。
+  trigger_surface: cann/ops-nn master e687df56b5，Ascend 950PR，CANN 9.3.0；aclnnGRUBackward（rnn/gru_grad arch35）：S1 路径 H∈(2048,4096]、奇数 B≥57；或 mStep>16（B=49/63/64/113/127、H=128）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现
+    rewritten:
+    - detail

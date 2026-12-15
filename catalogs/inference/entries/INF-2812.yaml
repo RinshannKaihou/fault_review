@@ -1,0 +1,53 @@
+id: INF-2812
+legacy_ids: []
+slug: cann_softmax_fp32_output_fp16_underflow
+aliases: []
+title: Softmax 指定 FP32 输出仍在低精度中下溢
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnSoftmax 低精度路径
+  behavior: 低精度输入显式请求 FP32 输出时，先在 FP16 中间域计算概率再转换，尾部小概率在 FP16 下溢为 0，丢失 FP32 能表示的非零概率。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  detail: FP16 x=[3,17]（x[:,0]=0，其余 -20）指定 FP32 输出时，48 个尾部概率全为 0（应约 2.06115e-9）；48 组布局/数值中 46 组与先转 FP32 不一致，额外出现 496,063 个零，接口返回 0。
+  visibility: 静默错误
+mitigation:
+  detect: 同一 FP16 输入对比 aclnnSoftmax 直接写 FP32 输出与先 .float() 后计算的尾部概率，检查 FP32 输出中的零值与逐元素差异
+  fix: 待定（issue open，2026-12-14；报告定位为先低精度求概率再转 FP32，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12812
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn issue 12812，Ascend910B2、CANN 9.2.0、torch 2.15.0/torch_npu 2.15.0、ops-nn 基线 f0572f59。低精度输入（FP16）显式指定 FP32 输出时，aclnnSoftmax 先在低精度中计算概率再转换为 FP32，导致 FP32 可表示的尾部小概率在 FP16 阶段下溢为 0。复现：x=torch.full((3,17), -20., dtype=torch.float16)，令 x[:,0]=0，分配同形状 FP32 输出，经 aclnnSoftmaxGetWorkspaceSize/aclnnSoftmax 同步读取。每行后 16 项概率理论值 exp(-20)/(1+16*exp(-20))≈2.06115e-9，基线全部写成 0；与先转 FP32 再算相比，48 组布局与数值输入中有 46 组不同，额外出现 496,063 个零。直接调用 ACLNN 以避免框架自行提升输入；A3 未实机测试；AI 辅助整理。
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12812 （open，2026-12-14，含复现与环境）
+  behavior: 使用者在 910B 上用 FP16 logits 调 Softmax 并显式要求 FP32 输出时，接口正常返回、shape 和 dtype 都正确，但所有落在 FP32 可表示小值域的尾部概率被直接写成 0，与先把输入转成 FP32 再算的结果不一致；实测 48 组中 46 组不同、多出 49 万多个零。长尾概率被整体抹平，下游采样、加权或概率统计会静默丢掉低概率候选，只有与 FP32 路径逐元素对比才会发现。
+  trigger_surface: Ascend910B2 + CANN 9.2.0 + FP16 输入 + 显式 FP32 输出 + 概率长尾落入 FP16 次正规/下溢范围（如 -20 的 softmax）；A3 未实测
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

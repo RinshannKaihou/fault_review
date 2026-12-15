@@ -1,0 +1,52 @@
+id: INF-2836
+legacy_ids: []
+slug: sglang_extend_attention_unified_zero_deno_xai_temp
+aliases: []
+title: extend_attention 零分母 NaN 与 xai 温度公式错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sglang
+    component: extend_attention
+  behavior: unified kernel 的 acc/deno 未护 deno==0，零 KV 行写 0/0=NaN；xai_temperature_len 公式用 L/(idx+1) 而非 log2(idx)/log2(L)，边界也非 1.0。
+effect:
+  objects:
+  - 数值结果
+  detail: H100 上，零 KV 掩码 query 行输出 NaN；xai_temperature_len>0 且 offs_qidx 超过阈值时对 FP64 参考最大绝对误差 2.096623，全程无报错；修复后 NaN 消除、误差降到 0.004937。
+  visibility: 数值异常
+mitigation:
+  detect: 构造完全被 mask 的 query 行检查输出是否 NaN；在 xai_temperature_len>0 且 query 位置超过阈值时与 FP64 参考比对注意力输出
+  fix: PR https://github.com/sgl-project/sglang/pull/58141 （open，2026-12-14，合入/发布未核实）：deno_safe=where(no_kv,1,deno) 避免 0/0；xai_temperature_scale=1/log2(L)，仅在 offs_qidx>L 时乘 log2(offs_qidx)；H100 对拍验证
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/58141
+  kind: github_pr
+relations: []
+original:
+  mechanism: sgl-project/sglang PR 58141（2026-12-14）。python/sglang/kernels/ops/attention/extend_attention.py 的 _fwd_kernel_unified 与同文件姊妹 kernel _fwd_kernel 存在两处数值差异：1) 输出写回时 line 1643 的 acc / deno[:,None] * v_scale 没有保护 deno==0，而同一行 line 1632 存 LSE 时明确使用 tl.where(deno==0, -inf, ...)；当 query 行 attend 到 0 个 KV token（滑窗、全 mask 前缀或自定义 mask）时，输出写入 0.0/0.0=NaN，而 _fwd_kernel（931/950）使用 deno_safe=where(no_kv,1,deno) 输出精确 0.0。2) xai_temperature_len 缩放公式：_fwd_kernel（534-541）对 offs_qidx > xai_temperature_len 使用 log2(offs_qidx)/log2(float(xai_temperature_len))（大于 1 的温度），而 unified kernel 用 xai_temperature_len/(offs_qidx+1)（小于 1 的倒数衰减，且在 offs_qidx==L 得 L/(L+1) 而不是 1.0）。修复对齐两处：加 deno_safe，改为 xai_temperature_scale=1.0/log2(L) 且仅在 offs_qidx>L 时乘 log2(offs_qidx)。报告由 cruxia qualify（Apache-2.0 12 检查 FP64 differential kernel qualifier）发现并在 NVIDIA H100 验证：零 KV masked row 的 NaN 消除，xai 温度场景对 FP64 参考最大绝对误差由 2.096623 降到 0.004937。
+  source: GitHub sgl-project/sglang PR https://github.com/sgl-project/sglang/pull/58141 （open，2026-12-14，含根因与 H100 验证）
+  behavior: 在 SGLang 上跑 extend attention（滑动窗口、自定义 mask 或 xAI 温度缩放的长上下文服务）时，完全被 mask 的 query 行可能输出 NaN 而不是 0；开启 xai_temperature_len 且 query 位置超过阈值时，注意力温度按错误的 L/(idx+1) 衰减而不是对数升温，输出分布偏离参考（H100 上对 FP64 最大误差 2.096），全程无报错；换回 _fwd_kernel 或序列短于阈值时正常。
+  trigger_surface: SGLang extend_attention _fwd_kernel_unified（非姊妹 kernel）+ zero-KV query 行（滑窗/全 mask 前缀/自定义掩码）或 xai_temperature_len>0 且 offs_qidx 超过阈值；H100/FP16/BF16 实测
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

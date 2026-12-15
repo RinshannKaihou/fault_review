@@ -1,0 +1,54 @@
+id: INF-2831
+legacy_ids: []
+slug: vllm_ascend_kda_verify_bf16_records_accuracy
+aliases: []
+title: KDA Verify 记录用 BF16 舍入致长投机准确率下降
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: KDA Verify Commit
+  behavior: A3 KDA record-based Commit 把 Verify 的 FP32 decay 与 normalized key 存入 BF16 record，Commit 更新循环状态前舍入，长投机解码逐步累积误差致准确率下降。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: GLM-5.3-Flash W8A8 MTP5 A3：Chunked Verify BF16 record AIME25 三 seed 77/90（到限错答12），双 FP32 record 87/90（3）；仅 FP32 decay 83/90、仅 norm-key 75/90。
+  visibility: 质量退化
+mitigation:
+  detect: 在 A3 上用 GLM-5.3-Flash W8A8 MTP5 长投机解码跑固定 seed AIME25，对比 BF16 record 与 FP32 record 的整答/到限错答数并统计 decode 显存变化
+  fix: 'PR https://github.com/vllm-project/vllm-ascend/pull/25970 （open，2026-12-14，合入/发布未核实；v0.34.0 回移见 #25971）：Verify 与 Commit 使用 FP32 decay_cache/normalized_key_cache，GLM-5.3-Flash 默认分配 FP32；Kimi 保持 BF16 ABI'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/25970
+  kind: github_pr
+- url: https://github.com/vllm-project/vllm-ascend/pull/25971
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR 25970（main）及回移 25971（v0.34.0，2026-12-14）。Atlas A3 上由 #23429/#24619 引入的 KDA record-based Commit 在 Verify 阶段用 FP32 计算 decay 与 normalized key，却把它们存入 BF16 record（decay_cache、normalized_key_cache）；Commit 使用这两项更新 recurrent state 前先发生 BF16 舍入，近 1 的 decay 因子和 normalized key 的误差在长投机生成中累积，导致 GLM-5.3-Flash 准确率下降。修复让 GLM-5.3-Flash 在支持 RecoverSSM 的设备上默认把两份 record 分配为 FP32，Chunked Verify/Recurrent Verify（含 fallback）复用同一缓冲，Triton Commit 按分配 dtype 读取并更新 checkpoint；Kimi 的独立 Verify 路径保留 BF16 record ABI。PR 给出 A3 历史 AIME25 实验（W8A8、MTP5、1×16NPU prefill + 16×1NPU decode 副本，每 seed 30 题）：A 原 Chunked Verify BF16 record 77/90、到限且错答 12；B Recurrent Verify 双 BF16 79/90、10；C Commit 时 FP32 重算 88/90、1；D 仅 decay 为 FP32 83/90、3；E 仅 normalized-key 为 FP32 75/90、11；F Chunked+Recurrent 双 FP32 复用 record 87/90、3。代价是两份 record 显存翻倍（示例 255→510 MiB/decode rank，容量降 1.37%）。'
+  source: GitHub vllm-project/vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/25970 （open，2026-12-14）；回移 https://github.com/vllm-project/vllm-ascend/pull/25971 （open）
+  behavior: 在 Atlas A3 上用 GLM-5.3-Flash 开 MTP5 长投机解码时，服务不报错、接受率看起来正常，但长回复的准确率明显变差（AIME25 三 seed 77/90 对 FP32 record 87/90，跑满长度的错答 12→3）；问题只在长投机解码和 record-based Commit 路径出现，短输出或关闭投机时差异不明显，属于逐步累积的静默质量退化。
+  trigger_surface: Atlas A3 + vllm-ascend KDA record-based Commit（#23429/#24619 引入）+ GLM-5.3-Flash W8A8 + MTP5 长投机解码；两份 Verify record 均为 BF16 时触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: 解码/采样
+        to: KV缓存

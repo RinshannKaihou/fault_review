@@ -1,0 +1,56 @@
+id: TRN-0955
+legacy_ids: []
+slug: torch_npu_cached_dropout_eval_uses_training_mask
+aliases: []
+title: 缓存 Dropout 评估模式仍用训练掩码
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: NpuCachedDropout
+  behavior: 启用dropout ensemble时，NpuCachedDropout前向只判断丢弃概率和队列状态，读取缓存训练掩码前未检查self.training，train()最后一次前向预生成的掩码会在eval()前向被取出并应用。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 128 个 1、p=0.5，train() 预热后切 eval()，128/128 元素全部变为 0 或 2（应原样返回 1）；评估/前向推理被训练 dropout 掩码污染，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 按 issue 脚本启用 enable_dropout_ensemble，train() 预热后切 eval() 检查输出是否恒等输入。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6872
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: torch_npu.contrib.module.NpuCachedDropout（Ascend910B2、CANN 9.2.0、torch_npu 2.15.0 源码构建 f81558a06701）在启用 dropout ensemble（NpuCachedDropout.enable_dropout_ensemble(model)）时缓存训练掩码。旧实现前向时只判断丢弃概率和队列状态，读取缓存掩码前没有检查 self.training；train() 最后一次前向预生成的掩码会在 eval() 前向被取出并应用。最小复现：torch.manual_seed(7)，模型 Sequential(NpuCachedDropout(0.5))，开启 ensemble，x=ones(128,npu)；model.train() 预热一次，再 model.eval() 前向，实测 128 个元素全部变为 0 或 2（应仍为 1）。预期 eval 前向原样返回输入并保留预生成掩码供恢复训练后使用；定位线索指出缺少 training 检查。
+  source: 'Ascend/pytorch issue #6872（open，2026-12-14，含最小复现）https://gitcode.com/Ascend/pytorch/issues/6872'
+  behavior: 用 torch_npu 的 NpuCachedDropout（开启 dropout ensemble）做训练/评估切换时，train() 预热后调用 model.eval() 再前向，缓存里的训练 dropout 掩码仍会被继续使用：128 个 1 的输入全部变成 0 或 2，评估结果被训练噪声污染；没有报错，用户以为 eval 已关闭 dropout。
+  trigger_surface: torch_npu 2.15.0 源码构建 f81558a06701；Ascend910B2 / CANN 9.2.0；NpuCachedDropout + enable_dropout_ensemble，同一模块先 train() 前向再 eval() 前向。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    uncertain:
+    - detail

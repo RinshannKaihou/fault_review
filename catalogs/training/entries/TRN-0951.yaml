@@ -1,0 +1,54 @@
+id: TRN-0951
+legacy_ids: []
+slug: trl_paligemma_vlm_collator_token_type_ids
+aliases: []
+title: PaliGemma SFT 未来 token 泄漏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 数据管线
+    stack: trl
+    component: SFT VLM collator
+  behavior: PaliGemma 以 token_type_ids=0 双向注意力、=1 才因果；SFT VLM collator 调 processor 不传 suffix，整行全 0，训练 token 可见后续 token。
+effect:
+  objects:
+  - 训练样本流
+  - 训练信号
+  detail: PaliGemma 图像的 token 全为 0，SFTTrainer 训练时每个被训练 token 可双向看到未来 token；tiny PaliGemma 用随机词回复即可复现（因果模型不可能预测）。prompt-completion 行在 processor 阶段即报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对 PaliGemma 对话行跑 DataCollatorForVisionLanguageModeling，检查 token_type_ids 是否全 0；与 processor suffix 标记为 1 的参考对比或对随机词回复观察 loss。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/8998
+  kind: github_issue
+relations: []
+original:
+  mechanism: PaliGemma 的注意力语义（transformers v5.27.1 modeling_paligemma.py L241-243）对 token_type_ids==0 的 token 做双向注意力、对 ==1 的 token 做因果注意力；PaliGemmaProcessor 只把 suffix 段标为 1（processing_paligemma.py L113-119）。TRL v1.20.0 的 SFTTrainer DataCollatorForVisionLanguageModeling（trl/trainer/sft_trainer.py L384-433）调用 processor 时不传 suffix，于是每一行 token_type_ids 全部为 0。结果是每个被训练 token 都能在注意力中看到包括被预测位置在内的后续 token（双向注意力），造成未来 token 泄漏；prompt-completion 数据集更在 processor 阶段因 completion 调用没有图片而直接报错，走不到 collator。issue 附本地构造 tiny PaliGemma（无下载）的完整脚本：先打印 collator 输出的 token_type_ids，再用 SFTTrainer 在随机词回复的对话行上训练；随机词回复是因果模型不可能预测的，可用于观察异常。
+  source: 'huggingface/trl issue #8998（open，2026-12-14，含本地 tiny PaliGemma 复现）https://github.com/huggingface/trl/issues/8998'
+  behavior: 用 TRL SFTTrainer 的 VLM collator 微调 PaliGemma（对话/图像数据）时，collator 没给 processor 传 suffix，整行 token_type_ids 都是 0，PaliGemma 会对所有 token 走双向注意力——每个正在训练的 token 都能“看到”它要预测的后续 token，等价于标签泄漏；训练不报错、loss 可能异常好看，但模型并未学到真正的因果预测。
+  trigger_surface: trl v1.20.0 DataCollatorForVisionLanguageModeling + PaliGemma/PaliGemmaProcessor（transformers v5.27.1）；SFTTrainer 配 VLM 对话数据集，token_type_ids 未显式设置。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - effect

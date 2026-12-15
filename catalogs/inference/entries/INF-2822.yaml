@@ -1,0 +1,58 @@
+id: INF-2822
+legacy_ids: []
+slug: npu_inductor_scalar_reduction_layout_wrong_value
+aliases: []
+title: triton_experimental标量累加布局态发射错值并崩溃
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: triton_experimental 标量累加
+  behavior: 标量累加layout态发射假设外部load为2D行仿射；宽秩/转置load错址渲染deferred init；1-row unmasked类型检查失败；split_reductions开启、输出单元素且归约轴全静态时退化split多层展开
+effect:
+  objects:
+  - 数值结果
+  detail: 3D strided/permute输入融合进softmax时编译运行不报错，约0.2%元素越界、abs diff 56、输出超1.0；1-row unmasked形态编译崩溃；config.split_reductions开启、输出单元素且归约轴全静态时退化split展开数千层触发调度器断言
+  visibility: 静默错误
+mitigation:
+  detect: 用 triton_experimental 编译带 3D permute 外部 load 的 softmax 与 1-row unmasked 归约，与 eager 逐元素比对并检查标量累加器开关前后差异
+  fix: PR https://gitcode.com/Ascend/pytorch/merge_requests/51649 （open，2026-12-14，合入/发布未核实）：标量路由门拒绝归约域单行或外部 load 非 2D 行仿射的形态并降级向量路径；num_splits 静态轴加退化守卫
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6811
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/merge_requests/51649
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: TRN-0917
+original:
+  mechanism: Ascend/pytorch issue 6811 与修复 PR 51649（Ascend 950DT，torch 2.16.0.dev20261102+cpu，triton-ascend 3.6.0）。triton_experimental 标量累加器的 layout 态发射假设外部 load 都是 2D 行仿射视图（最内 stride==1）；宽秩输入经 2D 行域扁平化后无法用单行 stride 表达，发射器按错地址渲染 deferred init，3D strided/permute 输入融合进 softmax 时约 0.2% 元素越界（abs diff 56，输出最大值 8.79 而 softmax 上限 1.0）；1-row unmasked 形态(numel==1) loop-carried init 类型检查失败崩溃。另有缺陷：config.split_reductions 开启且输出单元素、归约轴全静态时，num_splits 落空走 inner_reduction_splits，退化 split factor 达归约全长，create_multilayer 展开数千层 partial kernel 与 pointwise 共存时触发调度器断言。修复 PR 51649 在 use_scalar_accumulators 门增加拒绝（归约域单行或任一外部 load 非 2D 行仿射则降级向量路径），并为 num_splits 加静态轴退化守卫；训练库同源条目 TRN-0917。
+  source: GitCode Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6811 （open，2026-12-11）；修复 PR https://gitcode.com/Ascend/pytorch/merge_requests/51649 （open，2026-12-14）
+  behavior: 用 triton_experimental 后端编译带 3D 转置/宽秩加载的 softmax 等归约模型时，编译和运行都不报错，但标量累加器路径把 sum 绑定到错误槽位，输出出现超过 1.0 的异常概率值（约 0.2% 元素、最大绝对差 56）；1-row unmasked 等形态则直接编译失败，开启 split_reductions 时退化的归约还会多层展开崩溃。全局关掉标量累加器后结果逐位精确，常规对齐的 2D 输入不受影响，只有逐元素对拍或专门构造宽秩输入才能发现。
+  trigger_surface: Ascend 950DT + torch_npu 2.16.0.dev + triton-ascend 3.6.0 + triton_experimental 标量累加器（默认开启）+ 3D permute/宽秩外部 load 或 1-row unmasked 归约；split_reductions=True 时输出单元素、全静态归约轴触发退化 split 崩溃
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail
+    - title

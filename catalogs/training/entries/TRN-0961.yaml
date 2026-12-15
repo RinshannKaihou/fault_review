@@ -1,0 +1,57 @@
+id: TRN-0961
+legacy_ids: []
+slug: op_plugin_expm1_near_zero_cancellation
+aliases: []
+title: expm1 近零返回 0 丢失非零值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: expm1
+  behavior: torch.expm1 在 NPU 上先舍入 exp(x) 再减 1，|x|≈2^-26 时 x 小于 1 附近舍入间隔，结果精确消去为 0；CPU 可表示非零值。
+effect:
+  objects:
+  - 数值结果
+  detail: x=[2^-26, -2^-26] FP32：参考 ±1.490116e-8，NPU 均返回 0.0；小值 expm1 下游 log/除法立刻变 -inf/inf，910B2/CANN 9.2.0 实测。
+  visibility: 静默错误
+mitigation:
+  detect: 对 2^-26、-2^-26 等近零 FP32 输入对比 torch.expm1 与 FP64 参考。
+  fix: 待定（issue open，2026-12-14；修复需近零稳定计算，避免 exp(x)-1 相消）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-15'
+remarks: 与 TRN-0888（Ascend/pytorch expm1 分解 exp(x)-1 小值恒 0）同机制；推理库 INF-2586 记录 aclnnExpm1 同现象。
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/891
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0888
+- kind: cross
+  target: INF-2586
+pattern: PAT-TRN-0096
+original:
+  mechanism: Ascend/op-plugin 的 torch.expm1（Ascend910B2 / CANN 9.2.0 / PyTorch 2.15.0 / torch_npu 2.15.0 源码构建 f81558a06701、op-plugin 99a3a6243207）在近零输入时先计算并舍入 exp(x)，再减 1：当 |x| 小于 1 附近的浮点舍入间隔（如 x=±2^-26，FP32 可精确表示），exp(x) 被舍入为 1，相减精确得 0。最小复现：x=tensor([2^-26, -2^-26], fp32)，FP64 参考舍入到 FP32 为 ±1.490116e-8，NPU torch.expm1 两项都返回 0.0。定位线索：近零时指数与 1 的差小于舍入间隔，先舍入再减 1 会消去小量；修复应在相关架构采用近零稳定计算方式。与 TRN-0888（Ascend/pytorch 将 aten.expm1 注册成 exp(x)-1 分解）和推理库 INF-2586（aclnnExpm1 A3 极小输入退化为 0）观察到的消去现象一致。
+  source: 'Ascend/op-plugin issue #891（open，2026-12-14，含最小复现）https://gitcode.com/Ascend/op-plugin/issues/891'
+  behavior: 在 NPU 上对接近 0 的 FP32 值调用 torch.expm1（例如 ±2^-26），输出直接变成 0，而 CPU/FP64 参考是约 ±1.49e-8；这些值在 FP32 中本可表示。训练/损失里用 expm1 做小值稳定变换时会被静默清零，随后 log(expm1) 变 -inf、除法变 inf，无报错。
+  trigger_surface: torch_npu 2.15.0 源码构建 f81558a06701 + op-plugin 99a3a6243207；Ascend910B2 / CANN 9.2.0 / PyTorch 2.15.0；FP32 expm1 输入 |x|≈2^-26 或更小。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

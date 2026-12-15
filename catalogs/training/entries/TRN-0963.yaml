@@ -1,0 +1,55 @@
+id: TRN-0963
+legacy_ids: []
+slug: op_plugin_fp16_cumsum_accumulation_loss
+aliases: []
+title: cumsum FP16 累加丢小增量
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: cumsum FP16
+  behavior: torch.cumsum 对 FP16 输入直接用 FP16 累加，4096 附近无法保留 0.125 增量，大数抵消后低位无法恢复。
+effect:
+  objects:
+  - 数值结果
+  detail: '[4096,0.125,-4096,0.125]×512 沿唯一维 cumsum，末项 NPU 0、参考 128，2048 个前缀 2031 个与 FP64 舍入到 FP16 参考不同；需 FP32 累加仅在写回转 FP16。'
+  visibility: 静默错误
+mitigation:
+  detect: 构造大数相消后带小增量的 FP16 序列，比较 NPU cumsum 与 FP64 cumsum 转 FP16 的逐项输出。
+  fix: 待定（issue open，2026-12-14；修复方向 FP32 累加，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: 推理库 INF-1473 记录 op-plugin cumsum FP16 同根因；本条补训练侧前缀和复现。
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/892
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-1473
+original:
+  mechanism: Ascend/op-plugin 的 torch.cumsum（Ascend910B2 / CANN 9.2.0 / PyTorch 2.15.0 / torch_npu 2.15.0 源码构建 f81558a06701、op-plugin 99a3a6243207）在 FP16 输入上直接用 FP16 累加：在 4096 附近 FP16 无法保留 0.125 的增量，累加时提前丢失低位，后续大数抵消也无法恢复。最小复现：x=tensor([4096,0.125,-4096,0.125],fp16).repeat(512)，期望 FP64 cumsum 后转 FP16 的末项为 128，NPU cumsum 末项为 0，2048 个前缀中 2031 个与参考不同。定位线索：修复改用 FP32 累加、仅在写回时转回 FP16。
+  source: 'Ascend/op-plugin issue #892（open，2026-12-14，含最小复现）https://gitcode.com/Ascend/op-plugin/issues/892'
+  behavior: 在 NPU 上对 FP16 长序列做 cumsum（如位置/累积分数/掩码计数）时，局部大数（4096）会吞掉 0.125 这类小增量，等大数被负项抵消后小增量再也回不来：复现中末项应为 128 却得到 0，2048 个前缀有 2031 个与参考不同；没有报错，但后续基于前缀和的 loss/权重会系统性偏移。
+  trigger_surface: torch_npu 2.15.0 源码构建 f81558a06701 + op-plugin 99a3a6243207；Ascend910B2 / CANN 9.2.0 / PyTorch 2.15.0；FP16 输入、序列含大数相消与小增量（如 [4096,0.125,-4096,0.125] 重复）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

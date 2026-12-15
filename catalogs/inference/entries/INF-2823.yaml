@@ -1,0 +1,62 @@
+id: INF-2823
+legacy_ids: []
+slug: triton_ascend_batched_dot_simt_only_wrong
+aliases: []
+title: triton-ascend simt_only 批量 tl.dot 错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: simt_only 批量 tl.dot
+  behavior: compile_mode='simt_only' 下 rank≥3 批量 tl.dot 静默返回错误结果：B=1 的 16x16x16 为错误值，B=2 错误，B=4 全零，B=4 带累加器时输出等于累加器（dot 贡献 0）。
+effect:
+  objects:
+  - 数值结果
+  detail: 'B=4,16x16x16 fp16：simt_only 输出 absmax=0.0（参考约13）；B=1/2 为错误数值，4-D dot 全零，带 acc 时 dot 贡献 0；2-D dot 与显式 tl.trans 形态正常；修复 PR #3878 改为拒绝批量 dot。'
+  visibility: 静默错误
+mitigation:
+  detect: 在 compile_mode='simt_only' 下对 rank≥3 的 tl.dot 与 torch.bmm/FP32 参考逐元素比对，并覆盖 B=1/2/4/8、4-D 与带 acc
+  fix: 'PR https://github.com/triton-lang/triton-ascend/pull/3878 （open，2026-12-14，合入/发布未核实）：在纯 SIMT 模式拒绝 batched dot（issue #3873）；SIMD/SIMD_SIMT_TEMPLATE 不受影响'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3873
+  kind: github_issue
+- url: https://github.com/triton-lang/triton-ascend/pull/3878
+  kind: github_pr
+relations:
+- kind: cross
+  target: TRN-0966
+original:
+  mechanism: 'triton-lang/triton-ascend issue 3873。rank≥3 块的 tl.dot(a,b)（a (B,M,K)、b (B,K,N)）在 compile_mode=''simd'' 与 ''simd_simt_template'' 正确，但在 compile_mode=''simt_only'' 下静默返回错误结果：B=1、16x16x16 为错误值（absmax 约 110 vs 参考约 14），B=2 错误，B=4 全零，B=4 带 accumulator 时输出等于 accumulator（dot 贡献 0），4-D (B,C,M,K) dot 全零；2-D dot、3-D dot(trans(a),b) 与逐元素 a+b 正常，说明 load/store 没问题，只有批量 dot 结果错。扩展复现包括 fp32 rank-3、奇数 shape (B=2,M=17,K=33,N=48)、out_dtype=fp16 均全零。最小复现在 NPU 上用 torch.randn 生成 X/Y 调 d3[(1,)]，打印 O.cpu().abs().max() 得 0.0 而 torch.bmm 约 13。修复 PR #3878 选择在纯 SIMT 模式拒绝 batched dot。'
+  source: GitHub triton-lang/triton-ascend issue https://github.com/triton-lang/triton-ascend/issues/3873 （open，2026-12-14，含最小复现与 B 扫描）；PR https://github.com/triton-lang/triton-ascend/pull/3878 （open）
+  behavior: 在 Ascend 上以 compile_mode='simt_only' 编译含 rank≥3 批量 tl.dot 的 Triton kernel 时，编译与启动都正常、没有任何告警，但输出可能全零或与参考相差数倍：B=4 时整批为 0，B=1/2 是错误数值，带累加器时 dot 完全不生效。同一 kernel 换 simd/simd_simt_template 或 2-D dot 就正确，因此只有在该编译模式下才会静默产出错值，容易误判为模型精度问题。
+  trigger_surface: Ascend NPU + triton-ascend + compile_mode='simt_only' + rank≥3 的 tl.dot（fp16/fp32，B≥1）；2-D dot 或显式 tl.trans 形态不触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    uncertain:
+    - detail

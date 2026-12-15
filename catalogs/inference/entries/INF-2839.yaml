@@ -1,0 +1,64 @@
+id: INF-2839
+legacy_ids: []
+slug: sglang_per_tensor_fp8_fused_projection_requant
+aliases: []
+title: SGLang per-tensor FP8 融合投影按最大 scale 二次量化
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: sglang
+    component: FP8 linear 加载
+  behavior: per-tensor FP8 每投影独立 scale；q/k/v 或 gate/up 融合后 requantize_with_max_scale 用组内最大 scale 重转量化，小 scale 成员小权重归零；同 scale 跳过。
+effect:
+  objects:
+  - 模型权重
+  - 数值结果
+  detail: compressed-tensors W8A8Fp8 strategy=tensor 与 ModelOptFp8LinearMethod 融合 q/k/v、gate/up 时，较小 scale 投影被按 max scale 二次量化，小权重变 0、精度损失；服务不报错，只有逐层对拍可见。
+  visibility: 质量退化
+mitigation:
+  detect: 加载 per-tensor FP8 融合投影后，逐层对比融合权重与原始各投影权重（按各自 scale 反量化）的误差/零值比例，或对比修复前后精度评测
+  fix: PR https://github.com/sgl-project/sglang/pull/58114 （open，2026-12-14，合入/发布未核实）：CUTLASS 路径为每个 fused 投影保留独立 per-tensor FP8 weight scale，不再按组内最大 scale 重转量化
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/58113
+  kind: github_issue
+- url: https://github.com/sgl-project/sglang/pull/58114
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-0699
+pattern: PAT-INF-0243
+original:
+  mechanism: sgl-project/sglang issue 58113（2026-12-14，main eb6e9b06eb63b77c6acf7c5cb750cecf227c8d19）。per-tensor FP8 检查点为每个投影保存一个 weight scale；对 q/k/v 或 gate/up 融合层，compressed-tensors W8A8Fp8 的 strategy=tensor 加载（compressed_tensors_w8a8_fp8.py:152-157）与 ModelOptFp8LinearMethod（modelopt_quant.py:650-659）在 post-load 阶段调用 python/sglang/srt/layers/quantization/utils.py:205-234 的 requantize_with_max_scale：把所有投影的 FP8 权重反量化为高精度，再用量化组里最大的投影 scale 重新量化。因此每个 scale 较小的投影都按更粗的网格再舍入一次，其小权重变成 0；#54703 只在所有投影存储相同 scale 时跳过该步骤。修复 PR 58114 在 CUTLASS 路径为每个 fused 投影保留独立 per-tensor FP8 weight scale。与推理库 INF-0699（TRT-LLM 静态 FP8 融合投影保留 max(scales) 二次量化）为同机制跨栈变体。
+  source: GitHub sgl-project/sglang issue https://github.com/sgl-project/sglang/issues/58113 （open，2026-12-14，含源码定位）；修复 PR https://github.com/sgl-project/sglang/pull/58114 （open）
+  behavior: 使用 SGLang 加载 per-tensor FP8 量化模型（compressed-tensors strategy=tensor 或 ModelOpt）时，q/k/v 或 gate/up 被融合成一个大投影后，服务能启动、输出也连贯、没有报错或 NaN，但小 scale 投影的权重会被按组内最大 scale 再次量化，小权重被舍入成 0，模型精度静默下降；同 scale 组或未融合路径表现正常，只有逐层权重对比或精度评测才能定位。
+  trigger_surface: SGLang + per-tensor FP8（compressed-tensors strategy=tensor 或 ModelOpt FP8 linear）+ fused q/k/v 或 gate/up + 组内投影 scale 不同；未融合或所有投影 scale 相同不触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 质量退化

@@ -1,0 +1,56 @@
+id: TRN-0972
+legacy_ids: []
+slug: cann_scaled_masked_softmax_fp16_scale_overflow
+aliases: []
+title: ScaledMaskedSoftmax FP16 缩放溢出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnScaledMaskedSoftmax
+  behavior: 低精度输入乘 scale 在进入 softmax 前仍以 FP16 计算，有限输入乘 scale 可溢出为 inf，即使乘积有限也会先舍入改变相邻元素差值使概率偏离参考。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: shape (2,4,128,128) FP16 x≈32768、scale=2：240 组中 16 组有限性与参考不同，FP16 有限结果最大绝对误差 0.00537；偏移 1024/scale=1/√128 也有有限值误差。无报错，masked 位置输入梯度应 0。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 x≈32768 FP16 与 scale=2，比对 aclnnScaledMaskedSoftmax 与 FP32 参考的有限性与概率误差；检查中间量是否 FP32。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: '推理库 INF-2106 已记录同 op fp16 乘 scale 溢出；本条补 #12813 的有限值误差与训练侧梯度证据。'
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12813
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2106
+original:
+  mechanism: 'cann/ops-nn 基线 f0572f59f5ec10aeba1947c4789d4d33b52079b0（Ascend910B2 / CANN 9.2.0 / PyTorch 2.15.0 / torch_npu 2.15.0）的 aclnnScaledMaskedSoftmax 在低精度输入乘 scale 时没有先提升到 FP32：有限 FP16 输入乘 scale 可能在进入 softmax 前溢出为 inf；即使乘积仍有限，先以 FP16 舍入也会改变相邻元素差值，使 softmax 概率偏离参考。issue 复现：shape (2,4,128,128)，x=(randn+32768).half()、mask=rand>0.75、scale=2.0，参考为 (x.double()*scale).masked_fill(mask,-10000).softmax(-1)；240 组中 16 组有限性与参考不同，FP16 有限结果最大绝对误差 0.00537109。再用偏移 1024 和 scale=1/sqrt(128) 检查有限值误差；布尔掩码、关闭三角模式、True 表示屏蔽；期望先用 FP32 缩放再算 softmax、按原类型写回，屏蔽位置输入梯度应为零。备注：需确认实际调用设备核，A3 未实机验证；报告由 AI 辅助整理。与推理库 INF-2106（cann/ops-nn #7122，fp16 乘 scale 溢出行 NaN）同一机制，本条补 #12813 的有限值误差与梯度证据。'
+  source: 'cann/ops-nn issue #12813（open，2026-12-14，含复现与误差统计）https://gitcode.com/cann/ops-nn/issues/12813'
+  behavior: 在 NPU 上跑 ScaledMaskedSoftmax（attention 里 qk*scale 后加 mask 的场景）且输入是 FP16 时，如果 x 本身在 FP16 范围但 x*scale 超过 65504（如 x≈32768、scale=2），概率会静默出错或变 NaN；即便不溢出，先舍入为 FP16 也把相邻差值改掉，概率最大绝对误差约 5e-3。无告警，只有和 FP32 参考对拍才发现。
+  trigger_surface: cann/ops-nn f0572f59f5ec10aeba1947c4789d4d33b52079b0；Ascend910B2 / CANN 9.2.0；aclnnScaledMaskedSoftmax FP16 输入，x 在 FP16 范围内但 x*scale 超上限或 scale 较大（如 x≈32768、scale=2；offset 1024）。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility

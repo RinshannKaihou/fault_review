@@ -1,0 +1,54 @@
+id: INF-2837
+legacy_ids: []
+slug: trtllm_qwen3_tool_parser_bare_json_false_call
+aliases: []
+title: Qwen3 tool parser 把普通 JSON 按 name 误判工具调用
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 输出解析
+    stack: tensorrt-llm
+    component: Qwen3ToolParser
+  behavior: 请求携带 tools 时，detect_and_parse 将无 <tool_call> 的答案按可能的裸 JSON 工具调用交 parse_base_json；其接受任意含 name 键对象，不校验 name 是否已声明。
+effect:
+  objects:
+  - 输出内容
+  detail: 请求带 tools=[get_weather]，模型文本 '{"name":"Alice Smith","age":30,"city":"Paris"}' 被解析为对未声明工具的调用，normal_text 为空、内容丢失；流式路径也复现；仅无 tools 或 JSON 无 name 字段时正常。
+  visibility: 静默错误
+mitigation:
+  detect: 给 Qwen3ToolParser.detect_and_parse 传入带 tools 的请求和含 name 字段但不匹配任何已声明工具的裸 JSON，检查 normal_text 是否保留、calls 是否为空；覆盖 parse_stream
+  fix: PR https://github.com/NVIDIA/TensorRT-LLM/pull/23908 （open，2026-12-14，合入/发布未核实）：保留 name 未匹配已声明工具的裸 JSON 答案作为普通 content
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/TensorRT-LLM/issues/23907
+  kind: github_issue
+- url: https://github.com/NVIDIA/TensorRT-LLM/pull/23908
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'NVIDIA/TensorRT-LLM issue 23907（2026-12-14，main 060f68240，tensorrt_llm/serve/tool_parser/qwen3_tool_parser.py，纯 Python 可 CPU 复现）。当请求携带 tools 时，Qwen3ToolParser 的 detect_and_parse 把没有 <tool_call> 包装的答案也当作可能的裸 JSON 工具调用（#16866 加入的 fallback），并把解码出的对象交给 parse_base_json；parse_base_json 接受任何含 name 键的对象，不检查该 name 是否是请求 tools 中声明的函数。于是普通 JSON 回答（例如 {name: Alice Smith, age: 30, city: Paris}）会被解析成对未声明函数的 tool call，原文本从 normal_text 中移除，用户收到一个不存在的工具调用；流式 parse_stream 路径同样受影响。复现用 ChatCompletionToolsParam 声明 get_weather，text 为上述 JSON，r=Qwen3ToolParser().detect_and_parse(text,tools) 后 normal_text 为空、calls 含 name=''Alice Smith''；不带 tools 或 JSON 无 name 字段时正常。修复 PR #23908 将 name 未匹配已声明工具的裸 JSON 保留为 content。'
+  source: GitHub NVIDIA/TensorRT-LLM issue https://github.com/NVIDIA/TensorRT-LLM/issues/23907 （open，2026-12-14，含 CPU 复现）；修复 PR https://github.com/NVIDIA/TensorRT-LLM/pull/23908 （open）
+  behavior: 使用 TensorRT-LLM 的 Qwen3 tool parser（或 auto 选到 Qwen 解析器）并给请求带 tools 时，如果模型按用户要求输出普通 JSON 且对象里恰好有 name 字段（人、商品、文件记录都会常见），服务不报错，但这段 JSON 会被当成对未声明函数的 tool call，content 被清空、用户只收到一个不存在的工具调用；不带 tools 或 JSON 无 name 字段正常，流式与非流式都受影响。
+  trigger_surface: TensorRT-LLM main 060f68240 + qwen3/auto tool parser + 请求带 tools + 模型输出裸 JSON（无 <tool_call>）且含 name 字段（name 未必已声明）；不带 tools 不触发
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

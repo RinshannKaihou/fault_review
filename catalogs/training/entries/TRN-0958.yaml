@@ -1,0 +1,61 @@
+id: TRN-0958
+legacy_ids: []
+slug: torch_npu_scatter_nd_update_missing_version_bump
+aliases: []
+title: scatter_nd_update_ 漏增版本致错梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: npu_scatter_nd_update_
+  behavior: 自定义原位算子 npu_scatter_nd_update_ 缺少 ADInplaceOrView 注册，写入后不递增保存张量版本号，autograd 无法发现前向保存的输入已变。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: w*values 前向后在 no_grad 中 npu_scatter_nd_update_ 原位改写 values，旧 loss 反传未报版本冲突，返回 grad.sum()=3（使用修改后的 1/2 值，应 0 或报错），依赖该张量的参数/权重梯度被悄悄算错。
+  visibility: 静默错误
+mitigation:
+  detect: 前向保存输入后 no_grad 调 npu_scatter_nd_update_ 再 autograd.grad 旧 loss，检查是否抛 modified by inplace 或返回修改后的梯度。
+  fix: 待定（issue open，2026-12-14；缺少 ADInplaceOrView 注册，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-15'
+remarks: 与 TRN-0921（foreach 原位快路径漏增版本）同机制，本条是 npu_scatter_nd_update_ 缺少 ADInplaceOrView 注册的新实例。
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6878
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0921
+pattern: PAT-TRN-0097
+original:
+  mechanism: Ascend/pytorch 的 torch_npu.npu_scatter_nd_update_（Ascend910B2 / CANN 9.2.0 / torch_npu 2.15.0 源码构建 f81558a06701、op-plugin 99a3a6243207）是自定义原位算子，缺少对应的 ADInplaceOrView 注册，底层写入后不递增保存张量的版本号。最小复现：values=zeros(8,4,npu)、w=ones_like(values, requires_grad=True)，loss=(w*values).sum() 保存原 values；在 torch.no_grad() 下调用 npu_scatter_nd_update_(values, indices=[[2,1],[3,2]], updates=[1,2]) 写入后 values.sum()=3；再对旧 loss 求 torch.autograd.grad(loss,w)，未报告 "modified by an inplace operation"，返回 grad.sum()=3（采用修改后写入的 1/2 值），预期应检测版本冲突并抛 RuntimeError。定位：乘法反向依赖前向保存的输入，原位写后应让保存张量版本号变化。
+  source: 'Ascend/pytorch issue #6878（open，2026-12-14，含最小复现）https://gitcode.com/Ascend/pytorch/issues/6878'
+  behavior: 在 NPU 训练中用 npu_scatter_nd_update_ 原位更新前向已保存的张量时，autograd 不会检测到这是非法原位修改：用旧 loss 反传会静默采用修改后的新值算梯度（复现里 grad.sum() 从应有的 0 变成 3），不报版本冲突；依赖该张量的参数/权重梯度因此被悄悄算错。
+  trigger_surface: torch_npu 2.15.0 源码构建 f81558a06701 + op-plugin 99a3a6243207；Ascend910B2 / CANN 9.2.0；npu_scatter_nd_update_ 在 no_grad 下原位写入前向保存过的输入张量后再 backward。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

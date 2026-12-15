@@ -1,0 +1,56 @@
+id: TRN-0967
+legacy_ids: []
+slug: torchair_graph_fp32_norm_dtype_ignored
+aliases: []
+title: TorchAir 图模式忽略 FP32 范数类型
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torchair
+    component: GE 图转换 dtype/规约
+  behavior: 图模式下 vector_norm 显式传 dtype=float32 时输出类型正确但中间仍按 FP16，1/2-范数溢出为 inf；FP16 cumsum 前缀和也在大数相消后丢增量并报缺 cumprod ge_converter。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: FP16 输入全 4096 长度 256：1-范数 inf（应 1048576）、2-范数 inf（应 65536）；[16384,0.125,-16384,0.125]×4096 前缀和末项 0（应 1024），16319/16384 项与 CPU 不同；显式 FP32 应参与计算。
+  visibility: 数值异常
+mitigation:
+  detect: torch.compile(backend='npu', fullgraph=True) 下对比 vector_norm(dtype=float32) 与 CPU FP32、FP16 cumsum 参考；检查是否先降 FP16 再算。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/torchair/issues/1132
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: '在 Ascend910B2 / CANN 9.2 / PyTorch 2.15.0+cpu / TorchAir e1cf55b68328 / op-plugin 99a3a6243207 / torch_npu 2.15.0 源码构建（图回归 f81558a06701）下，使用 torch.compile(backend="npu", fullgraph=True, dynamic=True) 编译以下函数出现图与 eager/CPU 不一致：1）torch.linalg.vector_norm(x, ord=1/2, dim=-1, dtype=torch.float32)，输入 FP16、长度 256 全 4096：输出 dtype 虽为 float32，但中间计算仍按 FP16 进行，1-范数实测 inf（应 1048576）、2-范数 inf（应 65536）。2）FP16 cumsum：x=[16384,0.125,-16384,0.125]×4096，CPU 末项 1024，图模式末项 0，16384 项中 16319 项不同；显式 dtype 应参与输入计算以免中间结果先溢出。另图转换对 FP16/BF16 cumprod 抛 NotImplementedError: aten.cumprod.default ge_converter is not implemented!（CPU 末项分别为 0.13525390625 等），以及若干极值/方差用例的图-参考差异。'
+  source: 'Ascend/torchair issue #1132（open，2026-12-14，含最小复现与环境）https://gitcode.com/Ascend/torchair/issues/1132'
+  behavior: 在 NPU 上用 torch.compile(backend='npu', fullgraph=True) 跑图模式时，给 torch.linalg.vector_norm 显式指定 dtype=torch.float32 也不算 FP32：FP16 输入全 4096 的向量一范数和二范数都直接变成 inf；同一图模式下的 FP16 cumsum 在大数抵消后丢掉小增量（末项 0 而非 1024，16384 项里 16319 项与 CPU 不同），cumprod 还会转换报错。eager 模式结果正确，图模式静默出错。
+  trigger_surface: Ascend910B2 / CANN 9.2 / PyTorch 2.15.0+cpu / TorchAir e1cf55b68328 / torch_npu 2.15.0；torch.compile(backend="npu", fullgraph=True, dynamic=True)；FP16 vector_norm 显式 dtype=float32、FP16 cumsum/cumprod。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-15
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 数值异常
