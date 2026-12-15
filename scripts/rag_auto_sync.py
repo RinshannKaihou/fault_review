@@ -210,6 +210,64 @@ def save_pending_human(rag_root: Path, store: dict[str, Any]) -> Path:
     return path
 
 
+def reconcile_published(root: Path, store: dict, sources: dict[str, Path], stats: dict, sha: str) -> int:
+    """Reconcile only after a full gated push and local index swap, under .sync.lock."""
+    pending = [t for t in store['items'] if t.get('status') == 'open' and
+               t.get('kind') in ('stuck_pending_audit', 'gate_circuit_break')]
+    if not pending:
+        return 0
+    with (root / 'data/entries.jsonl').open(encoding='utf-8') as rows:
+        indexed = {(e['repo'], e['id']) for e in map(json.loads, rows) if e.get('status') == 'active'}
+    changed = {(repo, eid) for key in ('added_ids', 'modified_ids') for repo in REPOS
+               for eid in stats[key][repo]}
+
+    def current(repo, eid):
+        if not isinstance(repo, str) or not isinstance(eid, str) or repo not in sources:
+            return False
+        if (repo, eid) not in indexed or not re.fullmatch(r'(INF|TRN)-[0-9]+', eid):
+            return False
+        src = sources[repo] / 'catalog/entries' / f'{eid}.yaml'
+        dst = root / 'catalogs' / repo / 'entries' / f'{eid}.yaml'
+        if not src.is_file() or not dst.is_file():
+            return False
+        try:
+            data = dst.read_bytes()
+            doc = yaml.safe_load(data)
+            return (isinstance(doc, dict) and doc.get('id') == eid and doc.get('status') == 'active'
+                    and data == src.read_bytes())
+        except (OSError, yaml.YAMLError) as exc:
+            print(f'⚠️ {eid} 销单证据不可读，保留工单：{exc}', file=sys.stderr)
+            return False
+
+    closed = 0
+    for ticket in pending:
+        if ticket['kind'] == 'stuck_pending_audit':
+            if not current(ticket.get('repo'), ticket.get('entry_id')):
+                continue
+            reason = '上游已转正，正式快照一致且本地索引可查'
+        else:
+            # Mere presence does not prove a modified entry was republished.
+            groups = [ticket.get(k) for k in ('added_ids', 'modified_ids')]
+            if not all(isinstance(g, dict) and set(g) == set(REPOS) and
+                       all(isinstance(ids, list) and all(isinstance(i, str) for i in ids)
+                           for ids in g.values()) for g in groups):
+                continue
+            required = {(r, i) for g in groups for r, ids in g.items() for i in ids}
+            if not required:
+                continue
+            evidence = ticket.setdefault('published_changes', {})
+            for repo, eid in required & changed:
+                if current(repo, eid):
+                    evidence[eid] = sha
+            if not all(evidence.get(eid) and current(repo, eid) for repo, eid in required):
+                continue
+            reason = f'完整门禁通过，{len(required)} 项变更均已发布且本地索引可查'
+        ticket.update(status='resolved', resolution='auto_published', resolved_commit=sha,
+                      resolved_at=utc_iso(), updated_at=utc_iso(), reason=reason)
+        closed += 1
+    return closed
+
+
 def active_quarantined_ids(store: dict[str, Any]) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {"inference": set(), "training": set()}
     for item in store.get("items", []):
@@ -222,12 +280,23 @@ def active_quarantined_ids(store: dict[str, Any]) -> dict[str, set[str]]:
 
 
 def upsert_human_item(store: dict[str, Any], item: dict[str, Any]) -> tuple[str, bool]:
-    """Insert or refresh an item by item_id. Never resurrects dismissed/resolved items of the same signature."""
+    """Preserve manual decisions; a failed retry or a post-recovery relapse is a new incident."""
     item_id = item["item_id"]
     for existing in store["items"]:
         if existing.get("item_id") == item_id:
+            if existing.get('status') == 'resolved' and existing.get('resolution') in (
+                    'auto_published', 'unquarantined_for_retry'):
+                history = existing.pop('history', [])
+                history.append(existing.copy())
+                existing.clear()
+                now = utc_iso()
+                existing.update(item, status='open', created_at=now, updated_at=now, history=history)
+                return item_id, True
             if existing.get("status") in ("resolved", "dismissed"):
                 return item_id, False
+            if item.get('kind') == 'gate_circuit_break':
+                # A fresh failure invalidates evidence for the new change set.
+                existing.pop('published_changes', None)
             existing.update({k: v for k, v in item.items() if k != "created_at"})
             existing["updated_at"] = utc_iso()
             return item_id, False
@@ -1343,6 +1412,7 @@ def _run_sync_locked(
                 upsert_human_item(human_store, {
                     **item, "item_id": item_id, "tier": 3, "kind": "gate_quarantined_entry",
                     "pre_sync_ranks": measure_single_channel_ranks(rag_root, case),
+                    "pre_sync_ranks_surface": "cli",
                     "summary": f"单独隔离 {eid} 后 {cid} 指标改善，全部门禁通过；请复核该条目。",
                     "suggested_command": (
                         f"/usr/bin/python3 /workspace/RAG/fault_review/scripts/rag_auto_sync.py "
@@ -1354,7 +1424,11 @@ def _run_sync_locked(
 
         # If gates STILL fail -> non-destructive circuit-break
         if not gate_res["passed"]:
-            sig = hashlib.sha1("\n".join(gate_res["failures"]).encode("utf-8")).hexdigest()[:10]
+            # A narrower retry must not overwrite the original ticket's required changes.
+            scope = sorted({(key, repo, eid) for key in ("added_ids", "modified_ids")
+                            for repo, ids in stage_stats[key].items() for eid in ids})
+            signature = json.dumps([gate_res["failures"], scope])
+            sig = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:10]
             cb_id = f"circuit-break-{day}-{sig}"
             upsert_human_item(human_store, {
                 "item_id": cb_id,
@@ -1474,6 +1548,16 @@ def _run_sync_locked(
         # Atomic swap of data/ artifacts (embeddings.npy FIRST, rewriting wt_dir paths to rag_root)
         publish_index_artifacts(wt_dir, rag_root)
 
+        auto_closed = 0
+        if (not args.no_push and not args.lexical_only and gate_res['passed'] and
+                {'bench_bm25', 'indy_bm25', 'bench_hybrid', 'indy_hybrid'} <= (gate_res.get('web') or {}).keys()):
+            auto_closed = reconcile_published(rag_root, human_store, {'inference': src_inf, 'training': src_tr},
+                                              stage_stats, pub_info)
+            # Persist partial circuit-break evidence even before the final entry lands.
+            if auto_closed or any(t.get('status') == 'open' and t.get('published_changes')
+                                  for t in human_store['items']):
+                save_pending_human(rag_root, human_store)
+
         pushed_sha = git(rag_root, "rev-parse", "--short", "HEAD").stdout.strip()
         pend_inf = [p["id"] for p in stage_stats["excluded_pending"]["inference"]]
         pend_trn = [p["id"] for p in stage_stats["excluded_pending"]["training"]]
@@ -1495,6 +1579,8 @@ def _run_sync_locked(
             lines.append(f"• 暂缓未过审条目（保持隔离待上游复审）：{skipped_str}")
         if emitted_tier1:
             lines.append(f"• 自动返工闭环：已向次日扫描回访队列派发 `{emitted_tier1}` 条优化单（补边/症状词/拓扑序）")
+        if auto_closed:
+            lines.append(f'• 自动销单：已核实恢复 {auto_closed} 项（保留原因与发布提交）')
         if newly_quarantined or open_human:
             lines.append(
                 f"⚠️ 待人工拍板工单：当前共 `{len(open_human)}` 项（详见 `{rag_root / 'data' / 'pending_human.json'}`，"
@@ -1532,12 +1618,22 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_resolve(args: argparse.Namespace) -> int:
     rag_root = Path(args.rag_root).resolve()
+    (rag_root / 'data').mkdir(parents=True, exist_ok=True)
+    with (rag_root / 'data/.sync.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _resolve_locked(args, rag_root)
+
+
+def _resolve_locked(args: argparse.Namespace, rag_root: Path) -> int:
     store = load_pending_human(rag_root)
     target = next((x for x in store.get("items", []) if x.get("item_id") == args.item_id), None)
     if not target:
         sys.stderr.write(f"resolve: item_id not found: {args.item_id}\n")
         return 1
 
+    if target.get('status') != 'open':
+        sys.stderr.write(f'resolve: item is no longer open: {args.item_id}\n')
+        return 1
     if args.action == "approve_exemption":
         if target.get("kind") != "gate_quarantined_entry":
             sys.stderr.write("approve_exemption applies only to gate_quarantined_entry items\n")

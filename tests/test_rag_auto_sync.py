@@ -288,6 +288,92 @@ class RagAutoSyncTests(unittest.TestCase):
             self.assertIn("未写入工单", output)
             self.assertNotIn("pending_human.json", output)
 
+    def test_reconcile_requires_full_publication_and_actual_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, a, b = 'inference', 'INF-0101', 'INF-0102'
+            src = root / 'catalog/entries'
+            dst = root / 'catalogs/inference/entries'
+            for directory in (src, dst, root / 'data'):
+                directory.mkdir(parents=True)
+            for eid in (a, b):
+                for directory in (src, dst):
+                    (directory / f'{eid}.yaml').write_text(yaml.safe_dump(_make_entry(eid)))
+            rows = [dict(repo=repo, id=eid, status='active') for eid in (a, b)]
+            index = root / 'data/entries.jsonl'
+            index.write_text(json.dumps(rows[0]) + '\n')
+            audit = dict(kind='stuck_pending_audit', repo=repo, entry_id=a, status='open')
+            cb = dict(kind='gate_circuit_break', added_ids={repo: [a], 'training': []},
+                      modified_ids={repo: [b], 'training': []}, status='open')
+            protected = [dict(audit, kind=k) for k in ('gate_quarantined_entry', 'suspected_duplicate')]
+            protected += [dict(audit, status='dismissed'), dict(cb, added_ids={}, modified_ids={})]
+            store = {'items': [audit, cb, *protected]}
+            def publish(sha, added, modified):
+                stats = dict(added_ids={repo: added, 'training': []}, modified_ids={repo: modified, 'training': []})
+                return RAS.reconcile_published(root, store, {repo: root}, stats, sha)
+            original = (src / f'{a}.yaml').read_text()
+            (src / f'{a}.yaml').write_text(yaml.safe_dump(_make_entry(a, 'pending_audit')))
+            self.assertEqual(publish('p0', [a], []), 0)
+            (src / f'{a}.yaml').write_text(original)
+            self.assertEqual(publish('p1', [a], []), 1)
+            self.assertEqual(audit['status'], 'resolved')
+            self.assertEqual(cb['status'], 'open')
+            index.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+            self.assertEqual(publish('p2', [], []), 0)  # old version indexed, not a published edit
+            self.assertEqual(publish('p3', [], [b]), 1)
+            self.assertEqual(cb['resolved_commit'], 'p3')
+            self.assertEqual(cb['published_changes'], {a: 'p1', b: 'p3'})
+            self.assertEqual(publish('p4', [a], [b]), 0)
+            self.assertEqual([t['status'] for t in protected], ['open', 'open', 'dismissed', 'open'])
+
+    def test_same_day_circuit_retry_with_smaller_scope_keeps_original_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, a, b = 'inference', 'INF-0101', 'INF-0102'
+            for directory in (root / 'catalog/entries', root / 'catalogs/inference/entries'):
+                directory.mkdir(parents=True)
+                (directory / f'{b}.yaml').write_text(yaml.safe_dump(_make_entry(b)))
+
+            def changes(ids):
+                return dict(added_ids={repo: ids, 'training': []}, modified_ids={repo: [], 'training': []})
+
+            def git(cwd, command, *args, **kwargs):
+                return subprocess.CompletedProcess(args, 0, stdout='main' if command == 'rev-parse' else '')
+
+            args = RAS.build_parser().parse_args(['sync', '--no-push', '--force'])
+            failed = {'passed': False, 'failures': ['topology: unknown term']}
+            with (patch.object(RAS, 'utc_now', return_value=RAS.utc_now()), patch.object(RAS, 'git', git),
+                  patch.object(RAS, 'prepare_worktree_links'), patch.object(RAS, 'stage_catalogs') as stage,
+                  patch.object(RAS, 'run_worktree_gates', return_value=failed), redirect_stdout(io.StringIO())):
+                for ids in ([a, b], [b, a], [b]):
+                    stage.return_value = changes(ids)
+                    self.assertEqual(RAS._run_sync_locked(args, root, root, root, root), 0)
+
+            store = RAS.load_pending_human(root)
+            (root / 'data/entries.jsonl').write_text(json.dumps(dict(repo=repo, id=b, status='active')) + '\n')
+            RAS.reconcile_published(root, store, {repo: root}, changes([b]), 'p1')
+            self.assertEqual(store['items'][0]['status'], 'open')
+            self.assertEqual(len(store['items']), 2)
+            self.assertEqual(store['items'][1]['status'], 'resolved')
+
+    def test_recurrence_after_auto_close_or_retry_preserves_history(self):
+        for resolution in ('auto_published', 'unquarantined_for_retry'):
+            kind = 'gate_circuit_break' if resolution == 'auto_published' else 'gate_quarantined_entry'
+            old = dict(item_id='again', kind=kind, status='resolved', resolution=resolution,
+                       resolved_at='past', published_changes={'INF-0101': 'old'})
+            store = {'items': [old.copy()]}
+            item = dict(item_id='again', kind=kind, repo='inference', entry_id='INF-0101')
+            self.assertTrue(RAS.upsert_human_item(store, item.copy())[1])
+            self.assertFalse(RAS.upsert_human_item(store, item.copy())[1])
+            reopened, = store['items']
+            self.assertEqual(reopened['status'], 'open')
+            self.assertEqual(reopened['history'], [old])
+            self.assertNotIn('published_changes', reopened)
+        for status in ('dismissed', 'resolved'):
+            manual = dict(item, status=status, resolution='approved_exemption')
+            self.assertFalse(RAS.upsert_human_item({'items': [manual]}, item)[1])
+            self.assertEqual(manual['status'], status)
+
     def test_tier1_feedback_dedup_and_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmp:
             fb_dir = Path(tmp) / "rag_feedback"
