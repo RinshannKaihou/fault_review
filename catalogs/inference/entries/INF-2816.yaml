@@ -1,0 +1,50 @@
+id: INF-2816
+legacy_ids: []
+slug: npu_fia_graph_omitted_kv_len_replay_stale
+aliases: []
+title: FIA 图捕获省略 KV 长度致回放忽略更新
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 运行时/执行
+    stack: torch_npu
+    component: NPUGraph 输入更新（FIA）
+  behavior: 捕获 npu_fused_infer_attention_score 时省略 actual_seq_lengths_kv，图记录里没有该空值位置；后续 graph.update 按名称找不到它，回放始终按捕获容量 64 计算，更新被忽略。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: q/k 全零、v=arange(64)/64，容量64：捕获省略 actual_seq_lengths_kv，回放前更新为[7,41]与[33,9]，两次输出均[0.4921875,0.4921875]（按长度64），期望分别[0.046875,0.3125]、[0.25,0.0625]；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 在 NPUGraph 捕获时省略 actual_seq_lengths_kv，回放前分别 update 不同长度并比较输出是否随长度变化；期望按长度更新
+  fix: 待定（issue open，2026-12-14；定位为捕获阶段应为未传入的可选长度保留空值位置，未见修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6877
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'Ascend/pytorch issue 6877，Ascend910B2、CANN 9.2.0、torch_npu 2.15.0（源码构建 f81558a06701）。捕获 npu_fused_infer_attention_score 时省略可选参数 actual_seq_lengths_kv；回放前通过 graph.update(cpu_update_input=[{actual_seq_lengths_kv: ...}]) 更新为 [7,41] 与 [33,9]。原图处理器只更新捕获记录中已有的参数位置，捕获时省略该长度则记录里没有可写入位置，按名称查找失败，回放始终按捕获时的容量 64 计算。复现 q/k 全零、v=arange(64)/64，输出第 i 个值等于有效长度 L 时均值 (L-1)/128：实测两次回放均输出 [0.4921875,0.4921875]（即按 L=64），期望分别 [0.046875,0.3125] 与 [0.25,0.0625]，无报错。定位线索：修复应在捕获阶段为未传入的长度保留空值位置。'
+  source: GitCode Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6877 （open，2026-12-14，含最小复现与期望值）
+  behavior: 使用者在 Ascend 910B2 上用 NPUGraph 捕获 npu_fused_infer_attention_score 时省略了 actual_seq_lengths_kv，之后用 graph.update 更新不同请求的 KV 有效长度并回放：服务不报错、输出形状正常，但所有回放都按捕获时的全长计算，短序列请求拿到错误的注意力输出（实测两次更新输出完全相同，均按容量 64）。只有重新捕获图或在捕获时显式传入长度才恢复，模型表现为答案静默偏差、短请求可能答非所问。
+  trigger_surface: Ascend910B2 + CANN 9.2.0 + torch_npu 2.15.0 + NPUGraph(auto_dispatch_capture) 捕获 npu_fused_infer_attention_score + 捕获时省略 actual_seq_lengths_kv + 回放前用 cpu_update_input 更新长度
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

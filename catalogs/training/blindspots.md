@@ -111,3 +111,12 @@
 - [#303](https://gitcode.com/Ascend/mssanitizer/issues/303)（open）：`hiipu64` 反汇编器（`llvm-objdump`/`bisheng-tune` 共用）在 `MMAD.*` 的第 4 操作数 `rs3=X7`（bits[31:28]=0xF 且 bits[6:0]=0x1d）时无条件误解码为 `VAG_V310`，`--mcpu=dav-c310-cube` 也一样。插桩因此漏报该 `MMAD` 对 L0C 的初始化写，`initcheck` 对随后合法的 `FIX_L0C_TO_UB` 报 `uninitialized read`（GBSA MXFP8、tiling key 9250002900000341 实测 8192 字节误报）；`racecheck`/`memcheck` 同时丢失该指令对 L0A/L0B/L0C 的访存记录。
 
 两条都让「sanitizer 无报错」失去证明力：一条是漏报导致问题被放过，一条是误报侵蚀告警可信度；按口径记盲区，不占故障条目。
+
+## B.18 参考/采集/冒烟脚本自身假绿与漏采（2026-12-16 新增）
+
+2026-12-16 扫描新增的观测与测试资产缺陷，均使「对拍通过 / 用例通过 / 监控无告警」结论失真，按口径记盲区，不占故障条目：
+
+- `Ascend/msprobe #763`（open，2026-12-15，950DT×8 / CANN 9.3.0 / PyTorch 2.10）：nan_check 的 `_custom_api_writes` 硬编码只把参数名 `out` 识别为输出，DeepGEMM-Ascend `bf16_gemm_nt(a,b,d)` 的输出入参 `d` 实际已 NaN，`dump.json` 仍标 `is_nan=0` 且不落盘任何 `.pt`，属自定义算子 nan_check 漏报。https://gitcode.com/Ascend/msprobe/issues/763
+- `cann/ops-transformer #9905`（open，2026-12-15，950PR/960DT）：SparseFlashAttention 的普通 CPU 参考在 BF16 极值时整行重算 QK，会改写同行已算好的有限分数并影响 softmax 权重；同时 TTK 种子未传给 pytest 备数的 PyTorch RNG，同 seed 重备输入会变。TTK 参考与种子口径失真。https://gitcode.com/cann/ops-transformer/issues/9905
+- `cann/ops-transformer #9936`（open，2026-12-15，960DT）：KvQuantSparseFlashAttentionV2 的 CPU 参考在无可见 KV 行上写 sink 和 1，而设备保留初始值（attention 0 / softmax_max -Inf / softmax_sum 0），导致统计量对拍假红；同套测试代码同样不传 TTK 种子。https://gitcode.com/cann/ops-transformer/issues/9936
+- `cann/runtime #2087`（open，2026-12-15）：预冒烟清单没有有效用例时脚本仍报告全部成功，属冒烟门禁假绿。https://gitcode.com/cann/runtime/issues/2087

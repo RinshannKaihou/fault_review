@@ -1,0 +1,47 @@
+id: INF-2868
+legacy_ids: []
+slug: ttmetal_qkv_heads_k_tf32_mantissa
+aliases: []
+title: tt-metal QKV 分头 K 被 TF32 截尾数
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: tt-metal
+    component: nlp_create_qkv_heads
+  behavior: float32 输入且 transpose_k_heads=True 的 K 路径设 UnpackMode::UnpackToSrc，transpose_tile 经 SrcA 按 TF32（10 位尾数）读取，清掉低 13 位尾数。
+effect:
+  objects:
+  - 数值结果
+  detail: ttnn.experimental.nlp_create_qkv_heads：FP32 输入 K 4096/4096 值不全等，逐位等于参考清低 13 位；Q/V 及 transpose_k_heads=False 的 K 精确；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 在 tt-metal 上用 float32 输入跑 ttnn.experimental.nlp_create_qkv_heads(transpose_k_heads=True)，把输出 K 与 reshape+permute 参考逐位比较（含 int32 位模式）；同时对照 Q/V 与 transpose_k_heads=False。
+  fix: 待定（#69854 open，2026-12-15；报告给出改为 unpack K 到 32-bit Dest 的 diff）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/tenstorrent/tt-metal/issues/69854
+  kind: github_issue
+relations: []
+original:
+  mechanism: tenstorrent/tt-metal issue 69854（open，2026-12-15）：ttnn.experimental.nlp_create_qkv_heads 在 float32 输入且 transpose_k_heads=True 时，K 路径在 nlp_create_qkv_heads_program_factory.cpp 设 UnpackMode::UnpackToSrc 以让 JIT 选 Tf32（其注释称避免 Float16_b），transpose_tile 从 SrcA 读取 K 时因此按 TF32（10 位尾数）处理，每个值低 13 位尾数被清零，与 ttnn.transpose 的 UnpackMode::UnpackToDest 路径不同。复现 B=1,S=32,H=8,K=2,D=64 x=randn float32，输出 K 与参考 (out!=ref).sum()=4096/4096，逐位等于参考 int32 & ~0x1FFF；Q/V 及 transpose_k_heads=False 的 K 精确。修复建议 FP32 路径 unpack 到 32 位 Dest，报告给出单行 diff。
+  source: GitHub tenstorrent/tt-metal issue https://github.com/tenstorrent/tt-metal/issues/69854 （open，2026-12-15，含逐位复现与源码定位）
+  behavior: 在 tt-metal 上用 float32 输入调用 nlp_create_qkv_heads 且开启 transpose_k_heads=True（常见的 QKV 分头路径）时，输出 K 张量的每个元素低 13 位尾数被清零，等价于先转 TF32 再算；Q、V 以及不转置 K 的调用都完全精确。模型里表现为 K 投影精度无声下降、attention 分数轻微偏离，不报错也无 NaN，只有与 PyTorch 逐位或高精度对拍才能看到 4096/4096 个 K 值不一致。
+  trigger_surface: tt-metal ttnn.experimental.nlp_create_qkv_heads + float32 输入 + transpose_k_heads=True；bf16 输入或 transpose_k_heads=False 不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

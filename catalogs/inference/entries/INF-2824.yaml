@@ -1,0 +1,60 @@
+id: INF-2824
+legacy_ids: []
+slug: triton_ascend_interleaved_strided2_masked_store_drop
+aliases: []
+title: triton-ascend 交错 stride-2 store 丢偶数半边
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: ttadapter/bcmlir 合并
+  behavior: 两条 stride-2 masked store 合并成 [BLOCK][2] insert_slice，合并宽度 2*BLOCK 而一行仅 cols；BLOCK>cols/2 时偶数下标间歇性未写。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4/CANN9.1.0/triton-ascend3.6.0；cols=16、BLOCK=32 时偶数半边间歇性未写，预填哨兵后部分行偶数下标仍为哨兵、奇数正确；20 次重复，BLOCK=4/8/16/32 均有未写格；BLOCK==cols/2 不丢写，CPU 正确。
+  visibility: 静默错误
+mitigation:
+  detect: 用两条 stride-2 masked store 写偶数/奇数下标并预填哨兵，扫描 BLOCK>cols/2 的配置，检查运行后是否残留未写哨兵格
+  fix: 待定（issue open，2026-12-14；镜像 AtomGit Ascend/AscendNPU-IR#1307，最新 main/CANN 未验证）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3870
+  kind: github_issue
+relations:
+- kind: cross
+  target: TRN-0994
+original:
+  mechanism: 'triton-lang/triton-ascend issue 3870（主单为 AtomGit Ascend/AscendNPU-IR #1307），Ascend 910B4、CANN 9.1.0、triton-ascend 3.6.0、torch 2.10.0/torch_npu 2.10.0.post7。合法 kernel 每个 program 用两条 stride-2 masked tl.store 写偶数/奇数下标（RoPE、复数实虚部、deinterleave 都是这种形状）；当 cols=16、BLOCK=32（32 lane 仅 8 个 mask 有效）时偶数半边间歇性未写，预填哨兵后部分行偶数下标仍为哨兵、奇数下标正确。ttadapter/bcmlir 把两条 store 合并成 tensor.insert_slice [BLOCK][2] + materialize_in_destination，合并宽度=2*BLOCK=64 而一行只有 16；只有 BLOCK==cols/2（掩码满载）时宽度才等于一行、不丢写；CPU 解释器完全正确。实测 910B4 20 次重复，BLOCK=4/8/16/32 均有未写格，其他 block 尺寸亦扫描；未在最新 main/CANN 验证。最小复现 k_pair：row 索引，p=arange(0,BLOCK)，m=2*p<cols，对 out 做两条 strided-2 store。'
+  source: GitHub triton-lang/triton-ascend issue https://github.com/triton-lang/triton-ascend/issues/3870 （open，2026-12-14，含最小复现与环境）
+  behavior: 在 Ascend 910B4 上用 triton-ascend 写 RoPE、复数实虚部或 deinterleave 这类 stride-2 掩码写回 kernel 时，编译和运行都不报错，但只要 BLOCK 大于一行列数的一半（如 cols=16、BLOCK=32），每行偶数下标会间歇性没有写入，输出保留预填哨兵值；只有 BLOCK 恰好等于 cols/2（掩码满载）才完全正确，CPU 解释器也正确。纯单测或小 BLOCK 下很难发现，模型里的旋转位置编码会出现零星错位。
+  trigger_surface: Ascend910B4 + CANN 9.1.0 + triton-ascend 3.6.0 + 两条 stride-2 masked tl.store（interleave 形态）+ BLOCK>cols/2；BLOCK==cols/2 正常，最新 main 未验证
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - behavior
+  updates:
+  - date: '2026-12-16'
+    fields:
+    - relations

@@ -1,0 +1,52 @@
+id: INF-2864
+legacy_ids: []
+slug: ttmetal_matmul_1dmcast_bias_wrong_block
+aliases: []
+title: tt-metal 1D 多播 matmul 偏置错块
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: tt-metal
+    component: Matmul 1D mcast bias
+  behavior: interleaved DRAM 权重 + L1 WIDTH_SHARDED bias 且 per_core_N>out_block_w 时校验缺口放行；BIAS_DFB 每内块推进后回卷，后续输出块套用首块 bias。
+effect:
+  objects:
+  - 数值结果
+  detail: ttnn.linear 该组合多 block/worker 时 PCC 0.998307、max_diff 3.0（单块 bit 一致）；静默错值，每层线性叠加；PR 仅加回归测试，修复待加校验。
+  visibility: 静默错误
+mitigation:
+  detect: 用 interleaved DRAM 权重 + L1 WIDTH_SHARDED bias 构造 ttnn.linear，令 per_core_N/out_block_w>1，和 torch matmul+bias 对比 PCC/max_diff；同时覆盖单 block/worker 对照。
+  fix: 待定（#69745 open，2026-12-15；PR 仅提交回归测试，建议在 validate_mcast_in0_one_output_block_per_worker 扩展拒绝该组合）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/tenstorrent/tt-metal/pull/69745
+  kind: github_pr
+relations: []
+original:
+  mechanism: tenstorrent/tt-metal PR 69745（open，2026-12-15）：MatmulMultiCoreReuseMultiCast1DProgramConfig(mcast_in0=True) 在 ttnn.linear 使用 interleaved DRAM 权重 + L1 WIDTH_SHARDED bias 且 per_core_N>out_block_w（每 worker 多输出块）时，validate_mcast_in0_one_output_block_per_worker 只拒绝 in1 L1-sharded 多块不拒绝该对称组合，校验通过后到设备；reader_bmm_tile_layout_in1_sender_writer_padding_metal2.cpp 在多块 worker 路径每个 inner block 把 BIAS_DFB 推进 out_block_w tiles，但 L1 WIDTH_SHARDED bias shard 覆盖 per_core_N tiles，DFB 在 out_block_w 块后回卷到 shard 首 tile，导致 [out_block_w,2*out_block_w) 块套用 [0,out_block_w) 的 bias。实测 PCC 0.998307、max_diff 3.0，单 block 对照 PCC 0.999999、max_diff 0.25；该路径是 prefill/decode 常用 matmul 配置，静默错值逐层累积。PR 只加回归测试，建议修复为校验拒绝。
+  source: GitHub tenstorrent/tt-metal PR https://github.com/tenstorrent/tt-metal/pull/69745 （open，2026-12-15，含 PCC 对照与源码根因）
+  behavior: 在 tt-metal 上用 ttnn.linear 跑 prefill/decode 时，如果权重放在 DRAM interleaved、bias 放 L1 WIDTH_SHARDED，并且每个 worker 负责多于一个输出块（per_core_N 大于 out_block_w），线性层输出会套错 bias：后面的输出块重复使用前一个块的 bias 片段。数值只是轻微偏离（PCC 0.998、max_diff 3），不报错、不崩溃，多层叠加后模型输出质量明显变差；同样配置单块/worker 或把 bias 换布局则逐位正确。
+  trigger_surface: tt-metal MatmulMultiCoreReuseMultiCast1DProgramConfig(mcast_in0=True) + 权重 interleaved DRAM + bias L1 WIDTH_SHARDED + per_core_N/out_block_w>1；单块/worker或 bias 其它布局不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

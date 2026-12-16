@@ -1,0 +1,51 @@
+id: INF-2865
+legacy_ids: []
+slug: ttmetal_bf16_to_f32_copy_special_values
+aliases: []
+title: tt-metal bf16→fp32 复制破坏特殊值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: tt-metal
+    component: A2D datacopy bf16→32b
+  behavior: Wormhole/Blackhole 的 A2D copy_tile 用 ELWADD(0+x) 搬 bf16 到 32 位 Dst，FPU 加法把 -0.0 变 +0.0、NaN 变 inf，并冲掉次正规数。
+effect:
+  objects:
+  - 数值结果
+  detail: 65536 个 bf16 位型中 3325 个 typecast 到 float32 后不保真：[-0.0, NaN, 2^-130]→[+0, inf, 0]；divide(1,x,dtype=fp32) 在 -0.0 得 +inf（应 -inf）；所有 bf16→fp32 路径受影响。
+  visibility: 静默错误
+mitigation:
+  detect: 在 Wormhole/Blackhole 上对全部 65536 个 bf16 位型做 ttnn.typecast(x, float32)，与 numpy/torch 逐位比对；再测 divide(1, bf16(-0.0), dtype=float32) 的符号。
+  fix: 'PR https://github.com/tenstorrent/tt-metal/pull/69727 （open，Fixes #68179；WH/BH 65536 位型测试，未发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/tenstorrent/tt-metal/pull/69727
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'tenstorrent/tt-metal PR 69727（open，2026-12-15，Fixes #68179；Wormhole/Blackhole）：当算子使用 32 位 Dst 时，A2D datacopy（copy_tile）用 ELWADD(0+x) 把 SrcA 数据搬进 Dst，FPU 加法把 -0.0 变 +0.0、NaN 变 inf 并 flush 次正规数；所有 bfloat16→float32 路径受影响（typecast，以及 divide(1,x,dtype=float32) 等把 bf16 操作数复制进 32-bit Dst 的 SFPU 算子）。main 上 65536 个 bf16 位型有 3325 个经 typecast(x,float32) 后不保真：[-0.0,NaN,2^-130]→[+0,inf,0]；divide(1,-0.0,dtype=float32) 得 +inf 而非 -inf。修复对 A2D copy 进 FP32 Dst 且 SrcA 为 8-bit 指数浮点（Float16_b/Tf32/Float32/Bfp8_b）改用 MOVA2D 逐位搬运（Wormhole 切 SrcA TF32 override），topk fused-key 引擎同步折叠 -0.0；FP16/整数格式保留 ELWADD。'
+  source: GitHub tenstorrent/tt-metal PR https://github.com/tenstorrent/tt-metal/pull/69727 （open，2026-12-15，含 65536 位型测试与 WH/BH 对照）
+  behavior: 在 Wormhole/Blackhole 上把 bfloat16 张量转成 float32（ttnn.typecast 或任何内部以 bf16 操作数走 32 位 Dst 的算子）时，负零变成正零、NaN 变成 inf、次正规数被冲成 0：例如输入 [-0.0, NaN, 2^-130] 经 typecast 得到 [+0, inf, 0]，1 除以 bf16 负零得到 +inf 而不是 -inf。65536 个 bf16 位型里有 3325 个不保真，无报错；需要保留 NaN/符号或做精确 bf16→fp32 比较的路径会静默得到错误结果。
+  trigger_surface: Wormhole/Blackhole + 使用 32 位 Dst 且以 bf16 为 SrcA 的 A2D datacopy（typecast bf16→f32、divide(1,x,dtype=f32) 等）；FP16/int 格式不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      visibility:
+        from: 数值异常
+        to: 静默错误

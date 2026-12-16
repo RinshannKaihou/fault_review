@@ -1,0 +1,53 @@
+id: INF-2856
+legacy_ids: []
+slug: sglang_npu_moe_routed_scaling_ignored
+aliases: []
+title: SGLang NPU MoE 忽略 routed_scaling_factor
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: sglang
+    component: fused_topk_npu softmax
+  behavior: 无分组无 bias softmax 快路径调 npu_moe_gating_top_k_softmax 时忽略 routed_scaling_factor，下游因 apply_on_output=True 跳过缩放。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: routed scaling factor=2.5 时专家权重静默小 2.5 倍；sqrtsoftplus 分支 factor=None 直接 TypeError；修复在 softmax 后乘 scaling 且不影响 shared expert。
+  visibility: 静默错误
+mitigation:
+  detect: 在 Ascend NPU 上跑无分组无 bias softmax 的 MoE，设置 apply_routed_scaling_factor_on_output=True 与 factor≠1，比对 topk_weights 与下游输出和通用 select_experts 路径；同时测 factor=None 分支。
+  fix: PR https://github.com/sgl-project/sglang/pull/58362 （open，2026-12-15，含单测；未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/58362
+  kind: github_pr
+relations: []
+original:
+  mechanism: sgl-project/sglang PR 58362（open，2026-12-15）：python/sglang/srt/hardware_backend/npu/moe/topk.py 的 fused_topk_npu 在 not use_grouped_topk and correction_bias is None and scoring_func=='softmax' 分支走 torch.ops.npu.npu_moe_gating_top_k_softmax 快路径，但未乘 topk_config.routed_scaling_factor；由于 is_routed_scaling_factor_fused_in_topk 在 apply_routed_scaling_factor_on_output=True 时返回 True，下游 MoE epilogue 与 shared-expert weight 计算都会跳过缩放，导致 routed expert 权重整体小 1/routed_scaling_factor（如 factor=2.5 时小 2.5 倍）。另外 sqrtsoftplus 分支 float(None) 抛 TypeError，moe_gating_top_k 分支把 None 原样传给 op。修复把带空保护的 scaling 计算提升并共享，在 softmax 快路径 l1_norm 和 fp32 cast 之后、shared slots 之前乘 scaling；新增单测覆盖 BF16 非二元值。
+  source: GitHub sgl-project/sglang PR https://github.com/sgl-project/sglang/pull/58362 （open，2026-12-15，含修改说明与单测）
+  behavior: 在 Ascend NPU 上用 SGLang 跑不带分组、无 correction bias 的 softmax MoE（如 DeepSeek/其他 routed softmax 模型）时，若配置要求把 routed_scaling_factor 融进 topk 输出，路由权重却没有乘这个系数：factor=2.5 的模型实际专家权重小 2.5 倍，导致 MoE 输出幅度和层间配比偏离参考、生成质量下降；不报错也不警告。把 factor 设为 None 还会在 sqrtsoftplus 分支直接抛 TypeError。
+  trigger_surface: SGLang NPU fused_topk_npu + 无分组/无 correction_bias/softmax 快路径 + apply_routed_scaling_factor_on_output=True 且 factor≠1；grouped 或通用 fallback 不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

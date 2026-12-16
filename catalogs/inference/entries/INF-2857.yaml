@@ -1,0 +1,65 @@
+id: INF-2857
+legacy_ids: []
+slug: sglang_torch_native_gemma2_softcap_ignored
+aliases: []
+title: SGLang torch_native 忽略 Gemma2 softcap
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sglang
+    component: TorchNative softcap
+  behavior: torch_native 的 prefill 与 decode 都直接调用 SDPA，未对 Gemma2 的 attn_logit_softcapping 施加 cap*tanh(x/cap)。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: Gemma2 CPU 对照 Transformers：修复前 5-token 续写仅 4/14 完全一致、贪心 56/70，top8 logprob 误差 0.248；修复后 14/14、70/70、8.59e-6。
+  visibility: 静默错误
+mitigation:
+  detect: 在 SGLang CPU Engine 与 Transformers eager 同权重跑带 attn_logit_softcapping 的 Gemma2（含滑窗/全注意力混合），比较贪心 token、top8 logprobs 与精确续写；单元测试覆盖 capped prefill/decode。
+  fix: PR https://github.com/sgl-project/sglang/pull/58454 （open，2026-12-15；未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/58454
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-2157
+pattern: PAT-INF-0246
+original:
+  mechanism: sgl-project/sglang PR 58454（open，2026-12-15）：SGLang 的 torch_native attention 后端在 prefill 与 decode 路径直接调 SDPA，没有实现 RadixAttention 传入的 attn_logit_softcapping；Gemma2 需要先算 cap*tanh((QK^T*scale)/cap) 再 mask/softmax（必须先 cap 后 mask，否则把被 mask 的分数变有限）。修复对正 cap 显式按 128 query 一块计算软上限并分组 query/KV head，再掩码 softmax；未设 cap 仍走 SDPA。CPU SGLang Engine 与 Transformers 5.19 eager 同权重 Gemma2（seed 7293，4 层滑窗/全注意力交替，qk 权重乘 16）对比：修复前 5-token 续写 4/14 精确一致、贪心 56/70、top8 logprob 最大误差 0.248；修复后 14/14、70/70、8.59e-6。
+  source: GitHub sgl-project/sglang PR https://github.com/sgl-project/sglang/pull/58454 （open，2026-12-15，含 CPU 对照数据）
+  behavior: 在 SGLang 上用 torch_native 后端服务 Gemma2 系列（带 attn_logit_softcapping）时，注意力 logits 不做 tanh 软上限，logits 幅度无界，采样/贪心结果因此偏离参考：CPU 对照里多步续写只有 4/14 完全一致，top-8 logprobs 最大误差 0.248，模型看起来能正常出字但更容易自信答错或重复。不报错、不警告；开启 cap 的层与不开启的层混在同一个模型时症状更隐蔽。
+  trigger_surface: SGLang torch_native attention 后端 + 模型带 attn_logit_softcapping（Gemma2 等）+ prefill/decode；未设 cap 的模型或无该层的路径不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  updates:
+  - date: '2026-12-16'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 模型定义
+        to: 算子/内核
+    uncertain:
+    - effect
+    - detail

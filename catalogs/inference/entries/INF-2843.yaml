@@ -1,0 +1,56 @@
+id: INF-2843
+legacy_ids: []
+slug: aclnn_subs_scalar_promote_pinned_self
+aliases: []
+title: aclnnSubs 标量提升钉在 self 致错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnSubs PromoteScalar
+  behavior: 非 RegBase 的 PromoteTypeScalar 对浮点直接返回 self dtype、对宽整型标量按 self 收窄；int32 标量按模回绕，fp16 alpha!=1 在 fp16 域算 alpha*other 溢出。
+effect:
+  objects:
+  - 数值结果
+  detail: int8 self-1000 输出 [28,29,28,28]（应 -996 等）；fp16 65504、alpha=2、other=65504 全输出 -inf（应首项 -65504）；两段 rc=0 无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 在 A2 910B 上对 aclnnSubs 分别测 int8 self + int32 标量 1000 + int32 out，以及 fp16 self/other=65504 + alpha=2，检查输出与 torch promote/golden 是否一致。
+  fix: PR https://gitcode.com/cann/ops-math/merge_requests/9482 （open，非 RegBase alpha!=1 提升 fp32；未发布，整型标量路径待核）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6225
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-math/issues/6233
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-math/merge_requests/9482
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-math issue 6225 与 6233（均 open，2026-12-15；A2 910B3/CANN 9.3.0.P253，源码基线 5db8e7c2）：aclnnSubs 的 PromoteTypeScalar 非 RegBase 分支对浮点 self 直接返回 self->GetDataType()，未像 aclnnSub 那样在 alpha!=1 时提升 FLOAT，导致 alpha*other 在 fp16 域溢出（self=fp16[65504,-65504,0,1]、other=65504、alpha=2 时全输出 -inf，官方 golden 按 fp32 中间应为 out[0]=-65504）；对窄整型 self + 更宽整型标量 other 同样把 promote 钉在 self dtype，标量按模回绕（self=int8[4,5,4,4]、other=int32 1000、alpha=1、out=int32 得 [28,29,28,28]，应 [-996,-995,-996,-996]；other=100 对照正确）。两接口均 rc=0。
+  source: GitCode cann/ops-math issues https://gitcode.com/cann/ops-math/issues/6225 与 https://gitcode.com/cann/ops-math/issues/6233 （open，2026-12-15，含 C++ 最小复现与 golden 依据）；相关修复 PR https://gitcode.com/cann/ops-math/merge_requests/9482
+  behavior: 在 910B 上调用 aclnnSubs 做标量减法时，两类输入会静默算错：int8 张量减 1000 得到 [28,29,28,28]（像 1000 被当成 -24），而不是 -996 等；fp16/bf16 张量在 alpha≠1 且标量较大时（65504 与 alpha=2）输出全是 -inf，本来第一项应是有限的 -65504。接口返回 0 无报错，正常小值（如减 100）不受影响，依赖混合 dtype 或 alpha 缩放的量化/激活计算被静默带偏。
+  trigger_surface: aclnnSubs 非 RegBase 路径 + 窄整型 self/宽整型标量 other 或 fp16/bf16 self + alpha!=1 且 alpha*other 超出 fp16 范围；小标量、alpha=1 或 RegBase 不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

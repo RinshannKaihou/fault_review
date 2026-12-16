@@ -1,0 +1,47 @@
+id: INF-2863
+legacy_ids: []
+slug: vllm_beam_search_stop_token_ids_ignored
+aliases: []
+title: vLLM beam search 忽略 stop_token_ids
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm
+    component: BeamSearchParams
+  behavior: to_beam_search_params 未拷贝 stop_token_ids，BeamSearchParams 无该字段；beam 循环只按 tokenizer/generation EOS 结束。
+effect:
+  objects:
+  - 输出内容
+  detail: use_beam_search=true 且 stop_token_ids=[11]（逗号）时，completions 输出 ', 4, 5, 6...' 直到 length，chat 完成后仍续写；同一请求非 beam 会在 11 停止。无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对 vLLM /v1/completions 与 /v1/chat/completions 分别用 use_beam_search=true/false 且传 stop_token_ids，断言 beam 请求在命中 token 处 stop 且输出不包含该 token 之后内容。
+  fix: PR https://github.com/vllm-project/vllm/pull/74571 （open，2026-12-15；未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/74571
+  kind: github_pr
+relations: []
+original:
+  mechanism: vllm-project/vllm PR 74571（open，2026-12-15；main 77634d0ba，Qwen3-0.6B 实测）：CompletionRequest.to_beam_search_params 与 ChatCompletionRequest.to_beam_search_params 没有把请求的 stop_token_ids 拷贝进 BeamSearchParams，BeamSearchParams 结构也没有该字段；两个 beam 循环（BeamSearchOnlineMixin.beam_search、BeamSearchOfflineMixin._beam_search_step）只在采样 token 为 tokenizer EOS 或 generation_config EOS 时结束 beam。因此 use_beam_search=true 的请求即使传 stop_token_ids 也会穿过停止 token 继续生成长输出（如 token 11 逗号：completions 输出 ', 4, 5, 6, 7' 且 finish_reason=length，chat 输出 'apple, banana, orange.'）；相同请求非 beam 会在 11 正常停止。修复给 BeamSearchParams 加 stop_token_ids 并在协议转换与 EOS 集合中传递（ignore_eos 时返回空集合）。
+  source: GitHub vllm-project/vllm PR https://github.com/vllm-project/vllm/pull/74571 （open，2026-12-15，含在线实测请求输出）
+  behavior: 在 vLLM 上使用 use_beam_search=true 调用 completions/chat completions，并在请求里指定 stop_token_ids（如业务约定的停止 token）时，停止条件被完全忽略：模型越过该 token 继续生成直到 max_tokens，返回文本包含停止 token 之后的冗长内容，finish_reason 变成 length；同一个请求不用 beam search 就会在指定 token 正常停止。接口不报错，用户只能看到输出过长/格式不符。
+  trigger_surface: vLLM Python 前端 + use_beam_search=true + 请求传 stop_token_ids（Completion/ChatCompletion）；普通采样请求或 Rust 前端（会直接拒绝）不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

@@ -1,0 +1,53 @@
+id: INF-2852
+legacy_ids: []
+slug: vllm_ascend_mrv2_logits_row_int32_overflow
+aliases: []
+title: MRV2 采样/语法掩码 logits 行偏移 int32 溢出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm-ascend
+    component: MRV2 sampler Triton
+  behavior: 六个 MRV2 sampler kernel 用 int32 program_id 乘 vocab_size，grammar bitmask 用 int32 logits_idx 乘 stride；乘积≥2^31 回绕。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: vocab=151936 时约 14,135 token 的单个 prefill 批即触发：采到/评分错 logits 行，结构化输出掩码改错词表行；无崩溃，token/logprob 静默错误。
+  visibility: 静默错误
+mitigation:
+  detect: 在 NPU 上构造单个 prefill 批 token 数超过 2^31/vocab_size（约 14k）的采样请求，开启 bad_words/min_p/penalties/logprob 与 grammar bitmask，与逐请求小批结果对拍；AST 检查所有 program_id/logits_idx 先 to(int64) 再乘 stride。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/26241 与 https://github.com/vllm-project/vllm-ascend/pull/26313 （open，2026-12-15；仅静态 AST 测试，未上 NPU，未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/26241
+  kind: github_pr
+- url: https://github.com/vllm-project/vllm-ascend/pull/26313
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR 26241 与 26313（open，2026-12-15）：MRV2 采样/logprob 的六个 Triton kernel（_pack_sampling_mask_kernel_ascend、_bad_words_kernel、_min_p_kernel、_penalties_kernel、_topk_log_softmax_kernel、_ranks_kernel）用 tl.program_id(0) 先得 int32 再乘 logits_stride（=vocab_size），token_idx*vocab_size>=2^31 时 int32 乘积静默回绕，指针指到错误 logits 行；grammar bitmask override 的 logits_idx 来自 int32 cu_num_logits 张量，logits_idx*logits_stride 同样回绕，掩码改错词表行。阈值约 14,135 行（vocab=151936），单个正常长 prompt 的 prefill 批可达；PR 报告 #23344/#25749 只覆盖 FLA/Qwen4Exp-HC/layernorm 等其它路径，未覆盖这六个采样/grammar kernel。修复在乘积前把 program_id/logits_idx 转 int64；无 NPU 实测，仅 AST 单测。'
+  source: GitHub vllm-project/vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/26241 与 https://github.com/vllm-project/vllm-ascend/pull/26313 （均 open，2026-12-15，含代码阈值与 CI 说明）
+  behavior: 在 Ascend 上用 vllm-ascend MRV2 runner 服务长上下文请求时，只要单个 prefill 批的 token 行数超过约 14k（词表 151936），采样相关 kernel（采样掩码、bad_words、min_p、重复惩罚、logprob、topk logsoftmax）就会读写到错误的 logits 行：输出 token 和 logprobs 看似正常但和逐请求小批结果不一致；启用 xgrammar 等结构化输出时，语法 bitmask 会改错另一行词表，生成内容违反约束或乱码。没有崩溃或 NaN，阈值以下一切正常。
+  trigger_surface: vllm-ascend MRV2 sampler/grammar Triton kernel + 单步 prefill 批 token 数*vocab_size≥2^31（vocab 151936 时约14,135 token）；普通短批不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

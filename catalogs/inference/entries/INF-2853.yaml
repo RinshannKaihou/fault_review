@@ -1,0 +1,50 @@
+id: INF-2853
+legacy_ids: []
+slug: vllm_ascend_310p_seeded_prefill_rng_advance
+aliases: []
+title: 310P 分块 prefill 推进采样随机流
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm-ascend
+    component: 310P MRV2 sampler RNG
+  behavior: 分块 prefill 的中间行在 emitted 计数归零前仍 sample，被丢弃的抽取推进请求 RNG；另一请求带 MTP draft 时同样发生。
+effect:
+  objects:
+  - 输出内容
+  detail: 310P 固定 seed、同一 logits：prompt 拆分 chunk 后首个输出 token 改变；CPU 复现 180 序列中 120 例推进 RNG、54 例首 token 变化，修复后全匹配。
+  visibility: 不可复现
+mitigation:
+  detect: 在 310P v2 runner 固定 seed、相同 logits 分别整段 prefill 与拆成多个 chunk；检查首个输出 token、logprobs 与请求 generator 状态是否一致，并在批内加入 MTP draft 请求复测。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/26216 （open，2026-12-15；NPU 验证仅 CI，未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/26216
+  kind: github_pr
+relations: []
+original:
+  mechanism: vllm-project/vllm-ascend PR 26216（open，2026-12-15；310P v2 runner）：分块 prefill 时，中间 prefill 行在 runner 把 emitted count 置零之前就执行采样，这些最终被丢弃的抽取会推进 request 的 RNG generator，导致固定 seed 下 prompt 拆成 chunk 后首个输出 token 改变；批内另一请求带 MTP draft 时，即使该请求无 draft 也会触发同类偏移。PR 对 ordinary sampling 把 host prefill mask 映射到 logit 行、对全 seeded 且有丢弃行时只初始化一次 noise tensor，让 active rows 各自从自己的 generator 抽样；对 probabilistic MTP，seeded random 请求仍在 prefill 时保持 sampled count 为 0。CPU 复现 180 合成序列中基线 120 例推进 prefill generator、54 例首 token 改变，修复后 180 例全部匹配参考；310P NPU 上仅 CI 测试。
+  source: GitHub vllm-project/vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/26216 （open，2026-12-15，含 CPU 复现数据）
+  behavior: 在 310P v2 runner 上用固定 seed 做可复现采样时，同一个 prompt 整段 prefill 与分成多个 chunk prefill 会得到不同的首个输出 token：分块越细，未发射的中间行越会悄悄消耗随机数，导致同一输入同一 seed 的结果随 chunk 划分漂移。批内混入使用 MTP draft 的请求也会让别的请求的 seed 语义失效。没有报错，用户只看到“固定 seed 不复现”、同 seed 重跑或改批大小结果不同。
+  trigger_surface: Ascend 310P v2 runner + 固定 seed 采样 + chunked prefill 丢弃中间行，或批内存在 MTP draft 请求；无种子/greedy 请求或不丢弃完整 prefill 不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

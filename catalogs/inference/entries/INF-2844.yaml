@@ -1,0 +1,57 @@
+id: INF-2844
+legacy_ids: []
+slug: rmsnorm_arch35_subnormal_eps_nan_rstd
+aliases: []
+title: RmsNorm arch35 极小 eps 输出 NaN 与 rstd 超差
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: RmsNorm arch35 rstd
+  behavior: 非 2 次幂 D 用 host 1/D 乘替代精确除法致 rstd 0.5ULP 超差；0<var<2^-124（全零输入+次正规 eps）时 1/var 溢出，牛顿迭代产生 NaN。
+effect:
+  objects:
+  - 数值结果
+  detail: 950PR 全零输入且 eps=2^-149 时输出 NaN（A100/CPU 为 0）；非 2 次幂 D 的 rstd 按新精度标准 2.1 超差；常规 epsilon 与非极端输入正常。
+  visibility: 数值异常
+mitigation:
+  detect: 在 Ascend 950PR 上对全零输入 + eps=2^-149/+极小 eps、非 2 次幂 D（如 16448）跑 RmsNorm，与 A100/CPU FP64 对拍 rstd 与 y，检查 NaN 与 ULP 超差。
+  fix: PR https://gitcode.com/cann/ops-nn/pull/20446 （closed，950PR 实测 919 条 ST 与 215 条新精度用例通过；发布版本未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12894
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/pull/20446
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: TRN-0986
+original:
+  mechanism: cann/ops-nn issue 12894 与 PR 20446（2026-12-15，Ascend 950DT/950PR arch35）：RmsNorm 原实现先在 host 算 avgFactor=1.0f/D，再在 kernel 里 sum*avgFactor，1/D 额外 0.5ULP 舍入使 rstd 相对 A100 的 sum/float(D) 在新精度标准 2.1 下超差；同时 ComputeRstdNewtonRaphsonReg 用 Div(r,1,var) 与 Muls(t,var,-0.5) 求 rsqrt，当 0<var<2^-124（全零输入+eps=2^-149 等）时 1/var 溢出 +Inf，后续 (-0.5*var)*(+Inf) 产生 NaN，而 PyTorch CUDA 在 |var|<FLT_MIN 时先乘 2^N 预缩放。修复改为精确向量除法 sum/D，并在牛顿迭代前后对极小方差做 2^32/2^16 精确缩放；PR 报告 950PR 上 919 条仓内 ST 全过、5 条全零+eps=2^-149 0/5→5/5、215 条专项 100% 通过。RmsNormGrad 的 dx/dgamma 精度问题另见 PR 20447，属训练反向域。
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12894 与修复 PR https://gitcode.com/cann/ops-nn/pull/20446 （closed，2026-12-15，含 A100/CPU 对照数据）
+  behavior: 在 Ascend 950 上用 RmsNorm 做全零输入且 epsilon 设成极小次正规值（如 2^-149）的推理时，输出整片是 NaN，而 A100 和 CPU 参考都给出 0；在常规但非 2 的幂的 hidden 维度上，rstd 与 y 虽不出 NaN，却会按新精度标准 2.1 超差，表现为精度测试成批失败。用户看到的是正常请求偶发 NaN 或输出质量下降，接口不报错；常规 epsilon 与非极端输入时表现正常。
+  trigger_surface: Ascend 950PR/950DT arch35 + RmsNorm + 全零/极小方差输入搭配次正规 epsilon（<2^-124），或非 2 次幂 D 的 rstd 精度对拍
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  updates:
+  - date: '2026-12-16'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

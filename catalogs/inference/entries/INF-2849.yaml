@@ -1,0 +1,59 @@
+id: INF-2849
+legacy_ids: []
+slug: vllm_ascend_310p_encoder_mask_block_causal
+aliases: []
+title: 310P encoder attention 被按 64-token 因果
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: 310P attention v3 mask
+  behavior: encoder-only 双向注意力把全零压缩 mask 传给 _npu_flash_attention_v3，ATB 把该 mask 类型按 causal 处理，64-token tile 只可见当前及更早 tile。
+effect:
+  objects:
+  - 输出内容
+  - 数值结果
+  detail: 310P encoder-only/双向 pooling 走 _310p/_flash_attention 传全零压缩 mask 时：256 token query0-63只看64 key；随机输入最大误差1.0152，改用 _npu_flash_attention_unpad 误差约0.001
+  visibility: 静默错误
+mitigation:
+  detect: 在 Atlas 300I Duo 310P 上用 q=k=0 加 one-hot value 探针检查各 query 行实际注意力覆盖范围，并与 fp32 双向 attention 对拍各 64-token 块误差。
+  fix: 待定（#26365 open，2026-12-15；报告建议改用 _npu_flash_attention_unpad，与 mm_encoder_attention 路径一致）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/26365
+  kind: github_issue
+relations: []
+original:
+  mechanism: vllm-project/vllm-ascend issue 26365（open，2026-12-15；Atlas 300I Duo 8x310P3，vLLM 0.34.0/vLLM-Ascend 0.34.0rc1，CANN 9.3.0.P257）：_310p/attention/attention_v1.py 的 AscendAttentionBackendImpl310._flash_attention 把 attn_metadata.attn_mask（pooling 模型由 AttentionMaskBuilder310.get_attention_mask(causal=False) 生成的固定全零 [2048,2048] FRACTAL_NZ 矩阵）传给 torch_npu._npu_flash_attention_v3，mask_type=MASK_TYPE_NORM_COMPRESS_SELF_ATTENTION(3)。该 op 的全零压缩 mask 不代表看全部：query 行在 tile t 只能看 <=t 的 key；ATB SelfAttentionEncoderFusionOpsRunner910A::SetFAParam 把 mask flag 按 type 3 替换成 type 1 的因果语义，且 op 不支持非压缩 mask。探针 256 token 显示 query 0-63 只看 64 key、64-127 看 128 key…；随机输入最大误差 1.0152。改用 _npu_flash_attention_unpad 误差约 0.001。
+  source: GitHub vllm-project/vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/26365 （open，2026-12-15，含探针输出与 ATB 反编译定位）
+  behavior: 在 Atlas 300I Duo（310P）上跑 encoder-only/双向 pooling 模型时，注意力并非双向：每个 64-token tile 内的 query 只能看到当前及更早的 tile，后面的 token 看不到前面未覆盖的上下文。表现为 pooling/embedding 向量与双向参考明显不一致，前几块最大误差可达 1.0，最后一块才接近正确；模型不报错，只有输出质量下降或向量检索结果偏差，单看服务日志完全正常。
+  trigger_surface: Atlas 300I Duo 310P + vllm-ascend 0.34.0rc1 + encoder-only/双向 pooling 模型走 _310p/_flash_attention + MASK_TYPE_NORM_COMPRESS_SELF_ATTENTION；decoder 因果路径无此问题
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 数值结果
+        to: 输出内容
+    rewritten:
+    - detail
+    uncertain:
+    - visibility

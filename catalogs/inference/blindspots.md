@@ -87,3 +87,10 @@
 - [cann/ops-math #6131](https://gitcode.com/cann/ops-math/issues/6131)：FloorDiv FP32 内核 UT 缺少本次输出时可误用遗留的 FP16 数据通过，用例覆盖存在假绿窗口。
 - [cann/ops-transformer #9863](https://gitcode.com/cann/ops-transformer/issues/9863)：PartialRotaryMul 测试 Golden 解析缺失，且 Grad 必需输出漏比较，测试通过不代表全部输出正确。
 - [cann/ops-nn #12689](https://gitcode.com/cann/ops-nn/issues/12689)：GroupNorm ACLNN 测试 Golden 未注册且调用签名不匹配，用例/参考侧问题会掩盖算子判断。
+
+## IB.13 2026-12-15 批次的监控/参考/测试盲区
+
+- [Ascend/msprobe #763](https://gitcode.com/Ascend/msprobe/issues/763)：msprobe `nan_check` 的 `_custom_api_writes` 硬编码只认参数名 `out`；DeepGEMM-Ascend 所有 `*_gemm_*` 的输出入参名为 `d`（DeepSelect 为 `output_idx`），`_custom_api_writes` 返回空后只检查函数返回值 None，导致输出已含 NaN 仍标 `is_nan=0`、0 个 `.pt` 落盘。属监控工具盲区，不能据此判断模型计算未损坏；也说明非 `out` 命名的写入型入参覆盖缺口。
+- [cann/ops-transformer #9905](https://gitcode.com/cann/ops-transformer/issues/9905)：SparseFlashAttention 普通 CPU 参考在 BF16 极值时用更高精度重算整行 QK，会覆盖同一行其他 KV 已算好的有限分数并改变 softmax 权重（Prefill 000171/000034）；TTK 用例种子未传给 pytest 备数用的 torch RNG，同进程/换进程同种子备数会变。属参考实现/备数缺陷而非算子已损坏；修复 !19335（master）/ !19784（9.3.0）。
+- [cann/ops-transformer #9936](https://gitcode.com/cann/ops-transformer/issues/9936)：QSFAV2 在 Ascend 960 对无可见 KV 的有效 Q 行跳过计算，设备保留初始值（attention 0、softmax_max -Inf、softmax_sum 0），原 CPU 参考在跳过前写入 sink 和 1，造成统计输出 false red（TND_TND 20 空 KV batch×48 头、Prefill 000000 前 96 行×128 头）；同套 TTK 种子未传给备数 RNG。修复 !19827；属参考/测试口径问题，不代表 960 算子统计存错值。
+- [tenstorrent/tt-metal #69761](https://github.com/tenstorrent/tt-metal/issues/69761)：`test_log_sigmoid` 在不同区间分别按各自宽松容差比较，把 `logsigmoid_kernel` 三段近似的 4e5 ULP / 3.6% 误差当作预期写进测试，导致测试通过长期掩盖 fp32/bf16 精度缺陷（已收 `INF-0101` 并补证据）；测试绿灯不能证明 log_sigmoid 达到 float32 精度。

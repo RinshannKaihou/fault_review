@@ -1,0 +1,52 @@
+id: INF-2846
+legacy_ids: []
+slug: moe_token_permute_ep_ub_dc_overlap
+aliases: []
+title: MoeTokenPermuteWithEp UB 与 SIMT DC 重叠
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: moe_token_permute EP
+  behavior: host 未设 DYN_UBUF_SIZE，编译器只看到 8KB 静态 UB，TPipe 运行期堆 [0x0,0x2C000) 的后 48KB 与 SIMT Data Cache [0x20000,0x40000) 重叠。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950 mssanitizer 对同 shape 报 46 条 UB 越界；探针在 DC 区覆写后 VF 读 GM 有 3456/32768（10.5%~12.5%）元素变 UB 字节；当前算子顺序未撞上，潜在静默错数。
+  visibility: 静默错误
+mitigation:
+  detect: 在 Ascend950 用 mssanitizer -t memcheck 跑重新编译的 MoeTokenPermuteWithEp，检查 UB illegal read/write 与 DYN_UBUF_SIZE；并用同构探针验证 TPipe 写 DC 区后 SIMT VF 读到 UB 值而非 GM。
+  fix: 待定（#9920 open，2026-12-15；建议 operator 显式 SetDynUBufSize/预留 DC，或评估混用安全性）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9920
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer issue 9920（open，2026-12-15；Ascend950 A5/dav-3510，CANN 9.3.0.P252，mssanitizer memcheck）：MoeTokenPermuteWithEp 在 kernel 中用 TPipe::InitBuffer 运行期占 UB [0x0,0x2C000)（4 块*45056B=176KB），但 op_host 从未调用 SetDynUBufSize/SetLocalMemorySize，launch 属性 DYN_UBUF_SIZE=0，编译器只看到 8KB 静态声明，于是把 SIMT Data Cache 切在 dcStart=0x20000、DC=[0x20000,0x40000)；TPipe 堆最后 48KB [0x20000,0x2C000) 与 DC 重叠。算子 SIMT VF（moe_index_copy_simt_with_ep.h）全部是裸 __gm__ load/store 走默认 DC 通路，若 SIMD 与 SIMT 混用时序撞上，SIMT 会读到 UB 字节而非 GM 真值且 rc=0。当前用例精度正常只因顺序恰好未撞上；控制变量探针（同构 type7=8192/dyn=0）在 DC 内覆写后 3456~4096/32768 元素不一致，DC 外 0/32768。
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9920 （open，2026-12-15，含 mssanitizer 46 条报告与硬件控制变量探针）
+  behavior: 在 Ascend950 上用 MoeTokenPermuteWithEp 处理 MoE token 重排时，表面上结果和原生一致，但 mssanitizer 对同一 shape 报 46 条 UB 越界读写；根因是算子运行期堆与 SIMT Data Cache 共用同一段 UB。一旦 SIMD 与 SIMT 混用或 VF 先读过某批 GM 行后同一段 UB 又被排序/拷贝覆盖，SIMT 读到的就是 UB 字节而非真实 token，硬件不报错、返回码 0，表现为 token 重排结果静默错数，下游 MoE 路由/激活跟着错。
+  trigger_surface: Ascend950 + 重新编译的 MoeTokenPermuteWithEp（非 B080 自带二进制）+ SIMD 与 SIMT 混用/时序撞上 DC 重叠区；当前默认顺序单独跑未必出错
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

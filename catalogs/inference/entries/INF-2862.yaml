@@ -1,0 +1,52 @@
+id: INF-2862
+legacy_ids: []
+slug: vllm_spec_decode_nan_draft_token0
+aliases: []
+title: vLLM 投机拒绝采样 NaN 草稿变 token 0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm
+    component: rejection_sampler_utils
+  behavior: NaN 草稿 logits 在 cumulative log_p 被 tl.minimum(NaN,0)=0 当接受；tail tile 吞 NaN；重采样 ratio=NaN 令 residual 全 -inf 塌到 token 0。
+effect:
+  objects:
+  - 输出内容
+  - 输出分布
+  detail: 概率投机解码 temperature>0 遇 NaN 草稿 logits 或 (-inf)-(-inf) 时，即使 target logits 正常，也会无报错接受或恢复为 token 0；block verification 与标准路径都可能。
+  visibility: 静默错误
+mitigation:
+  detect: 构造含 NaN draft logits 与 masked draft token 的投机解码用例（temperature>0，block verification 与标准拒绝采样各一组），检查是否拒绝 NaN 步骤、是否从 target logits 正常重采样而非输出 token 0。
+  fix: PR https://github.com/vllm-project/vllm/pull/74588 （open，2026-12-15；新增回归测试，未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/74588
+  kind: github_pr
+relations: []
+original:
+  mechanism: vllm-project/vllm PR 74588（open，2026-12-15）：vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py 在温度>0 的概率投机解码中遇到 NaN 草稿 logits（或 masked draft token 在 target/draft 两边概率都为 0 时的 (-inf)-(-inf)）：(1) _compute_cumulative_log_p_kernel 用 tl.minimum(NaN,0.0) 得 0.0（IEEE minNum），使 prefix_joint_ratio=1、_rejection_kernel h=1，无条件接受 token 0；(2) _compute_max_and_sumexp 的 tl.max 对全 NaN tail tile 返回 -inf、sumexp=0，掩盖部分 NaN；(3) _resample_kernel 中 ratio=exp(draft-target)=NaN 使 ratio<1 全 false、residual_logits 全 -inf，Gumbel-max 塌到 token 0。修复让 NaN 传播进 sumexp、log_ratio NaN 映到 -inf、NaN residual_mass 时 h=0、draft_lse NaN 时回退 target_logits。
+  source: GitHub vllm-project/vllm PR https://github.com/vllm-project/vllm/pull/74588 （open，2026-12-15，含路径与修改说明）；同族可见 DFlash2 issue INF-2631
+  behavior: 在 vLLM 上用概率投机解码（temperature>0，含 block verification）时，只要草稿模型在某一步给出 NaN logits，或某个被掩码草稿 token 在 target/draft 两侧概率都为 0，即使目标模型 logits 完全正常，拒绝采样也会静默接受这个坏草稿或把重采样结果塌成词表 token 0。用户看到生成内容突然变成 token 0 对应的字符/乱码或错误续写，无报错、无 NaN 输出；正常温度 0 或草稿无 NaN 时不触发。
+  trigger_surface: vLLM V1 概率投机解码 + HAS_DRAFT_LOGITS + temperature>0（标准/块验证）+ NaN 草稿 logits 或 (-inf)-(-inf) log-ratio；贪心或温度 0 不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 输出分布
+        to: 输出内容

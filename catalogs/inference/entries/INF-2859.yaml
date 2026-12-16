@@ -1,0 +1,53 @@
+id: INF-2859
+legacy_ids: []
+slug: transformers_qwen2vl_eager_attention_dtype
+aliases: []
+title: Qwen2-VL eager bf16 分数错/fp16 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 模型定义
+    stack: transformers
+    component: Qwen2-VL eager attn
+  behavior: eager 路径在 q/k 的 dtype 中做 QK^T*scaling 并加 mask，仅 softmax 升 fp32；大 logits 在 bf16 先被粗舍入，在 fp16 上溢后 softmax 全 NaN。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  detail: Qwen2.5-VL 文档图：层1/末层最大 logit 5.6e3/1.05e4；bf16 vs fp32 attention 权重最大误差 0.5、eager vs sdpa logits 相对差 0.146；fp16 权重全非有限。升 fp32 后误差 0.002/0.0016。
+  visibility: 数值异常
+mitigation:
+  detect: 对 Qwen2-VL/Qwen2.5-VL tiny 配置用 attn_implementation=eager 在 CPU 跑 bf16/fp16，输入大 logits（如文档图），与 fp32 attention 权重及 sdpa 输出对拍；同时在 q/k 提升 fp32 后复测。
+  fix: 待定（#52103 open，2026-12-15；报告给出把 q/k 升 fp32 的修法，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/issues/52103
+  kind: github_issue
+relations: []
+original:
+  mechanism: huggingface/transformers issue 52103（open，2026-12-15；main 74b176d73，docvqa 用 4.57.3）：src/transformers/models/qwen2_vl/modeling_qwen2_vl.py 的 eager_attention_forward 在 query/key 的 dtype 下计算 attn_weights=matmul(query,key^T)*scaling 并加 attention_mask，然后才用 softmax(dtype=float32)。Qwen2-VL/Qwen2.5-VL 的 q/k 有 bias，文档图 prefill 的 largest logit 首层约 5.6e3、末层 1.05e4，9.2%/17.0% 元素绝对值>256；bf16 在 4096-8192 间距 32、>8192 间距 64，先舍入再 softmax 导致 attention 概率错（与 fp32 最大误差 0.5，eager vs sdpa logits 相对差 0.146/0.138）；fp16 分数 >65504 溢出后 softmax 全 NaN。sdpa kernel 用 fp32 累加不受影响。报告用 tiny 配置 CPU 秒级复现，q/k 升 fp32 后误差降至 0.002/0.0016、无 NaN。
+  source: GitHub huggingface/transformers issue https://github.com/huggingface/transformers/issues/52103 （open，2026-12-15，含 CPU tiny 复现脚本与数值）
+  behavior: 用 transformers 以 attn_implementation='eager' 加载 Qwen2-VL 或 Qwen2.5-VL 做文档图像理解时，如果权重与计算是 bfloat16，attention 概率与 fp32 参考相差很大（最大 0.5，最终 logits 相对差 0.14），生成答案偏离；如果权重是 float16，大注意力分数溢出后 softmax 直接输出全 NaN，下游产生 NaN/A-B-C 崩坏或生成异常。模型加载和推理都不报 dtype 错误，换用默认 sdpa 又看起来正常，因此很难定位到 eager 路径。
+  trigger_surface: transformers Qwen2-VL/Qwen2.5-VL + attn_implementation='eager' + bf16/fp16 + 大 attention logits（文档图/长上下文）；sdpa/flash 或 fp32 eager 不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility

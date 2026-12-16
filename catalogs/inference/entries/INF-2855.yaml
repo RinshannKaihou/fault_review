@@ -1,0 +1,56 @@
+id: INF-2855
+legacy_ids: []
+slug: sgl_kernel_npu_minimax_decode_topk_exhausted
+aliases: []
+title: MiniMax 融合解码 TopK 选尽后重复 block 0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sgl-kernel-npu
+    component: fused decode TopK merge
+  behavior: 可注意力块少于 topk 时，融合 decode merge 在分数全 -inf 后继续选候选 0；稀疏 GQA 消费端把 -1 掩掉却重复计有效 block ID。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  - 输出内容
+  detail: 0 查询、两个 128-token page（值1/0）、topk16：旧输出 15 份 page0+1 份 page1，A3 attention=0.9375（应0.5）；GSM8K 1,319 题正确率 89.31%→95.75%。
+  visibility: 静默错误
+mitigation:
+  detect: 在 Ascend A3 上构造可注意力块数少于 topk 的 MiniMax 解码（如 2 个 128-token page、topk=16），与 PyTorch/参考 attention 逐元素比对，并跑 GSM8K 子集看准确率。
+  fix: PR https://github.com/sgl-project/sgl-kernel-npu/pull/1209 （open，2026-12-15，A3 实测与 GSM8K 对照；未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/pull/1209
+  kind: github_pr
+relations: []
+original:
+  mechanism: sgl-project/sgl-kernel-npu PR 1209（open，2026-12-15；Ascend A3，CANN 9.2.0，torch-npu 2.13.0）：fused MiniMax decode TopK 的融合 merge 在 query 可见块数少于 topk 时，所有分数变成 -inf 后仍继续选择候选 0，把块 0 重复多次；稀疏 GQA consumer 把 -1 掩掉但把重复的有效 block ID 当成多个 block 分别计数，改变 softmax 权重。例：零 query、两个 128-token page（第一页值 1 第二页 0）、topk=16，旧输出为 15 份第一页+1 份第二页，A3 attention 输出 0.9375（应 0.5）；两个 page 的因果打包 query 跨 128 边界也复现。修复在 fused merge 内把耗尽候选标 -1（保留去重），PyTorch 参考同步；PR 报告 GSM8K 1,319 题正确率 89.31%→95.75%，22 个测试通过。
+  source: GitHub sgl-project/sgl-kernel-npu PR https://github.com/sgl-project/sgl-kernel-npu/pull/1209 （open，2026-12-15，含 A3 探针与 GSM8K 父子对照）
+  behavior: 在 Ascend A3 上用 sgl-kernel-npu 的 MiniMax 解码 TopK 处理短上下文或前缀较短的请求时，能看的 KV 块少于 topk 后，融合 TopK 会把第 0 个 block 重复填满剩余候选，softmax 权重被整体拉偏（探针 0.9375 vs 正确 0.5）。模型侧表现为短上下文/前几 token 的答案准确率明显下降、长上下文较正常，GSM8K 正确率可从 95.75% 掉到 89.31%；无报错、无 NaN，单看 kernel 不越界。
+  trigger_surface: Ascend A3 + sgl-kernel-npu 融合 MiniMax decode TopK + 可注意力 block 数<topk（短上下文/小页数）；block 数足够时不触发
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 输出分布
+        to: 数值结果
