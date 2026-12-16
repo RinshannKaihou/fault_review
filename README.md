@@ -1,6 +1,6 @@
 # fault-rag
 
-**在线网页版（GitHub Pages）**：<https://rinshannkaihou.github.io/fault_review/>（浏览器端检索与浏览 · [生命周期因果图](https://rinshannkaihou.github.io/fault_review/#view=map) · 说明见 [web/README.md](web/README.md)）
+**在线网页版（GitHub Pages）**：<https://rinshannkaihou.github.io/fault_review/>（浏览器端检索与浏览 · [生命周期图谱](https://rinshannkaihou.github.io/fault_review/#view=map) · 说明见 [web/README.md](web/README.md)）
 
 <picture>
   <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="docs/media/daily-loop-dark.avif">
@@ -14,7 +14,7 @@
 推理与训练两个静默故障编目的检索工具：
 
 - **`fault-rag`**（命令行主体）：输入症状、机制或编号，用 BM25 与 `BAAI/bge-m3` 向量混合召回，再由 `BAAI/bge-reranker-v2-m3` 交叉编码器重排前 30 名；输出 JSON，供人或 agent 通过 Bash 调用。
-- **[`web/`](web/README.md)**（[GitHub Pages 网页版](https://rinshannkaihou.github.io/fault_review/)）：纯前端静态检索站，在浏览器里运行 BM25 关键词与可选 `multilingual-e5-small` 语义检索，并提供[生命周期因果图](https://rinshannkaihou.github.io/fault_review/#view=map)按异常模块倒推候选根因；无交叉编码器重排，需要最高召回时用命令行版。
+- **[`web/`](web/README.md)**（[GitHub Pages 网页版](https://rinshannkaihou.github.io/fault_review/)）：纯前端静态检索站，在浏览器里运行 BM25 关键词与可选 `multilingual-e5-small` 语义检索，并提供[生命周期图谱](https://rinshannkaihou.github.io/fault_review/#view=map)。可以按现象查故障，沿单条记录的关系核对原文，或把选中的案例带回检索。见[图谱与抽取流程](docs/lifecycle-graph/README.md)。
 
 检索结果**只供参考**，用于提出假设、寻找相似先例；下结论或引用前须打开条目 YAML 核对 `original` 原文（见[引用纪律](#引用纪律)与 [AGENTS.md](AGENTS.md)）。当前快照对应的上游提交与实时条目分布见 [`catalogs/SOURCES.txt`](catalogs/SOURCES.txt) 和 `./fault-rag stats`。
 
@@ -99,8 +99,8 @@ python3 eval/run_eval.py --cases eval/indy_cases.jsonl --check eval/baseline_ind
 fault-rag        CLI 入口（切到仓库根目录后运行 python3 -m fault_rag）
 fault_rag/       快照解析、BM25 与 bge-m3 向量索引、混合检索与交叉编码器重排
 catalogs/        上游两个编目的只读提交快照与 SOURCES.txt
-topology/        LLM 生命周期二分因果拓扑规范、投影构建与词表对齐体检（见 topology/README.md）
-web/             GitHub Pages 纯前端检索与因果图静态站（见 web/README.md）
+topology/        生命周期图谱、证据校验、增量抽取和词表对齐体检（见 topology/README.md）
+web/             GitHub Pages 纯前端检索与生命周期图谱站点（见 web/README.md）
 scripts/         rag_auto_sync.py（自动门禁同步）、sync_catalogs.sh、download_model.py
 eval/            评测集、基线、run_eval.py 与验收记录（见 eval/README.md）
 tests/           单元测试与 CLI 冒烟测试

@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
-"""Build normalized client-side causal graph payload (`causal_graph.json`) from catalog entries.
+"""Export the same evidence-bound lifecycle explorer used by the web build.
 
-Implements confirmed architectural decisions (without modifying upstream YAML):
-  1. Deduplicates `cause.objects` subsystems and `effect.objects` carriers in projection.
-  2. Normalizes inverted `effect.objects` sequences (`causal_inversion`) to canonical causal order,
-     recording `norm_inverted: true` for transparency.
-  3. Resolves dynamic `effective_stages` per entry so the 74 pure-training entries inside
-     `inference_error_review` (`*_bw`, `moreh_adam`, `mse_loss`, etc.) mount onto training stages.
-
-Zero third-party dependencies (runs with Python 3 standard library).
+Functions for the previous tag projection are retained for historical audit
+comparisons. Neither the CLI nor the site uses those tags to infer paths.
 """
 
 from __future__ import annotations
@@ -17,8 +11,15 @@ import argparse
 import collections
 import json
 import os
+from pathlib import Path
 import re
+import sys
+import tempfile
 from typing import Any
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from topology import lifecycle
 
 from topology.audit_topology import (
     ENTRIES_JSONL,
@@ -33,7 +34,7 @@ from topology.audit_topology import (
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-DEFAULT_OUT = os.path.join(ROOT, "web", "dist", "data", "causal_graph.json")
+DEFAULT_OUT = os.path.join(HERE, "causal_demo_standalone.html")
 
 STACK_GROUPS: list[tuple[str, str, list[str]]] = [
     ("vllm", "vLLM 生态 (vllm / vllm-ascend)", ["vllm", "vllm-ascend"]),
@@ -330,35 +331,6 @@ def build_graph_payload(
     }
 
 
-def build_standalone_html(payload: dict[str, Any], out_html: str) -> None:
-    """Bundle standalone template + style.css + inline JSON into one zero-dependency offline HTML."""
-    tpl_dir = os.path.join(HERE, "standalone_template")
-    src_dir = os.path.join(ROOT, "web", "src")
-    with open(os.path.join(tpl_dir, "causal.html"), encoding="utf-8") as fh:
-        html = fh.read()
-    with open(os.path.join(src_dir, "style.css"), encoding="utf-8") as fh:
-        style_css = re.sub(r"@font-face\s*\{[^}]*\}", "", fh.read()).strip()
-    with open(os.path.join(tpl_dir, "causal.css"), encoding="utf-8") as fh:
-        causal_css = fh.read().strip()
-    with open(os.path.join(tpl_dir, "causal.js"), encoding="utf-8") as fh:
-        causal_js = fh.read()
-
-    # Escape </script> if any string ever contains it
-    data_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
-    head_inject = (
-        f"<style>\n{style_css}\n\n{causal_css}\n</style>"
-    )
-    body_inject = (
-        f"<script>window.__INLINE_CAUSAL_GRAPH__ = {data_json};</script>\n"
-        f"<script type=\"module\">\n{causal_js}\n</script>"
-    )
-    html = html.replace('  <link rel="stylesheet" href="style.css">\n  <link rel="stylesheet" href="causal.css">\n  <script type="module" src="causal.js"></script>', head_inject)
-    html = html.replace("</body>", f"{body_inject}\n</body>")
-    os.makedirs(os.path.dirname(os.path.abspath(out_html)), exist_ok=True)
-    with open(out_html, "w", encoding="utf-8") as fh:
-        fh.write(html)
-
-
 def enrich_site_docs(
     entries: list[dict[str, Any]],
     docs_rows: list[dict[str, Any]],
@@ -460,57 +432,53 @@ def enrich_site_docs(
     }
 
 
-def patch_built_dist(dist_dir: str) -> dict[str, Any]:
-    """Enrich an existing web/dist/data/{docs,meta}.json in-place from data/entries.jsonl."""
-    entries = load_entries(ENTRIES_JSONL)
-    docs_path = os.path.join(dist_dir, "data", "docs.json")
-    meta_path = os.path.join(dist_dir, "data", "meta.json")
-    with open(docs_path, encoding="utf-8") as fh:
-        docs_rows = json.load(fh)
-    with open(meta_path, encoding="utf-8") as fh:
-        meta_obj = json.load(fh)
-
-    causal_meta = enrich_site_docs(entries, docs_rows)
-    meta_obj["causal"] = causal_meta
-
-    with open(docs_path, "w", encoding="utf-8") as fh:
-        json.dump(docs_rows, fh, ensure_ascii=False, separators=(",", ":"))
-    with open(meta_path, "w", encoding="utf-8") as fh:
-        json.dump(meta_obj, fh, ensure_ascii=False, indent=1)
-
-    old_cg = os.path.join(dist_dir, "data", "causal_graph.json")
-    if os.path.exists(old_cg):
-        os.remove(old_cg)
-    return causal_meta
+def export_path(value: str, suffix: str) -> Path:
+    path = Path(value).resolve()
+    if path.suffix != suffix or path.is_relative_to(lifecycle.CAT):
+        raise ValueError(f"expected generated {suffix} outside catalogs/")
+    if not any(path.is_relative_to(folder) for folder in
+               (lifecycle.ROOT, Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve())):
+        raise ValueError("choose a build directory under the repository or the temporary directory")
+    return path
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", default=None, help="Optional standalone JSON output path")
-    ap.add_argument("--patch-dist", default=None, help="Enrich an existing web/dist directory in-place")
-    ap.add_argument("--standalone-html", default=None, help="Also emit a zero-dependency offline single-file HTML")
+    ap.add_argument("--out", help="write full lifecycle data as JSON")
+    ap.add_argument("--standalone-html", help="write a zero-dependency offline HTML file")
+    ap.add_argument("--patch-dist", help="refresh lifecycle assets in a matching current Web build")
     ap.add_argument("--pretty", action="store_true")
     args = ap.parse_args()
-
     if args.patch_dist:
-        cmeta = patch_built_dist(args.patch_dist)
-        print(f"Patched {args.patch_dist}/data/{{docs,meta}}.json | stats={cmeta['normalization_stats']}")
-
-    if args.out or args.standalone_html or not args.patch_dist:
-        payload = build_graph_payload()
-        if args.out:
-            os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-            with open(args.out, "w", encoding="utf-8") as fh:
-                if args.pretty:
-                    json.dump(payload, fh, ensure_ascii=False, indent=2)
-                else:
-                    json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
-            size_kb = os.path.getsize(args.out) / 1024.0
-            print(f"Wrote {args.out} ({size_kb:.1f} KB) | stats={payload['normalization_stats']}")
-        if args.standalone_html:
-            build_standalone_html(payload, args.standalone_html)
-            hsize_kb = os.path.getsize(args.standalone_html) / 1024.0
-            print(f"Wrote standalone offline HTML: {args.standalone_html} ({hsize_kb:.1f} KB)")
+        dist = Path(args.patch_dist).resolve()
+        metadata = dist / "data" / "meta.json"
+        meta = json.loads(metadata.read_text(encoding="utf8"))
+        docs = json.loads((dist / "data" / "docs.json").read_text(encoding="utf8"))
+        sources = [line.split()[1] for line in (lifecycle.CAT / "SOURCES.txt").read_text().splitlines()
+                   if line.strip() and not line.startswith("#")]
+        if ("lifecycle" not in meta or not (dist / "lifecycle.js").is_file()
+                or [s["commit"] for s in meta["sources"]] != sources):
+            ap.error("site version or source snapshot differs, rebuild with python3 web/build_site.py")
+        marked = [row for row in docs if row.get("lifecycle")]
+        if {row["id"] for row in marked} != {y["id"] for y, _ in lifecycle.snapshot()}:
+            ap.error("site coverage differs, rebuild with python3 web/build_site.py")
+        meta["lifecycle"] = lifecycle.build_site(dist, docs)
+        lifecycle.atomic_write(dist / "data" / "docs.json", lifecycle.packed(docs))
+        lifecycle.atomic_write(metadata, json.dumps(meta, ensure_ascii=False, indent=1))
+        print(lifecycle.packed(meta["lifecycle"]))
+        if not args.out and not args.standalone_html:
+            return
+    payload, _ = lifecycle.assemble()
+    if args.out:
+        target = export_path(args.out, ".json")
+        lifecycle.atomic_write(target, json.dumps(payload, ensure_ascii=False, indent=2) if args.pretty
+                               else lifecycle.packed(payload))
+    if args.standalone_html or not args.out:
+        target = export_path(args.standalone_html or DEFAULT_OUT, ".html")
+        payload["rootPath"] = os.path.relpath(lifecycle.ROOT, target.parent)
+        payload["docsPath"] = os.path.relpath(lifecycle.HERE, target.parent)
+        lifecycle.atomic_write(target, lifecycle.render(payload))
+    print(lifecycle.packed(lifecycle.statistics(payload)))
 
 
 if __name__ == "__main__":

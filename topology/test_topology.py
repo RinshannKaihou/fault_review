@@ -191,8 +191,14 @@ class TestCausalTopologySpec(unittest.TestCase):
         if os.path.exists(ENTRIES_JSONL):
             entries = load_entries(ENTRIES_JSONL)
             payload = build_graph_payload(self.topo, entries)
-            self.assertEqual(payload["normalization_stats"]["inf_entries_mounted_to_train"], 74)
-            self.assertGreaterEqual(payload["normalization_stats"]["inverted_sequences_normalized"], 230)
+            # The local index can predate the current catalogs. Cross-check both historical
+            # aggregates against every projected row instead of a retired snapshot's counts.
+            stats = payload["normalization_stats"]
+            flags = payload["faults_schema"].index("flags")
+            self.assertEqual(stats["total_faults"], len(payload["faults"]))
+            for name, bit in (("inf_entries_mounted_to_train", 2), ("inverted_sequences_normalized", 1)):
+                self.assertEqual(stats[name], sum(bool(r[flags] & bit) for r in payload["faults"]))
+            self.assertTrue(all(r[1] == 0 for r in payload["faults"] if r[flags] & 2))
 
             stub_docs = [
                 {"id": e["id"], "repo": e["repo"], "neg": e.get("neg", False), "entry_type": e.get("entry_type")}

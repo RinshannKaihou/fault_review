@@ -1,15 +1,20 @@
-// fault-rag static site: unified search/browse lens + lifecycle causal map lens + entry sheet.
+// fault-rag static site: search/browse, entry sheet and lazy lifecycle explorer.
 // Retrieval itself lives in search.js (shared with the Node eval); the semantic tier
 // (semantic.js + vendored transformers.js) loads on demand and stays resident across view switches.
 import { Index } from "./search.js";
 import { configureWeb, createEmbedder } from "./semantic.js";
-import { createCausalMap } from "./causal_map.js";
+import { createLifecycle, graphFields, hasScope } from "./lifecycle.js";
 
 const REPO_LABEL = { inference: "推理", training: "训练" };
 const CONF_NOTE = {
   verified: "已复现",
   documented: "有文档记载，不等于已复现",
   speculative: "推测，不能当作检测结论",
+};
+const GRAPH_STATE = {
+  ready: { label: "精细图", note: "可逐步核对传播关系和对应的原文。" },
+  basic: { label: "基础图", note: "展示同一条编目记录中的原因与影响，未逐步标注传播关系。" },
+  partial: { label: "字段不齐", note: "原因或影响说明不完整，可查看已有记录。" },
 };
 const LINK_KIND = {
   var: "变体（来源作者断言，机制未必已核实相同）",
@@ -28,9 +33,6 @@ const EXAMPLES = ["loss spike 但无 NaN", "GRPO advantage std zero", "前缀缓
                   "INF-0044", "TRN-0005"];
 const PAGE = 10;          // search results per page
 const BROWSE_PAGE = 50;   // browse rows per page
-
-const SEARCH_LEDE = "描述你看到的症状或怀疑的机制，从推理与训练两个故障编目里找相似先例。结果只供参考，引用前请打开条目核对原文。";
-const MAP_LEDE = "每个框是一个真实的系统模块，箭头 A → B 表示 B 依赖 A 的数据或权重。点看到异常的模块即可顺箭头倒推真凶，或将候选范围带回检索。";
 
 // ---------- tiny DOM helpers (text only: catalog content never becomes HTML) ----------
 function h(tag, attrs = {}, ...kids) {
@@ -69,10 +71,10 @@ function value(v) {
 }
 
 // ---------- state <-> URL hash ----------
-// view: "" = search/browse, "map" = lifecycle causal map; cscope: "1" applies map selection to search
+// The outer "e" is always a repo/id. Inner graph edge indexes stay inside "graph".
 const FIELDS = [
   "q", "repo", "category", "confidence", "pattern", "mode", "no_neg", "pointers",
-  "all", "sort", "e", "view", "cscope", "cmode", "cmod", "csub", "cstg", "cstk", "cvis", "cprn",
+  "all", "sort", "e", "view", ...graphFields,
 ];
 function readState() {
   const p = new URLSearchParams(location.hash.slice(1));
@@ -80,18 +82,17 @@ function readState() {
   s.k = Number(p.get("k")) || 0;           // rows shown; 0 = first page of the current view
   return s;
 }
-function writeState(s, { push = false } = {}) {
+function writeState(s, { push = false, silent = false } = {}) {
   const p = new URLSearchParams();
   for (const f of FIELDS) if (s[f]) p.set(f, s[f]);
   if (s.k) p.set("k", s.k);
   const hash = "#" + p.toString();
-  if (hash === location.hash) return render();
-  if (push) location.hash = hash;
-  else { history.replaceState(null, "", hash); render(); }
+  if (hash !== location.hash) history[push ? "pushState" : "replaceState"](null, "", hash);
+  if (!silent) render();
 }
 
 // ---------- data ----------
-let meta, index, docs, causalMap;
+let meta, index, docs, lifecycle;
 let semantic = { state: "off", embedder: null, error: null };
 const getJSON = (p) => fetch(p).then((r) => {
   if (!r.ok) throw new Error(`${p}: HTTP ${r.status}`);
@@ -107,8 +108,7 @@ async function boot() {
   meta = m;
   docs = d;
   index = new Index(docs, bm25);
-  causalMap = createCausalMap({ h, docs, meta, index, readState, writeState, stampFor, summaryLines });
-  causalMap.initControls($("#causal-pane"));
+  lifecycle = createLifecycle({ docs, index, readState, writeState });
   renderSnapshot();
   initForm();
   initViewTabs();
@@ -117,6 +117,14 @@ async function boot() {
 }
 
 function initViewTabs() {
+  $(".view-tabs").addEventListener("keydown", ev => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key)) return;
+    ev.preventDefault();
+    const map = ev.key === "End" || (ev.key !== "Home" && readState().view !== "map");
+    const tab = $(map ? "#tab-view-map" : "#tab-view-search");
+    tab.focus();
+    tab.click();
+  });
   $("#tab-view-search").addEventListener("click", () => {
     if (readState().view === "map") writeState({ ...readState(), view: "" }, { push: true });
   });
@@ -221,17 +229,22 @@ function syncForm(s) {
     pf.replaceChildren("只看故障模式 ", h("code", {}, s.pattern), " ",
       h("button", { type: "button", onclick: () => writeState({ ...readState(), pattern: "", k: 0 }) }, "取消"));
   }
-  const cf = $("#causal-filter");
-  cf.hidden = !s.cscope;
-  if (s.cscope && causalMap) {
-    const n = causalMap.getScopedRowSet(s).size;
-    cf.replaceChildren(
-      `因果范围：${causalMap.describeScope(s)}（${n} 条） `,
-      h("button", { type: "button", onclick: () => writeState({ ...readState(), view: "map" }, { push: true }) }, "调整"),
-      " · ",
-      h("button", { type: "button", onclick: () => writeState({ ...readState(), cscope: "", k: 0 }) }, "取消")
-    );
-  }
+}
+
+function scopeNotice(s, message, ready = false) {
+  const chip = $("#map-filter");
+  chip.hidden = !hasScope(s);
+  if (chip.hidden) return;
+  const graph = s.scope.slice(s.scope.indexOf("#"));
+  const state = new URLSearchParams(graph.slice(1)).get("state");
+  const label = ready && (state === "stale" ? "精细图已过期" : GRAPH_STATE[state]?.label);
+  chip.replaceChildren(label ? `${label} · ${message}` : message);
+  if (!s.cscope && graph.startsWith("#")) chip.append(h("button", {
+    type: "button", onclick: () => writeState({ ...readState(), view: "map", graph }, { push: true }),
+  }, ready ? "调整范围" : "查看图谱条件"));
+  chip.append(h("button", {
+    type: "button", onclick: () => writeState(lifecycle.reset(readState()), { push: true }),
+  }, "清除范围"));
 }
 
 // ---------- semantic tier ----------
@@ -290,45 +303,70 @@ async function render() {
   const s = readState();
   const seq = ++renderSeq;
   const isMap = s.view === "map";
+  const wasMap = document.body.classList.contains("map-active");
+  const current = () => seq === renderSeq;
 
+  document.body.classList.toggle("map-active", isMap);
   $("#tab-view-search").classList.toggle("active", !isMap);
   $("#tab-view-search").setAttribute("aria-selected", String(!isMap));
+  $("#tab-view-search").tabIndex = isMap ? -1 : 0;
   $("#tab-view-map").classList.toggle("active", isMap);
   $("#tab-view-map").setAttribute("aria-selected", String(isMap));
+  $("#tab-view-map").tabIndex = isMap ? 0 : -1;
   $("#finder-pane").hidden = isMap;
-  $("#causal-pane").hidden = !isMap;
-  $("#main-layout").classList.toggle("map-active", isMap);
-  $("#masthead-lede").textContent = isMap ? MAP_LEDE : SEARCH_LEDE;
+  $("#map-pane").hidden = $("#map-tools").hidden = !isMap;
+  $("#sheet").hidden = isMap;
 
   if (isMap) {
-    lastSearchKey = null;
-    const mapData = causalMap.renderLeftPane($("#causal-pane"), s);
-    if (!s.e) {
-      causalMap.renderWorkbenchSheet($("#sheet"), s, mapData);
-    } else {
-      await renderSheet(s.e, mapData);
-    }
+    await lifecycle.show(s, current, !wasMap && document.activeElement !== $("#tab-view-map"));
     return;
   }
 
   syncForm(s);
-  const key = JSON.stringify({ ...s, e: "", view: "" });
+  if (wasMap && !s.e) {
+    window.scrollTo(0, 0);
+    if (document.activeElement !== $("#tab-view-search")) $("#q").focus({ preventScroll: true });
+  }
+  const key = JSON.stringify({ ...s, e: "", graph: "" });
+  if (hasScope(s)) {
+    if (key !== lastSearchKey) {
+      lastSearchKey = null;
+      $("#results").replaceChildren();
+      $("#sheet").replaceChildren();
+      scopeNotice(s, "正在核对图谱范围…");
+    }
+    try {
+      s.allowedRows = await lifecycle.resolve(s, current);
+      if (!current()) return;
+      scopeNotice(s, `图谱范围 · ${s.allowedRows.size.toLocaleString()} 条`, true);
+    } catch (err) {
+      if (!current()) return;
+      lastSearchKey = null;
+      scopeNotice(s, err.message);
+      $("#results").replaceChildren(h("p", { class: "notice" }, "范围未还原，暂不显示检索结果。"));
+      $("#sheet").replaceChildren();
+      return;
+    }
+  } else {
+    $("#map-filter").hidden = true;
+  }
   if (key !== lastSearchKey) {
-    lastSearchKey = key;
+    lastSearchKey = null;
     await renderResults(s, seq);
+    if (current() && semantic.state !== "failed") lastSearchKey = key;
   } else {
     markCurrent(s.e);
   }
-  if (seq === renderSeq) renderSheet(s.e, null);
+  if (current()) await renderSheet(s.e, current, wasMap);
 }
 
 const filterOpts = (s) => ({
   repo: s.repo || undefined, category: s.category || undefined, confidence: s.confidence || undefined,
   pattern: s.pattern || undefined,
   include_neg: !s.no_neg, include_pointers: !!s.pointers,
-  allowed_rows: s.cscope && causalMap ? causalMap.getScopedRowSet(s) : null,
+  allowed_rows: s.allowedRows || null,
 });
-const isBrowsing = (s) => !s.q && !!(s.repo || s.category || s.confidence || s.pattern || s.cscope || s.all);
+const isBrowsing = (s) => !s.q && !!(s.repo || s.category || s.confidence || s.pattern || hasScope(s) || s.all);
 
 async function renderResults(s, seq) {
   const out = $("#results");
@@ -347,7 +385,9 @@ async function renderResults(s, seq) {
   }
   const topk = s.k || PAGE;
   const hits = index.search(s.q, { topk, mode, ...filterOpts(s) }, qv);
-  const exact = index.exactLookup(s.q);
+  const globalExact = index.exactLookup(s.q);
+  const eligible = s.allowedRows && globalExact.length ? new Set(index.filter(filterOpts(s))) : null;
+  const exact = eligible ? globalExact.filter(row => eligible.has(row)) : globalExact;
   const nodes = [];
 
   if (exact.length) {
@@ -355,6 +395,8 @@ async function renderResults(s, seq) {
     if (exact.length > 1 || docs[exact[0]].name_ambiguous) {
       nodes.push(h("p", { class: "notice" }, "同一个名称对应多条记录：引用时务必写全编目、编号、名称和源文件。"));
     }
+  } else if (globalExact.length) {
+    nodes.push(h("p", { class: "notice" }, "该编号或名称存在，但不在当前图谱范围和筛选条件内。"));
   } else if (index.isIdShaped(s.q)) {
     nodes.push(h("p", { class: "notice" }, `编目里没有编号为 ${s.q} 的条目。编号查询不做模糊匹配；若是上游刚写入的新条目，要等下一次快照同步。`));
   } else if (index.isLegacyIdShaped(s.q)) {
@@ -383,13 +425,19 @@ async function renderResults(s, seq) {
 }
 
 function emptyPrompt() {
+  const { cases, graphs, detailed, basic, partial, stale } = meta.lifecycle || {};
   return h("div", { class: "browse-prompt" },
-    h("p", {}, "不输入检索词也可以：在上面选任一筛选条件（编目、原因子系统、置信度），会直接列出符合条件的全部条目；若只看到表象不确定根因模块，可切到生命周期因果图顺箭头排查。"),
+    h("p", {}, "选择编目、原因子系统或置信度即可浏览条目。也可以在生命周期图谱中按异常表现筛选案例。"),
     h("div", { style: "display:flex;flex-wrap:wrap;gap:0.6rem" },
       h("button", { type: "button", class: "more", onclick: () => writeState({ ...readState(), all: "1", k: 0 }, { push: true }) },
         `浏览全部 ${index.filter().length.toLocaleString()} 条`),
       h("button", { type: "button", class: "more", onclick: () => writeState({ ...readState(), view: "map" }, { push: true }) },
-        "打开生命周期因果图按模块溯因 →")));
+        "打开生命周期图谱 →")),
+    detailed != null && h("p", { class: "small-note" },
+      `图谱收录 ${cases.toLocaleString()} 条活跃故障，${graphs.toLocaleString()} 条已成图。`,
+      `精细图 ${detailed.toLocaleString()} 条，可逐步核对引文。基础图 ${basic.toLocaleString()} 条，展示编目中的原因与影响。`,
+      `另有 ${partial.toLocaleString()} 条字段不齐，可查原文。`,
+      stale > 0 && `原文更新后撤下旧精细图的 ${stale.toLocaleString()} 条已计入基础图或字段不齐。`));
 }
 
 // Newest first-seen first; undated entries (待定) go last, in catalog order.
@@ -422,6 +470,11 @@ function stampFor(e) {
   const c = e.confidence;
   if (!c || isTbd(c)) return h("span", { class: "stamp none" }, "置信度待定");
   return h("span", { class: `stamp ${c}`, title: CONF_NOTE[c] || "" }, c);
+}
+
+function graphStamp(doc) {
+  const state = GRAPH_STATE[doc?.lifecycle_state];
+  return state && h("span", { class: "stamp none graph-state", title: state.note }, state.label);
 }
 
 function summaryLines(summary) {
@@ -458,7 +511,8 @@ function hitNode(r, mode) {
     type: "button", class: "hit" + (r.neg ? " neg" : ""), "data-key": key,
     onclick: () => writeState({ ...readState(), e: key }, { push: true }),
   },
-  h("span", { class: "hit-head" }, h("span", { class: "acc" }, r.id), h("span", { class: "snake" }, r.name), stampFor(r)),
+  h("span", { class: "hit-head" }, h("span", { class: "acc" }, r.id), h("span", { class: "snake" }, r.name),
+    stampFor(r), graphStamp(doc)),
   r.title ? h("p", { class: "hit-title" }, r.title) : null,
   h("p", { class: "hit-summary" }, summaryLines(r.summary)),
   h("p", { class: "facts" }, facts));
@@ -469,7 +523,7 @@ function markCurrent(key) {
 }
 
 // ---------- entry sheet ----------
-async function renderSheet(key, mapData = null) {
+async function renderSheet(key, current, fromMap) {
   const sheet = $("#sheet");
   if (!key) {
     sheet.replaceChildren(h("div", { class: "sheet-empty" },
@@ -487,26 +541,13 @@ async function renderSheet(key, mapData = null) {
   try {
     d = await getJSON(`data/entry/${encodeURIComponent(repo)}/${encodeURIComponent(id)}.json`);
   } catch (err) {
+    if (!current()) return;
     sheet.replaceChildren(h("p", { class: "notice" }, `条目没能载入：${err.message}`));
     return;
   }
-  const curState = readState();
-  if (curState.e !== key) return;
-
-  const extraTop = [];
-  if (curState.view === "map" && causalMap) {
-    const mName = causalMap.MOD_MAP[causalMap.activeMod(curState)]?.name || "模块";
-    const cnt = mapData?.scopedRows?.length ?? 0;
-    extraTop.push(h("div", { class: "sheet-back-bar" },
-      h("button", {
-        type: "button", class: "link-btn", style: "font-weight:600;text-decoration:none",
-        onclick: () => writeState({ ...readState(), e: "" }, { push: true }),
-      }, `← 返回【${mName}】溯因分析面板（共 ${cnt} 条候选）`),
-      h("span", { class: "panel-sub" }, "左图已标出本条目的根因与暴露位置")
-    ));
-  }
-
-  sheet.replaceChildren(...extraTop, ...sheetNodes(d, row, curState));
+  if (!current() || readState().e !== key) return;
+  sheet.replaceChildren(...sheetNodes(d, row));
+  if (fromMap) sheet.focus({ preventScroll: true });
   if (matchMedia("(max-width: 960px)").matches) sheet.scrollIntoView({ block: "start" });
   sheet.scrollTop = 0;
 }
@@ -532,9 +573,9 @@ function citation(d) {
   return `${REPO_LABEL[d.repo]}编目 ${d.id} ${d.name}（${where}；${conf}）`;
 }
 
-function sheetNodes(d, row, curState = readState()) {
+function sheetNodes(d, row) {
   const y = d.yaml || {};
-  const canLocate = causalMap && docs[row]?.causal && docs[row].causal.kind !== "method";
+  const graph = "#id=" + encodeURIComponent(d.id);
   const nodes = [
     h("p", { class: "sheet-acc" }, d.id, h("small", {}, `${REPO_LABEL[d.repo]}编目`)),
     h("p", { class: "snake-line" }, h("code", {}, d.name)),
@@ -542,11 +583,16 @@ function sheetNodes(d, row, curState = readState()) {
     h("div", { class: "stamps" }, stampFor(d),
       d.status === "pending_audit" ? h("span", { class: "stamp pending" }, "待审计") : null,
       y.kind ? h("span", { class: "stamp none" }, y.kind) : null,
-      canLocate && curState.view !== "map" ? h("button", {
-        type: "button",
+      graphStamp(docs[row]),
+      docs[row]?.lifecycle ? h("a", {
+        href: "lifecycle.html" + graph,
         class: "locate-btn",
-        onclick: () => writeState({ ...readState(), ...causalMap.locateEntryState(row), e: `${d.repo}/${d.id}` }, { push: true }),
-      }, "在因果图中定位 →") : null),
+        onclick: ev => {
+          if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+          ev.preventDefault();
+          writeState({ ...readState(), view: "map", graph }, { push: true });
+        },
+      }, "在生命周期图谱中查看 →") : null),
   ];
   if (d.neg) nodes.push(h("p", { class: "banner" }, "负结果：它告诉你“这条路被否过”，不要当成可复用的故障模式引用。"));
   if (d.entry_type === "pointer") nodes.push(h("p", { class: "banner" }, "指针条目：指向其他记录的说明，不是独立故障，不能作为故障证据引用。顺着下面的关联条目找到真实条目。"));

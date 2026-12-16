@@ -4,6 +4,7 @@
 Reads the vendored catalog snapshot through fault_rag.parse — read-only, the same entries
 `fault-rag reindex` indexes — and writes:
 
+  lifecycle.html                 full catalog explorer and source-bound case graphs
   data/meta.json                 snapshot, counts, filter vocabularies, semantic-tier config
   data/docs.json                 one slim row per entry: what results, filters, lookup, related need
   data/bm25.json                 bigram BM25 postings (tokenize() below; mirrored in src/search.js)
@@ -37,7 +38,7 @@ sys.path.insert(0, ROOT)
 from fault_rag import parse as parse_mod                     # noqa: E402
 from fault_rag.index import BM25, bm25_text, expand_latin_tokens, mark_name_collisions   # noqa: E402
 from fault_rag.search import _entry_type, _full, _summary    # noqa: E402
-from topology.build_graph_data import enrich_site_docs        # noqa: E402
+from topology import lifecycle        # noqa: E402
 
 TOKENIZER = "bigram-v2"
 _LATIN_RE = re.compile(r"[a-z0-9][a-z0-9_.\-/#]*")
@@ -207,7 +208,7 @@ def main(argv=None):
 
     ys = [entry_yaml(e) for e in entries]
     docs_rows = [doc_row(e, y) for e, y in zip(entries, ys)]
-    causal_meta = enrich_site_docs(entries, docs_rows)
+    lifecycle_meta = lifecycle.build_site(out, docs_rows)
     write_json(os.path.join(data, "docs.json"), docs_rows)
     write_json(os.path.join(data, "bm25.json"), bm25_payload(entries))
     for e, y in zip(entries, ys):
@@ -251,7 +252,7 @@ def main(argv=None):
         },
         "tokenizer": TOKENIZER,
         "semantic": semantic,
-        "causal": causal_meta,
+        "lifecycle": lifecycle_meta,
     }
     write_json(os.path.join(data, "meta.json"), meta, pretty=True)
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
