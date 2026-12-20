@@ -1,0 +1,138 @@
+{
+  "id": "INF-1987",
+  "sha256": "95944c47df5ea08faaef52ba248cd76a10205025c64dd518322d671663b4427d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1987",
+    "nodes": [
+      [
+        "kv",
+        "MLA 外部 KV 池采用 TP=8/DCP=8/PCP=1 布局"
+      ],
+      [
+        "kv",
+        "键展开仅改写 head_or_tp_rank 与 pp_rank"
+      ],
+      [
+        "kv",
+        "group_tp_size=1 时 DCP0 键未展开到 DCP1-7"
+      ],
+      [
+        "schedule",
+        "调度器仅凭 DCP0 存在宣告全 rank 命中"
+      ],
+      [
+        "schedule",
+        "调度器按命中跳过 prefill"
+      ],
+      [
+        "kv",
+        "非 DCP0 分片 get 返回 -704，块未加载"
+      ],
+      [
+        "decode",
+        "请求按不完整的命中前缀继续解码"
+      ],
+      [
+        "metric",
+        "外部前缀缓存命中率虚高"
+      ],
+      [
+        "output",
+        "请求结果与未命中时不一致"
+      ],
+      [
+        "metric",
+        "仅加载侧记录 -704，索引侧无报错"
+      ],
+      [
+        "metric",
+        "对照调度器 exists 键集合与逐 rank get 结果"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "MLA 模型 + 外部 KV 池（AscendStore/Mooncake 一类）+ TP=8/DCP=8/PCP=1 的多分片键布局",
+        "cause.behavior",
+        "_expand_lookup_keys_by_rank 只重写 head_or_tp_rank 与 pp_rank"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "但 _expand_lookup_keys_by_rank() 只重写 head_or_tp_rank 与 pp_rank；MLA 的 get_group_tp_size(group_id)==1，本地 DCP0 worker 构造的键不会被扩展到 DCP1-7"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "本地 DCP0 worker 构造的键不会被扩展到 DCP1-7，于是调度器把 DCP0 的存在当成全 rank 命中"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "部分请求被判为命中却拿不到完整的 KV：调度器已经按“命中”跳过 prefill"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "调度器先宣告外部前缀缓存命中，随后非 DCP0 分片的 get 返回 -704；该块实际未加载"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.behavior",
+        "调度器已经按“命中”跳过 prefill，装载分片时却报 -704 取不到键",
+        "effect.detail",
+        "该块实际未加载，请求按命中前缀继续解码"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "随后非 DCP0 分片的 get 返回 -704；该块实际未加载，请求按命中前缀继续解码"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.behavior",
+        "部分请求被判为命中却拿不到完整的 KV：调度器已经按“命中”跳过 prefill，装载分片时却报 -704 取不到键，表现为命中率虚高"
+      ],
+      [
+        5,
+        8,
+        "表现",
+        "original.behavior",
+        "调度器已经按“命中”跳过 prefill，装载分片时却报 -704 取不到键，表现为命中率虚高、请求结果与未命中时不一致"
+      ],
+      [
+        5,
+        9,
+        "表现",
+        "original.behavior",
+        "装载分片时却报 -704 取不到键，表现为命中率虚高、请求结果与未命中时不一致，日志里只有加载侧的 -704，没有索引侧的报错。"
+      ],
+      [
+        3,
+        10,
+        "检测",
+        "mitigation.detect",
+        "在 prefix-cache 告警处同时记录 scheduler 的 exists 键集合与逐 rank get 结果，出现 hit 宣告后 -704 即命中该机制；对比键里 @dcpN 是否只出现 dcp0"
+      ]
+    ],
+    "limit": "仅记录上述 MLA 多分片布局下部分请求的假命中。误判不会造成键缺失，非 DCP0 键缺失时才可能出现 -704，跳过 prefill 与块未加载共同造成不完整前缀解码。编目时 issue 已关闭，未附修复 PR，按 DCP 维度补全键仅为作者建议。"
+  }
+}

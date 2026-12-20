@@ -1,0 +1,117 @@
+{
+  "id": "INF-1578",
+  "sha256": "730f4ee5e3e1f165bc9a6c888d45d7f895007786c5b0a14e0329c7ed32e000e1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1578",
+    "nodes": [
+      [
+        "kernel",
+        "regbase recompute 且 dv≤ubFactor"
+      ],
+      [
+        "kernel",
+        "FindNearestPower2(1) 返回 0"
+      ],
+      [
+        "kernel",
+        "basicBlockLoop 为零使归约循环跳过"
+      ],
+      [
+        "kernel",
+        "平方和未计算且 totalSumLocal 未赋值"
+      ],
+      [
+        "kernel",
+        "五处 RmsNorm 仍将该地址当平方和读取"
+      ],
+      [
+        "kernel",
+        "归一化分母算错"
+      ],
+      [
+        "kernel",
+        "c_kv 数值放大但算子返回成功"
+      ],
+      [
+        "gate",
+        "构造单块输入并与 numpy 独立计算结果比对"
+      ],
+      [
+        "kernel",
+        "补充单块归约并给 totalSumLocal 赋值"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "KvRmsNormRopeCache regbase recompute + dv 只占一个 UB 块（dk 超大、dv≤ubFactor 或 dv 恰整除 ubFactor）",
+        "cause.behavior",
+        "FindNearestPower2(1) 返回 0，dv≤ubFactor 时 basicBlockLoop=0"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "FindNearestPower2 对 value<=1 返回 0（同文件 243 行）。当 dv≤ubFactor（dv 一个 UB 块即可载入）时 basicBlockLoop==0，kernel 侧 ReduceSumBasicComputeVF 的 for(basicBlockIdx<basicBlockLoop) 循环一次都不进"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "循环一次都不进，循环体内的 DataCopyPad / CastPowVF / ReduceSum / UpdateCache 全部未执行，cacheBuffer 从未写入，totalSumLocal（类成员的默认构造 LocalTensor<float>）也从未赋值",
+        "cause.behavior",
+        "折叠循环不进入、Σx² 未算；totalSumLocal 保持默认构造"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "Σx² 未算；totalSumLocal 保持默认构造，五处 RmsNorm 仍取其地址。",
+        "original.mechanism",
+        "五处均无条件执行 totalSumLocal.GetPhyAddr() 并把该地址当平方和读入 1/sqrt(Σx²/dv+eps)"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "五处均无条件执行 totalSumLocal.GetPhyAddr() 并把该地址当平方和读入 1/sqrt(Σx²/dv+eps)",
+        "original.behavior",
+        "当 dk 很大而 dv 很小（dv 一个 UB 块就能装下）时，这个 RmsNorm 算子的归一化分母整体算错"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "这个 RmsNorm 算子的归一化分母整体算错：输出 c_kv 不是 x/sqrt(mean(x^2)+eps)*gamma，而是被放大约 200 多倍的另一组数，整张输出 1024 个元素没有一个对。算子照样返回成功、不报错",
+        "effect.detail",
+        "bf16、dk=32768/dv=512 实测 c_kv 1024/1024 元素错、放大约200多倍（max_rel 229.36）"
+      ],
+      [
+        6,
+        7,
+        "检测",
+        "mitigation.detect",
+        "构造 dk 超大 + dv 小（或 dv 恰整除 ubFactor）使 recompute 模板的 dv 只占一个 UB 块，dump c_kv 与 numpy 的 x/sqrt(mean(x^2)+eps)*gamma 比对"
+      ],
+      [
+        2,
+        8,
+        "修复",
+        "mitigation.fix",
+        "为 ReduceSumBasicComputeVF 增加 basicBlockLoop==0 的单块归约分支并给 totalSumLocal 赋值",
+        "original.mechanism",
+        "修复后 [1.3828,0.9219,-0.8047,0.2734]、max_abs 0.0039、0 个不匹配。"
+      ]
+    ],
+    "limit": "触发范围为 regbase recompute 且 dv≤ubFactor，含 dv==ubFactor。1024/1024 元素不匹配、放大约 200 多倍（max_rel 229.36）及修复后 max_abs 0.0039、0 个不匹配均来自 bf16、dk=32768、dv=512 的上板实测。编目时单块归约改动已有实测验证，未证实 PR 已合入。加固 foldPoint==0 隐式前置条件仅为建议。"
+  }
+}

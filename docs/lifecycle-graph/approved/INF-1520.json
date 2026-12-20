@@ -1,0 +1,151 @@
+{
+  "id": "INF-1520",
+  "sha256": "f5a2e714b56c29b833ec4fda5ced0a540d1c377af462da4fed2855657f3e9e4c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1520",
+    "nodes": [
+      [
+        "compiler",
+        "triton_experimental 后端编译 int64 运算"
+      ],
+      [
+        "compiler",
+        "TE 将 int64 常量、计算类型和指针无条件降为 int32"
+      ],
+      [
+        "compiler",
+        "掩码归约的 INT64 边界常量按低 32 位截成 0/-1"
+      ],
+      [
+        "kernel",
+        "全掩码行 amax 返回 0、amin 返回 -1"
+      ],
+      [
+        "kernel",
+        "全掩码行 argmax/argmin 索引差一"
+      ],
+      [
+        "kernel",
+        "带负值和部分掩码时非全掩码行也会错"
+      ],
+      [
+        "kernel",
+        "|x|≥2^31 的 int64 载荷静默回绕"
+      ],
+      [
+        "compiler",
+        "randint64 边界超 int32 时仍未豁免降型"
+      ],
+      [
+        "compiler",
+        "randint64 编译期 static_assert 失败"
+      ],
+      [
+        "kernel",
+        "randint64 运行期输出负值"
+      ],
+      [
+        "gate",
+        "用 default 对照 TE 的全掩码归约与大值载荷"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "triton_experimental 后端 + int64（masked amax/amin/argmax/argmin 的 identity 常量；或任何 |x|≥2^31 的 int64 载荷）；int32/float 与 default 后端不触发",
+        "cause.behavior",
+        "codegen 的 constant 与 triton_compute_type 把 int64 无条件降为 int32，INT64 边界常量按低 32 位截断成 0/-1，指针签名同时降为 *i32。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "codegen 的 constant 与 triton_compute_type 把 int64 无条件降为 int32，INT64 边界常量按低 32 位截断成 0/-1，指针签名同时降为 *i32。",
+        "original.mechanism",
+        "torch.masked.* 的 composite 分解为 where(mask, x, identity) + reduction，identity 取 torch.iinfo(int64) 边界"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "于是 INT64_MIN(0x8000…)→0、INT64_MAX(0x7FFF…)→-1，生成的 kernel 里出现 tl.full([1], -9223372036854775808, tl.int32)。",
+        "original.behavior",
+        "amax 全掩码行给 0、amin 给 -1、argmax/argmin 索引差一。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "于是 INT64_MIN(0x8000…)→0、INT64_MAX(0x7FFF…)→-1，生成的 kernel 里出现 tl.full([1], -9223372036854775808, tl.int32)。实测：全掩码行 amax 得 [[9],[0]]、amin 得 [[1],[-1]]，argmax/argmin off-by-one"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.mechanism",
+        "torch.masked.* 的 composite 分解为 where(mask, x, identity) + reduction，identity 取 torch.iinfo(int64) 边界",
+        "original.behavior",
+        "带负值和部分掩码时非全掩码行也会错。"
+      ],
+      [
+        1,
+        6,
+        "导致",
+        "original.mechanism",
+        "同机制第二腿是宽值载荷回绕（amax([[2^40+1,2^40+2]]) 返回 2）。",
+        "effect.detail",
+        "|x|≥2^31 的 int64 载荷回绕（2^40+1 得 2）；default/eager 正确。"
+      ],
+      [
+        1,
+        7,
+        "表现",
+        "original.mechanism",
+        "同一降型逻辑未豁免 randint64 的另一个出口：边界超 int32 时编译期 static_assert 失败，或运行期输出负值（min=-913248471）。"
+      ],
+      [
+        7,
+        8,
+        "表现",
+        "original.mechanism",
+        "边界超 int32 时编译期 static_assert 失败，或运行期输出负值（min=-913248471）。"
+      ],
+      [
+        7,
+        9,
+        "表现",
+        "original.mechanism",
+        "边界超 int32 时编译期 static_assert 失败，或运行期输出负值（min=-913248471）。"
+      ],
+      [
+        3,
+        10,
+        "检测",
+        "mitigation.detect",
+        "TE 后端编译 masked amax/amin/argmax/argmin 的 int64 用例，比对全掩码行 identity 与大值载荷；default 后端作对照"
+      ],
+      [
+        4,
+        10,
+        "检测",
+        "mitigation.detect",
+        "TE 后端编译 masked amax/amin/argmax/argmin 的 int64 用例，比对全掩码行 identity 与大值载荷；default 后端作对照"
+      ],
+      [
+        6,
+        10,
+        "检测",
+        "mitigation.detect",
+        "TE 后端编译 masked amax/amin/argmax/argmin 的 int64 用例，比对全掩码行 identity 与大值载荷；default 后端作对照"
+      ]
+    ],
+    "limit": "仅 TE 后端 int64 触发，int32/float 不触发，default/eager 对照正确。randint64 的编译失败与运行期负值为替代表现。编目时掩码归约 issue 已关闭，randint64 issue 仍开放。建议仅在 [-2^31, 2^31-1] 内降型，越界常量保持 tl.int64，并豁免该 kernel 的 *i64 指针降型；正文未给出实现 PR，未证实修复已合入。"
+  }
+}

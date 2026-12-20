@@ -1,0 +1,102 @@
+{
+  "id": "INF-0142",
+  "sha256": "7161527a33d59305e89bec7dc17952487ab821ec4350f88d347e3c7194969176",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0142",
+    "nodes": [
+      [
+        "kernel",
+        "pad_to_tile 使 ROW_MAJOR NHWC 每行带交错 W_pad"
+      ],
+      [
+        "kernel",
+        "全局快路径且 H*ceil32(W)==ceil32(H*W)"
+      ],
+      [
+        "kernel",
+        "fold 将全部 pad 并入 H 总量并丢失位置信息"
+      ],
+      [
+        "kernel",
+        "守卫仅校验数量并假设尾部填充而误放行"
+      ],
+      [
+        "kernel",
+        "RM reader 读前 H*W 页跨过交错 pad"
+      ],
+      [
+        "kernel",
+        "池化输出被静默缩放或结构错位"
+      ],
+      [
+        "kernel",
+        "[1,2,17,64] 全 1 输入均值由预期 1.0 变为 0.559"
+      ],
+      [
+        "forward",
+        "CNN 分类或 VLM 前端静默退化"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "NHWC 每 H 行携带一份 W_pad（交错非后缀）；#54410 守卫只校验 pad **数量**并**推断位置**（假设 pad 在真实行之后）。快路径 fold（`generic_pools.cpp:1110-1121`）把全部 pad 塌入 H 总量、NC=1",
+        "original.mechanism",
+        "两个不同输入产生 byte-identical canonical tensor spec——fold 处信息已丢失，reduce_op.cpp 层不可修。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "tt-metal + `global_avg_pool2d`/`avg_pool2d` 全局快路径 + `pad_to_tile` ROW_MAJOR 输入 + `H*ceil32(W)==ceil32(H*W)` 形状（软件 shape 选择即触发）",
+        "original.mechanism",
+        "快路径 fold（`generic_pools.cpp:1110-1121`）把全部 pad 塌入 H 总量、NC=1，谓词只剩 roundup 支"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "#54410 守卫只校验 pad **数量**并**推断位置**（假设 pad 在真实行之后）。快路径 fold（`generic_pools.cpp:1110-1121`）把全部 pad 塌入 H 总量、NC=1，谓词只剩 roundup 支",
+        "original.behavior",
+        "shape 只记录有多少 pad 不记录在哪，fold 后两种情形不可区分"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "#54410 守卫只校验 pad **数量**并**推断位置**（假设 pad 在真实行之后）。快路径 fold（`generic_pools.cpp:1110-1121`）把全部 pad 塌入 H 总量、NC=1，谓词只剩 roundup 支；reader（reader_unary_reduce_rm.cpp H 分支）读前 H*W 页跨过交错 pad。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "cause.behavior",
+        "RM reader 按逻辑行数读页、跨过交错 pad。",
+        "original.behavior",
+        "无 crash——pool 输出被静默缩放/结构错位（0.559 vs 1.0）"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "effect.detail",
+        "padded ROW_MAJOR 输入满足 H*ceil32(W)==ceil32(H*W) 时输出被静默缩放：[1,2,17,64] 全 1 输入期望均值 1.0 实得 0.559，最差偏差 44%；H≤64、W≤128 内 328 个组合命中，无报错。"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.behavior",
+        "无 crash——pool 输出被静默缩放/结构错位（0.559 vs 1.0）；CNN 分类/VLM 前端静默退化。"
+      ]
+    ],
+    "limit": "交错 W_pad、tt-metal 全局快路径和形状等式是共同前提。H≤64、W≤128 内记录了 328 个命中组合，未证明其他布局或非快路径受影响。编目时检测与修复均待定。"
+  }
+}

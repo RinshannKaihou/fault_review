@@ -1,0 +1,76 @@
+{
+  "id": "INF-2641",
+  "sha256": "ae957f35dc4a0a93f25c925f8fafe908d9913cf8323f1431ca4838c8b3064720",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2641",
+    "nodes": [
+      [
+        "config",
+        "hidden为128倍数但非256倍数"
+      ],
+      [
+        "kernel",
+        "runner原样传入紧凑scale行"
+      ],
+      [
+        "kernel",
+        "TMA描述符将scale行宽上取整至16的倍数"
+      ],
+      [
+        "kernel",
+        "非零位置token的scale读取错行"
+      ],
+      [
+        "kernel",
+        "MoE算子输出仅token 0正常，其余均超差"
+      ],
+      [
+        "kernel",
+        "手工补齐scale行后结果正确"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "于是 token t 的 scale 读在 t*roundup(H/16,16) 而非 t*H/16，恰好当 H%256!=0 时错位。",
+        "original.trigger_surface",
+        "hidden_size 是 128 倍数但非 256 倍数（128/384/640…）；B200 实测，tokens>0 才错。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "TMA-routed GEMM1 的 scale 描述符按行补齐到 16 个 scale factor，runner 却传紧凑 [T,H/16]，token t 读在 t*roundup(H/16,16)，H%256≠0 时错行。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "TMA-routed GEMM1 用 KernelParams.h L684-687 的 numSfsInK = ceilDiv(numSfsInK, 16) * 16 构造 scale 描述符，把每行补齐到 16 个 scale factor，于是 token t 的 scale 读在 t*roundup(H/16,16) 而非 t*H/16，恰好当 H%256!=0 时错位。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "TMA-routed GEMM1 的 scale 描述符按行补齐到 16 个 scale factor，runner 却传紧凑 [T,H/16]，token t 读在 t*roundup(H/16,16)，H%256≠0 时错行。",
+        "original.behavior",
+        "batch 里除第一个 token 外所有 token 的输出都与参考差得很远：约三分之二元素超差、最大绝对误差 3.7–5.1；第一个 token 完全正常，且数值确定、无 NaN/Inf，很容易被误判为个别样本问题。"
+      ],
+      [
+        3,
+        5,
+        "规避",
+        "original.mechanism",
+        "手工把 scale 行 padding 后结果正确，紧凑行错误，验证了假设。"
+      ]
+    ],
+    "limit": "错行需紧凑scale输入、TMA-routed GEMM1行对齐及上述hidden条件共同成立。实测为B200、NvFP4激活、Renormalize路由、SwiGLU、T=32、I=512、E=128、top-k 8，H=128/384时31/32个token错误，H=256/768/1024全部匹配。62–69%元素的匹配与超差口径在字段间冲突。手工补齐已验证有效，报告者提出的三条修复路线在编目时未见PR（未核实），无合入证据。"
+  }
+}

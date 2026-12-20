@@ -1,0 +1,100 @@
+{
+  "id": "INF-1533",
+  "sha256": "85c2adcdb9960fd8b79b38cd70db311476710229c0bdbc796412d0b4b045a0b1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1533",
+    "nodes": [
+      [
+        "kernel",
+        "arch22 常规内核收到 -1 索引且 paddingIdx=-1"
+      ],
+      [
+        "kernel",
+        "按 uint32 读取 -1 并零扩展为 4294967295"
+      ],
+      [
+        "kernel",
+        "与 uint64 哨兵不等，padding 过滤失效"
+      ],
+      [
+        "kernel",
+        "atomic add 偏移约2^32×embeddingDim越界写GM"
+      ],
+      [
+        "runtime",
+        "两段接口均返回 0，stream 同步才报 507057"
+      ],
+      [
+        "kernel",
+        "梯度输出 out 被清零"
+      ],
+      [
+        "metric",
+        "设备日志报 MTE 546、Vector Core 0x31"
+      ],
+      [
+        "gate",
+        "用 -1 索引用例强制同步并读回 out"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Ascend910_93 + CANN 9.2.0 + aclnnEmbeddingDenseBackward 的 arch22 常规内核（embeddingDim>512、tilingKey=0）+ indices 含负值 + paddingIdx=-1",
+        "cause.behavior",
+        "arch22 内核按 uint32 读 indices、按 uint64 比 paddingIdx：-1 变成 4294967295"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "int32 的 -1 零扩展为 4294967295，与 padding 哨兵 (uint64_t)(-1)=0xFFFFFFFFFFFFFFFF 恒不相等，负索引因此不被过滤"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "负索引因此不被过滤，直接以约 2^32×embeddingDim 的偏移参与 atomic add 越界访问 GM。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "GetWorkspaceSize 和 Execute 都返回成功，看上去一切正常；直到 stream 同步才报 507057 设备异常，输出被清成 0。也就是说 host 侧完全没有拦住负索引，越界的 atomic add 已经打到 GM 上。",
+        "original.mechanism",
+        "第一段与第二段均返回 0，stream 同步返回 507057（ACL_ERROR_RT_SUSPECT_REMOTE_ERROR）"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "直到 stream 同步才报 507057 设备异常，输出被清成 0。也就是说 host 侧完全没有拦住负索引，越界的 atomic add 已经打到 GM 上。"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.mechanism",
+        "indices={-1,-1}、paddingIdx=-1 时（含预置 NaN 的一组）第一段与第二段均返回 0，stream 同步返回 507057（ACL_ERROR_RT_SUSPECT_REMOTE_ERROR），out 被清 0，设备日志报 ProcLogicCqReport task exception、MTE errorCode=546、Vector Core retCode=0x31。",
+        "original.behavior",
+        "直到 stream 同步才报 507057 设备异常，输出被清成 0。也就是说 host 侧完全没有拦住负索引，越界的 atomic add 已经打到 GM 上。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "用 indices 含 -1 且 paddingIdx=-1 的用例跑完两段式接口后强制 stream 同步并读回 out；只看 GetWorkspaceSize/Execute 返回值会判成成功。"
+      ]
+    ],
+    "limit": "适用环境为 Ascend910_93、CANN 9.2.0、ops-nn master 1e0c064，arch22 常规内核选择条件为 embeddingDim>512、tilingKey=0。触发面列出负索引且 paddingIdx=-1，实测为 grad[2,1024]=1、indices={-1,-1}、numWeights=4，未验证其他负值。合法索引和 paddingIdx=3 生效的两组正常。determinist/small_dim 仅确认使用有符号读取。编目时 issue 6306 仍 open，仅建议索引改用 __gm__ int*、paddingIdx 按有符号 int64 比较，未给修复 PR。"
+  }
+}

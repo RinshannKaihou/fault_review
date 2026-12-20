@@ -1,0 +1,111 @@
+{
+  "id": "TRN-0750",
+  "sha256": "eae754db432209215eed9ed8f8c2a2b2108921ad6b065be868324964e6b433a2",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0750",
+    "nodes": [
+      [
+        "config",
+        "开启 Clip-Cov 策略训练"
+      ],
+      [
+        "config",
+        "改变微批大小或梯度累积切分"
+      ],
+      [
+        "loss",
+        "randperm 选点未固定种子"
+      ],
+      [
+        "loss",
+        "逐微批计算协方差统计与配额且各保底 1"
+      ],
+      [
+        "loss",
+        "统计均值与总配额随切分改变"
+      ],
+      [
+        "loss",
+        "ratio=0.0002 过裁、0.05 欠裁"
+      ],
+      [
+        "metric",
+        "同一份数据的训练结果随微批切分变化"
+      ],
+      [
+        "metric",
+        "相同配置重跑训练结果不同"
+      ],
+      [
+        "metric",
+        "固定同一小批改变微批大小比对 pg_clipfrac 与 pg_loss"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "verl actor.policy_loss.loss_mode=\"clip_cov\"（DAPO 风格 Clip-Cov）",
+        "original.behavior",
+        "且因为选点用未固定种子的 randperm，同样配置重跑两次结果也不同"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "compute_policy_loss_clip_cov 在到达函数的张量上直接算协方差统计与裁剪配额",
+        "cause.behavior",
+        "协方差统计与 clip 配额都按到达 loss 函数的 microbatch 张量计算，配额 max(int(ratio*n_mb),1) 每微批各保底 1"
+      ],
+      [
+        1,
+        4,
+        "触发",
+        "original.mechanism",
+        "在梯度累积下每个 microbatch 单独调用一次，于是同一 optimizer minibatch 切成不同数量的 microbatch 会同时改变配额（每个微批保底 1，切得越碎总配额越大）和参与统计的均值（按微批而非全批）",
+        "original.trigger_surface",
+        "ppo_micro_batch_size > 1 或改变梯度累积切分"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "在梯度累积下每个 microbatch 单独调用一次，于是同一 optimizer minibatch 切成不同数量的 microbatch 会同时改变配额（每个微批保底 1，切得越碎总配额越大）和参与统计的均值（按微批而非全批）"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "clip_cov_ratio=0.0002（上游默认）时全批裁 1 vs 8 微批各裁 1 共 8，pg_clipfrac 0.000977 vs 0.007812（约 8 倍过裁），pg_loss +0.001451 vs -0.005974（符号翻转）；ratio=0.05 时配额 51 vs 8×6=48（欠裁），pg_loss -0.005124 vs +0.005173。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "小 ratio 下切得越碎裁得越多，pg_clipfrac 成倍上升、pg_loss 甚至变号；大 ratio 下又变成欠裁。同一份数据的训练结果因此取决于并行/显存配置"
+      ],
+      [
+        2,
+        7,
+        "导致",
+        "original.behavior",
+        "且因为选点用未固定种子的 randperm，同样配置重跑两次结果也不同"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "固定同一 minibatch，改变 ppo_micro_batch_size 后比对 pg_clipfrac 与 pg_loss；两者应一致"
+      ]
+    ],
+    "limit": "数值复现限 CPU-only、B=16 序列 × T=64 token、全部有效、vanilla PPO 的 ratio 置 1 不裁剪，对比全批与 8 微批。PR #8635 编目时仍 open，将统计、配额与选点移至 optimizer minibatch 仅为修复建议，未证实已合入。"
+  }
+}

@@ -1,14 +1,14 @@
 # 全链路生命周期 · 故障传播图谱
 
-[全库编目分布](index.html#kind=catalog)　·　[基础图](index.html#state=basic)　·　[精细流向](index.html#kind=all)　·　[回到长上下文案例](index.html#id=INF-1212&e=2)　·　[查看跨领域关系](index.html#cross=1)　·　[只看仍有疑问的关系](index.html#kind=possible)
+[从一张分支图开始](index.html#id=INF-0006)　·　[对照基础图](index.html#id=INF-0006&layer=basic)　·　[全库编目分布](index.html#kind=catalog)　·　[精细流向](index.html#kind=all)　·　[查看跨领域关系](index.html#cross=1)　·　[只看可能的后果](index.html#kind=possible)
 
 直接用浏览器打开 `index.html`。图、筛选、引文和导出均可离线使用。完整 YAML 和构建说明使用仓库内的相对路径，上游论文和 issue 链接需要联网。
 
 ## 从现象找案例
 
 1. 打开[编目分布](index.html#kind=catalog)，先在右列选影响对象，如“输出内容”。左列会显示这些记录涉及哪些原因子系统。再选“解码/采样”，即可查看[两个标签同时出现的案例](index.html#kind=catalog&cause=解码%2F采样&effect=输出内容)。点击标签可取消选择。
-2. 选择一条基础图，左侧看编目原因和实现位置，右侧看影响原文。两侧的虚线只表示同条记录。没有明确对应模块的对象继续使用编目标签。点“同原因”或“同影响”会从整个编目查找同类记录。
-3. 如果有精细图，默认打开带引文的传播路径。点“对照基础图”能在同一条记录上切换两种读法。
+2. 点一条案例，沿精细图看触发条件、状态变化和影响。点箭头上的关系词，核对支持这一步的原文。
+3. 点“对照基础图”，左侧看编目原因和实现位置，右侧看影响原文。两侧的虚线只表示同条记录。没有明确对应模块的对象继续使用编目标签。点“同原因”或“同影响”会从整个编目查找同类记录。
 
 ## 沿精细图的一条路径看证据
 
@@ -25,17 +25,31 @@
 
 | 可用的最详细视图 | 该快照的数量 | 展示内容 | 参与精细流向 |
 |---|---:|---|---|
-| [基础图](index.html#state=basic) | 3,599 | 原因、影响原文和可定位的模块 | 否 |
-| [精细图](index.html#state=ready) | 101 | 基础图、逐条关系、引文和适用范围 | 是 |
-| [字段不齐](index.html#state=partial) | 1 | 保留已有标签和原文，明确标记缺项 | 否 |
+| [精细图](index.html#state=ready) | 3,701 | 基础图、逐条关系、引文和适用范围 | 是 |
+| [仅基础图](index.html#state=basic) | 0 | 原因、影响原文和可定位的模块 | 否 |
+| [字段不齐](index.html#state=partial) | 0 | 保留已有标签和原文，明确标记缺项 | 否 |
 
-全部记录都有编目视图。两侧说明完整的记录共 3,700 条。精细图的 444 条关系对应 564 处原文引用。以当前构建的“构建说明”和 `python3 topology/lifecycle.py --status` 为准。精细图引用的源文件如有更新，旧关系立即撤下，使用新基础图或缺项视图。此时可以用 [精细图已过期](index.html#state=stale) 检查，计数不重复相加。
+3,701 张精细图包含 26,137 个状态、23,361 条关系和 30,666 处原文引用。[有分支的案例](index.html#branch=1)共 2,564 条，同一状态有至少两条指向后续状态的非处置关系。[跨领域案例](index.html#cross=1)共 3,142 条。两个集合有重叠。证据只支持单一路径的案例保留原有路径。
+
+每条记录仍可对照基础图。其中 3,700 条的原因与影响两侧说明完整，另 1 条的基础图保留缺项提示，精细图可由其他原文支撑。源文件更新后，构建时会撤下旧关系，改用新基础图或缺项视图。可用[精细图已过期](index.html#state=stale)检查这部分记录。页面的“构建说明”和 `python3 topology/lifecycle.py --status` 给出当前快照的计数。
 
 编目分布在同一标签内按案例去重，每列以本列最大值为基准。同一条记录可以带多个标签。多个影响对象之间不推断先后。模块筛选匹配基础图的明确映射以及精细图的节点。“有分支”只查精细图。
 
 精细流向按相邻两个状态所属领域汇总。带宽代表关系数量，案例按编号去重。传播包含触发、导致、表现。可能单列未确定关系。检测、规避、修复从问题指向措施。列表每页显示 40 条，导出和带回站内检索使用全部匹配编号。
 
 每个案例有独立的节点空间。同一模块在不同案例中出现，不会自动跨案例连接。原始影响对象保留编目顺序。JSON 导出保存当前范围的记录和 `matched` 命中关系，索引从 0 开始。
+
+## 这批精细图如何复核
+
+本次保留已有的 101 张精细图，对新增的 3,600 份候选逐条做语义评审。评审使用 `gpt-6.3-astra` 的 high 推理强度，先审查风险提示命中的 872 条。每次复审都开独立会话，只提供编目字段、待审图和抽取规范，评审看不到上一轮的结论。部分修订与复审使用同一模型。
+
+| 首轮结果 | 条数 | 后续处理 |
+|---|---:|---|
+| 通过 | 1,130 | 按生成来源、编目和风险分组抽检 68 条。6 条退回，扩大复核同组其余 786 条，再退回 72 条 |
+| 需要修订 | 2,468 | 逐条修订并复审，首轮修订后 2,336 条通过，132 条继续核对 |
+| 材料有歧义 | 2 | 对照来源收窄结论，重新送审 |
+
+最终录用的 3,600 张新图中，2,548 张经过修订，1,052 张保留初稿。复核关注触发条件、并列分支、数值范围、模块归属，以及检测、临时规避与已合入修复的区别。录用时把评审结果与具体图稿及来源摘要对应，防止换稿后沿用旧结论。语义评审依据编目快照，不能替代故障复现。
 
 ## 一条图怎样产生
 
@@ -56,11 +70,11 @@ python3 topology/lifecycle.py --check
 python3 topology/kimi_lifecycle.py --status
 ```
 
-Kimi 的 `--status` 显示已录用的精细图、待复核候选和隔离记录。`eligible` 表示可选的精细化范围，不代表需要执行的任务。最新批次只表示历史日志。未看到结束记录时显示 `unconfirmed`。
+Kimi 的 `--status` 显示已录用的精细图、待复核候选和隔离记录。`eligible` 包括尚未写入结果的在途案例。`latest_run` 显示最近一轮的模型、并行数、已处理数量和停止原因。调度进程持有本地文件锁时显示 `running` 或 `draining`，并列出 `in_flight`。无锁且缺少结束记录时显示 `unconfirmed`。
 
 ### 按需精细化
 
-适合精细化的记录包括多个条件共同作用、不同配置有不同结果、检测或修复需要单独核实的案例。可在页面只看“基础图”，再选模块、原因和影响，导出 JSON。下列命令只做本地预览。把 `SELECTION` 设为导出文件路径，或把 `ENTRY_ID` 设为单个待处理编号。
+快照更新后，可先筛选“基础图”“字段不齐”或“精细图已过期”，再选模块、原因和影响，导出 JSON。没有匹配记录的选项会变灰，之前保存的同类筛选链接会显示空结果。下列命令只做本地预览。把 `SELECTION` 设为导出文件路径，或把 `ENTRY_ID` 设为单个待处理编号。
 
 ```sh
 python3 topology/kimi_lifecycle.py --selection "$SELECTION" --limit 5
@@ -71,7 +85,7 @@ python3 topology/kimi_lifecycle.py --ids "$ENTRY_ID"
 
 ### 复用 Kimi Code 订阅
 
-使用已通过会员登录的 [Kimi Code CLI](https://www.kimi.com/code/docs/kimi-code-cli/guides/getting-started)，本次接入版本为 2.5.3。`kimi provider list` 查看本地配置。本适配器显式选择普通版 `kimi-code/k3.1-pro`，需要当前会员计划支持。也可用 `--model` 指定已有的其他 `kimi-code/` 别名。脚本禁用 highspeed，思考强度沿用本机配置。既有结果保留生成时的模型名。
+使用已通过会员登录的 [Kimi Code CLI](https://www.kimi.com/code/docs/kimi-code-cli/guides/getting-started)，已在 2.5.3 和 2.8.1 上使用。`kimi provider list` 查看本地配置。本适配器显式选择普通版 `kimi-code/k3.1-pro`，需要当前会员计划支持。也可用 `--model` 指定已有的其他 `kimi-code/` 别名。脚本禁用 highspeed，思考强度沿用本机配置。既有结果保留生成时的模型名。
 
 ```sh
 python3 topology/kimi_lifecycle.py --ids "$ENTRY_ID" --run
@@ -79,7 +93,22 @@ python3 topology/kimi_lifecycle.py --ids "$ENTRY_ID" --run
 
 只有 `--run` 会使用订阅。它在空临时目录中通过[非交互模式](https://www.kimi.com/code/docs/kimi-code-cli/reference/kimi-command.html)调用官方 CLI，使用[禁用工具的独立 Agent](https://www.kimi.com/code/docs/kimi-code-cli/customization/agents.html)。每次只传当前条目的标题、原因、影响、措施、相关原始字段与标签。CLI 自身按官方行为保存会话。仓库脚本不读取登录密钥，不记录提示词或模型思考内容。
 
-默认按条串行保存，每 20 条汇总一次。显式指定 `--all-pending --run` 会尝试精细化所有剩余记录，可能大量消耗订阅额度，日常刷新无需运行。遇到额度、限流、鉴权或未知 CLI 错误会停止，不切换服务。再次执行会跳过当前版本已成图、已有合格候选或已隔离的条目。`data/lifecycle/kimi_runs/` 存进度，`candidates/` 存已通过结构检查的候选，`rejected/` 存未通过检查的图。以上目录均在本机 `data/lifecycle/` 下，不进入站点或 Git。一次试跑的用时无法保证整库的额度或耗时。
+### 并行处理和停止
+
+默认串行。`--workers` 支持 1–5 路并行，任一请求完成后立即保存并补位，每 20 条汇总一次。同一工作目录只允许一个 Kimi 批处理进程。全量运行会消耗订阅额度，日常构建无需运行。以下命令可以在项目根目录分别执行。
+
+```sh
+# 全部剩余条目，指定普通版并要求本机思考强度为 max
+python3 topology/kimi_lifecycle.py --all-pending --model kimi-code/k3.1-pro --require-max --workers 5 --run
+
+# 从另一终端查看进度或停止派发
+python3 topology/kimi_lifecycle.py --status
+python3 topology/kimi_lifecycle.py --stop
+```
+
+`--require-max` 需要 Python 3.11+，启动时和每次请求前检查本机 `~/.kimi-code/config.toml` 中的会员模型映射和思考强度，不修改全局设置。配置变化、额度耗尽、限流、鉴权失败、超时或未知 CLI 错误均会停止派发，允许已发出的请求收尾，不切换服务。再次执行会跳过当前版本已有精细图、合格候选或隔离记录的条目。请先看停止原因再决定是否续跑。
+
+`data/lifecycle/kimi_runs/` 存进度，`candidates/` 存通过结构检查的候选，`rejected/` 存未通过检查的图。可识别但无法解析的图仅记错误码和条目元数据。以上目录均在本机 `data/lifecycle/` 下，不进入站点或 Git。抽取结束后仍需复核和录用。
 
 ### 复核与录用
 
@@ -90,7 +119,7 @@ python3 topology/lifecycle.py
 python3 topology/lifecycle.py --check
 ```
 
-`ENTRY_ID` 是要复核的完整编号。省略复核命令的编号可查看所有本机候选。先看风险提示，再逐条检查模块、因果和条件分支，核对规避与已合入修复的区别。`--accept` 支持多个已核对的编号，会重读来源、验证摘要和引文。隔离条目可在本机修正为合法的候选后重新导入。可选严格检查 `--status --require-complete` 在存在缺项时返回非零，当前快照有 1 条缺项。`--status --require-detailed` 则要求所有案例都有精细图。混合模式正常构建不要求通过这两项。
+`ENTRY_ID` 是要复核的完整编号。省略复核命令的编号可查看所有本机候选。先看风险提示，再逐条检查模块、因果和条件分支，核对规避与已合入修复的区别。`--accept` 支持多个已核对的编号，会重读来源、验证摘要和引文。隔离条目可在本机修正为合法的候选后重新导入。可选严格检查 `--status --require-complete` 要求每条至少有完整的基础图或经复核的精细图。`--status --require-detailed` 要求所有案例都有精细图。混合模式正常构建不要求通过这两项。
 
 也可以通过 `python3 topology/lifecycle_batch.py --prepare --limit 10` 导出每行一个独立请求。用 `--import answers.jsonl` 导入带 `id`、`sha256`、`model`、`graph` 的 JSONL，`graph` 遵循抽取约定。另有显式 `--run --model NAME --limit N` 的网关入口，使用 `JUDGE_API_URL` 和 `JUDGE_API_KEY`。这个入口独立于订阅 CLI，默认关闭。
 

@@ -1,0 +1,142 @@
+{
+  "id": "INF-0253",
+  "sha256": "f4d1aeccab696817a733dc3bcf20c103b25bd41e763855c42a77a6e8a3774a84",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0253",
+    "nodes": [
+      [
+        "kernel",
+        "interleaved 分布式 layernorm 遇 mean≫std 激活"
+      ],
+      [
+        "kernel",
+        "统计输入经 bf16 舍入"
+      ],
+      [
+        "kernel",
+        "E[x²]−E[x]² 相减发生灾难性相消"
+      ],
+      [
+        "kernel",
+        "默认配置中间 tile 存为 bf16"
+      ],
+      [
+        "kernel",
+        "默认配置下 σ≲μ/7 即超 10% 方差误差"
+      ],
+      [
+        "kernel",
+        "默认配置下 σ≲μ/23 时方差塌缩为 0"
+      ],
+      [
+        "kernel",
+        "默认 eps=1e-12 时输出达 ±10⁶ 量级"
+      ],
+      [
+        "kernel",
+        "fp32_dest_acc_en 时方差可为负"
+      ],
+      [
+        "kernel",
+        "负方差时整行 NaN"
+      ],
+      [
+        "forward",
+        "下游 norm/residual 的 fp32 统计消费者受污染"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "tt-metal + `layer_norm_pre/post_all_gather`（interleaved 非 sharded 路径）+ bf16 默认统计 + mean≫std 激活",
+        "original.mechanism",
+        "E[x²] 与 E[x]² 各携 μ²·2⁻⁹ 绝对舍入误差 → 方差相对误差 ≈ (μ/σ)²·2⁻⁸。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "分布式 layernorm 默认路径按 E[x²]−E[x]² 计算方差，统计默认 bf16、中间 tile 也存 bf16；fp32_dest_acc_en 时 stats 输入仍经 bf16 舍入，相减发生灾难性相消。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "E[x²] 与 E[x]² 各携 μ²·2⁻⁹ 绝对舍入误差 → 方差相对误差 ≈ (μ/σ)²·2⁻⁸。",
+        "effect.detail",
+        "σ≲μ/7 即超 10% 方差误差，与 eps 无关"
+      ],
+      [
+        3,
+        4,
+        "触发",
+        "cause.behavior",
+        "分布式 layernorm 默认路径按 E[x²]−E[x]² 计算方差，统计默认 bf16、中间 tile 也存 bf16",
+        "effect.detail",
+        "σ≲μ/7 即超 10% 方差误差，与 eps 无关"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "effect.detail",
+        "interleaved 路径下 mean≫std 激活（σ≲μ/23）方差塌缩为 0",
+        "cause.behavior",
+        "相减发生灾难性相消。"
+      ],
+      [
+        3,
+        5,
+        "触发",
+        "cause.behavior",
+        "分布式 layernorm 默认路径按 E[x²]−E[x]² 计算方差，统计默认 bf16、中间 tile 也存 bf16",
+        "effect.detail",
+        "interleaved 路径下 mean≫std 激活（σ≲μ/23）方差塌缩为 0"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "方差塌缩为 0，输出 ±10⁶ 量级"
+      ],
+      [
+        2,
+        7,
+        "可能",
+        "cause.behavior",
+        "fp32_dest_acc_en 时 stats 输入仍经 bf16 舍入，相减发生灾难性相消。",
+        "effect.detail",
+        "fp32_dest_acc_en 时方差可为负，整行 NaN"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "effect.detail",
+        "fp32_dest_acc_en 时方差可为负，整行 NaN"
+      ],
+      [
+        6,
+        9,
+        "导致",
+        "original.behavior",
+        "**静默输出 ±10⁶ 量级垃圾或 NaN**；fp32 stats 消费者（下游 norm/residual）连锁污染。"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.behavior",
+        "**静默输出 ±10⁶ 量级垃圾或 NaN**；fp32 stats 消费者（下游 norm/residual）连锁污染。"
+      ]
+    ],
+    "limit": "仅分析 interleaved 非 sharded 分布式 layernorm 的非 Welford 路径，需 mean≫std 激活与 bf16 统计舍入共同成立。默认配置中间 tile 为 bf16，fp32_dest_acc_en=True 时中间为 fp32。方差误差与塌缩不依赖 eps，±10⁶ 输出量级对应默认 eps=1e-12。数值来自无设备的最优情形算术模拟，未做设备复现。sharded 内核未分析，分布式 RMSNorm 与单设备融合路径不受影响，未提供已合入修复证据。"
+  }
+}

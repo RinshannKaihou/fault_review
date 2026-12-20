@@ -1,0 +1,94 @@
+{
+  "id": "TRN-0036",
+  "sha256": "02d8e6e7442dc261b5a3c39d72845c9aa8c74ed726c7e41b0ca19fd720c16d4d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0036",
+    "nodes": [
+      [
+        "config",
+        "同时启用梯度检查点与 AutoTP 图改写"
+      ],
+      [
+        "runtime",
+        "TP 层关闭模块级集合通信"
+      ],
+      [
+        "compiler",
+        "图改写仅遍历顶层图"
+      ],
+      [
+        "compiler",
+        "检查点子图内缺失两级集合通信"
+      ],
+      [
+        "forward",
+        "行并行矩阵乘输出保留部分和"
+      ],
+      [
+        "forward",
+        "前向结果静默错误"
+      ],
+      [
+        "grad",
+        "梯度结果静默错误"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "DeepSpeed AutoTP compile pass 先给每个注入的 `TensorParallel_Layer` 关掉模块级 collective（`defer_collectives_to_compiler=True`），承诺由图 pass 补 graph 级替换"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "`pass_insert_tp_collectives` 只走 `gm.graph.nodes` 顶层，**不下降进** activation checkpointing 被 Dynamo 提升出的子 `GraphModule`"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "AutoTP 关掉 TP 层的模块级 collective 交由图 pass 补插，但该 pass 只遍历顶层图，不进入 activation checkpointing 提升出的子图，row-parallel 输出保持部分和。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "`pass_insert_tp_collectives` 只走 `gm.graph.nodes` 顶层，**不下降进** activation checkpointing 被 Dynamo 提升出的子 `GraphModule`——检查点区域内既没有模块级也没有图级 collective"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "检查点区域内既没有模块级也没有图级 collective，row-parallel matmul 输出保持 partial sum。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "检查点区域内既没有模块级也没有图级 collective，row-parallel matmul 输出保持 partial sum。",
+        "original.behavior",
+        "`model.gradient_checkpointing_enable()` + `\"passes\":[\"autotp\"]` 组合下静默错前向、错梯度、exit 0"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "检查点区域内既没有模块级也没有图级 collective，row-parallel matmul 输出保持 partial sum。",
+        "original.behavior",
+        "`model.gradient_checkpointing_enable()` + `\"passes\":[\"autotp\"]` 组合下静默错前向、错梯度、exit 0"
+      ]
+    ],
+    "limit": "两级集合通信同时缺失以模块级通信已关闭且图改写漏遍历检查点子图为共同前提。0/14 插入仅见于 2×H200 的 HF Llama 实测，检查点块外仍可能插入集合通信。原文未说明梯度错误的具体传播步骤。"
+  }
+}

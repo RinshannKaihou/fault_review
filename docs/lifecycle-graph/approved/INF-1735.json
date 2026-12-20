@@ -1,0 +1,109 @@
+{
+  "id": "INF-1735",
+  "sha256": "02e04b650a89aa0a0193d7e3e4f9084cf31cdb9677623200027011008b257ae9",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1735",
+    "nodes": [
+      [
+        "kernel",
+        "int64 操作数超过 2^24 且使用 trunc/floor 除法"
+      ],
+      [
+        "kernel",
+        "NPU eager 内部转 fp32 做除法再转回 int64"
+      ],
+      [
+        "kernel",
+        "fp32 尾数仅 24 位使大整数输入被舍入"
+      ],
+      [
+        "kernel",
+        "商随机偏差几个整数且无报错"
+      ],
+      [
+        "kernel",
+        "商用于下标等计算时 gather/scatter 取错位置"
+      ],
+      [
+        "gate",
+        "inductor 用例 test_div7_npu 失败"
+      ],
+      [
+        "gate",
+        "小值测试往往漏检商偏差"
+      ],
+      [
+        "gate",
+        "大整数 trunc/floor 除法与 CPU 逐元素比较"
+      ],
+      [
+        "kernel",
+        "用 fp64 或整数安全路径自行实现带舍入模式的整除"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "int64 张量 + rounding_mode=trunc/floor 的 torch.div，操作数超过 2^24（示例 2^32~2^40）",
+        "original.mechanism",
+        "aten::div.Tensor_mode 在 NPU eager 上的整数除实现内部把 int64 操作数 cast 成 f32 做除法，再 cast 回 int64。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "内部把 int64 操作数 cast 成 f32 做除法，再 cast 回 int64。f32 尾数只有 24 位，取 2^32~2^40 的整数时输入本身已被舍入，商随之偏移。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "f32 尾数只有 24 位，取 2^32~2^40 的整数时输入本身已被舍入，商随之偏移。",
+        "original.behavior",
+        "返回 dtype 仍是 int64、形状正确、无报错，但大数值区间的商随机地差几个整数"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "用它算下标、步数、分块边界时后续 gather/scatter 取到错误位置"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "约 18% 元素与 CPU torch.div 不等，(result.cpu()==cpu_ref).all() 为 False；rounding_mode=\"floor\" 同样受影响，且 test/inductor/test_torchinductor.py::NPUTests::test_div7_npu 亦因此失败。"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.behavior",
+        "大数值区间的商随机地差几个整数；与 CPU 结果逐元素比较有约六分之一不同。用它算下标、步数、分块边界时后续 gather/scatter 取到错误位置，且在小值上测试往往看不出问题。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "int64 大值（>2^24，取到 2^32 以上）做 trunc/floor div 后与 CPU 逐元素比较"
+      ],
+      [
+        1,
+        8,
+        "规避",
+        "mitigation.fix",
+        "规避：改用 fp64 或整数安全路径自行实现带 rounding_mode 的整除"
+      ]
+    ],
+    "limit": "约 18% 的元素与 CPU 不一致仅为所报 torch-npu v2.7.1-26.0.0 / Ascend 910B 上 trunc 的复现结果，a=torch.randint(2**32, 2**40, [100,100])、b=torch.randint(-10,-1,[100,100])。floor 同样受影响，未单独报告比例。操作数超过 2^24 不代表每次都会出错。编目时 issue 仍为 open，修复待定。"
+  }
+}

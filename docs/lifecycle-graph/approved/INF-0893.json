@@ -1,0 +1,115 @@
+{
+  "id": "INF-0893",
+  "sha256": "84c2b2191bf1f19d01070948366f0febb8243c34df60830e5d993ff433258f88",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0893",
+    "nodes": [
+      [
+        "schedule",
+        "Qwen3-VL+EAGLE3首个batch>1的draft-extend"
+      ],
+      [
+        "forward",
+        "前缀越过 prompt，切片为空并进入 fallback"
+      ],
+      [
+        "forward",
+        "fallback 按 decode 每请求仅产一个位置"
+      ],
+      [
+        "forward",
+        "每请求需 extend_seq_len 个位置"
+      ],
+      [
+        "forward",
+        "mRoPE 仅有 batch_size 个位置，少于前向 token 数"
+      ],
+      [
+        "kernel",
+        "fused Triton rotary 索引越过位置张量末端"
+      ],
+      [
+        "kernel",
+        "fused Triton mRoPE 非法访存崩溃"
+      ],
+      [
+        "kernel",
+        "forward_native 报形状不匹配"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "`mm_input.mrope_positions` 仅跨原始 prompt；draft-extend 时 `prepare_for_extend_to_fill_draft_kvcache` 设 `prefix_lens = seq_lens`（已越过 prompt）→prompt 切片为空→fallback 运行；",
+        "original.trigger_surface",
+        "SGLang；多模态（Qwen3-VL）+ EAGLE3 推测解码 + draft-extend batch>1"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "prompt 切片为空→fallback 运行；fallback 调 decode-shaped `_expand_mrope_from_input` 返回单 position，但 extend 需 `extend_seq_len` 个。",
+        "cause.behavior",
+        "多模态 extend 分支的 fallback 调用 decode 形状的 _expand_mrope_from_input，每请求只产 1 个 position，而 draft-extend 需要 extend_seq_len 个。"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "Qwen3-VL target + EAGLE3 draft 在首个携带非平凡 batch 的 draft-extend 崩溃。",
+        "cause.behavior",
+        "每请求只产 1 个 position，而 draft-extend 需要 extend_seq_len 个。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "cause.behavior",
+        "多模态 extend 分支的 fallback 调用 decode 形状的 _expand_mrope_from_input，每请求只产 1 个 position，而 draft-extend 需要 extend_seq_len 个。",
+        "original.mechanism",
+        "`ForwardBatch._compute_mrope_positions` 为 forward pass 有 `sum(extend_lens) = batch_size * num_draft_tokens` token 的 draft-extend 产 `batch_size` 个 mRoPE position"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "fallback 调 decode-shaped `_expand_mrope_from_input` 返回单 position，但 extend 需 `extend_seq_len` 个。",
+        "original.mechanism",
+        "forward pass 有 `sum(extend_lens) = batch_size * num_draft_tokens` token 的 draft-extend 产 `batch_size` 个 mRoPE position"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "draft-extend 产 `batch_size` 个 mRoPE position→rotary embedding 索引越过 position tensor 末端：fused Triton mRoPE kernel 越界 CUDA illegal memory access"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "rotary embedding 索引越过 position tensor 末端：fused Triton mRoPE kernel 越界 CUDA illegal memory access",
+        "original.behavior",
+        "crash（fused kernel CUDA illegal memory access）或 shape mismatch（native）。"
+      ],
+      [
+        4,
+        7,
+        "表现",
+        "original.mechanism",
+        "draft-extend 产 `batch_size` 个 mRoPE position→rotary embedding 索引越过 position tensor 末端：fused Triton mRoPE kernel 越界 CUDA illegal memory access，`forward_native` shape mismatch。",
+        "original.behavior",
+        "crash（fused kernel CUDA illegal memory access）或 shape mismatch（native）。"
+      ]
+    ],
+    "limit": "单请求正常，报告的崩溃发生在首个 batch>1 的多模态 draft-extend。位置不足以每请求仅生成一个位置且实际需求超过一个为共同前提。fused 与 native 为替代路径，未证实 native 先发生索引越界。编目时（2026-08-09）PR #34154 仍为 open，将 fallback 展宽到 extend_seq_len 个连续位置是拟议方案，尚无合入证据。"
+  }
+}

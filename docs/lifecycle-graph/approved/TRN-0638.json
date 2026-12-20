@@ -1,0 +1,74 @@
+{
+  "id": "TRN-0638",
+  "sha256": "37c107cff3c4e36f7f6f119804b8cab64b382f6f8f622af5d931b661bc45f2c9",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0638",
+    "nodes": [
+      [
+        "batch",
+        "同一动态编译函数首次长输入后传入短输入"
+      ],
+      [
+        "compiler",
+        "归约符号长度被首次具体值替换"
+      ],
+      [
+        "compiler",
+        "固定值写回 numels 并传给 kernel"
+      ],
+      [
+        "kernel",
+        "求和归约仍按首次长度计算且静默算错"
+      ],
+      [
+        "metric",
+        "同一编译函数多长度输入与 eager 对拍"
+      ],
+      [
+        "config",
+        "全局关闭 torch.compile"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.behavior",
+        "在 NPU 上用 torch.compile(dynamic=True) 编译含归约（如 sum(dim=-1)）的函数并首次喂长输入（如 4096），随后同一编译函数传入更短输入（如 2048）时：返回值按首次长度计算（2048 输入得到 8386560 而非 2096128，512 输入得到 4208640），进程无任何报错；"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "用首次编译的具体值替换符号长度，行 520 把结果写回 self.numels[k]，行 543 读回、行 676 加入 kernel 调用参数；"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "wrapper 已取得本次输入长度 s97，但调用求和 kernel 时仍传固定值 4096（triton_unk_fused_sum_0.run(arg1_1, buf0, 4096)），CPU Triton 解释器复现错值。",
+        "original.behavior",
+        "返回值按首次长度计算（2048 输入得到 8386560 而非 2096128，512 输入得到 4208640），进程无任何报错；"
+      ],
+      [
+        3,
+        4,
+        "检测",
+        "mitigation.detect",
+        "同一编译函数多长度输入与 eager 对拍（4096/1024/2048/4096/512 序列即可 3/5 错）。"
+      ],
+      [
+        3,
+        5,
+        "规避",
+        "original.behavior",
+        "变长训练管线（动态 batch/序列长度的数据经编译图归约）会拿到静默错值，现场只能全局关闭 torch.compile 规避。"
+      ]
+    ],
+    "limit": "复现环境为 Atlas 910C、CANN 9.1.0、torch_npu 2.10.0.post6、triton-ascend 3.2.2，代码定位不限于该硬件。触发需 Inductor 后端、dynamic=True、归约算子及变长输入共同满足。固定 shape 或 eager 不触发，回到首次长度时结果正确。FakeTensor 代码生成验证固定传入 4096，CPU Triton 解释器复现错值。编目记录中 issue 于 2026-11-06 仍开放，未见修复 MR。"
+  }
+}

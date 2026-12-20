@@ -1,0 +1,142 @@
+{
+  "id": "TRN-0971",
+  "sha256": "40f9b80a5679519e2fa613a29640a3a39b938ce566f3649c195f7f631cab635a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0971",
+    "nodes": [
+      [
+        "kernel",
+        "NPU层归一化使用BF16/FP16输入"
+      ],
+      [
+        "kernel",
+        "高精度路径请求保存FP32 mean/rstd"
+      ],
+      [
+        "kernel",
+        "统计量按低精度仿射参数类型提前舍入"
+      ],
+      [
+        "metric",
+        "160组高精度统计量中96组与修正参考不同"
+      ],
+      [
+        "kernel",
+        "特定行宽下常量行均值规约不准"
+      ],
+      [
+        "metric",
+        "174组常量样例中90组均值不准"
+      ],
+      [
+        "kernel",
+        "常量行输出非零，融合输出最大绝对差约0.9981"
+      ],
+      [
+        "grad",
+        "常量行输入梯度非零，最大绝对差约120.1992"
+      ],
+      [
+        "metric",
+        "BF16常量样例融合输出最大绝对差约0.00482178"
+      ],
+      [
+        "metric",
+        "将FP32 mean/rstd与FP64参考对比"
+      ],
+      [
+        "gate",
+        "检查常量行输出和输入梯度是否为零"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "可能",
+        "original.behavior",
+        "用 NPU 的 LayerNorm/AddLayerNorm（BF16/FP16 训练）时，即使请求 FP32 统计量，保存下来的 mean/rstd 也可能先被低精度舍入",
+        "cause.behavior",
+        "高精度 LayerNorm 请求保存 FP32 mean/rstd 时，仍可能按低精度仿射参数（gamma/beta）的类型提前保存/舍入"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "高精度 LayerNorm 即使请求保存 FP32 的 mean/rstd，仍可能按低精度仿射参数（gamma/beta）的类型提前保存/舍入"
+      ],
+      [
+        0,
+        3,
+        "表现",
+        "effect.detail",
+        "BF16/FP16 x=ones(7,64)+ε 样例：160 组高精度统计量 96 组与修正参考不同"
+      ],
+      [
+        1,
+        3,
+        "表现",
+        "original.mechanism",
+        "高精度 LayerNorm 即使请求保存 FP32 的 mean/rstd，仍可能按低精度仿射参数（gamma/beta）的类型提前保存/舍入；160 组高精度统计量检查中 96 组与修正后的参考路径不同。"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "original.trigger_surface",
+        "BF16/FP16 输入、请求 FP32 mean/rstd 的 aclnnLayerNormWithImplMode，或 npu_add_layer_norm 融合路径（常量行/特定行宽）。",
+        "original.mechanism",
+        "在某些行宽下 LayerNormV4 与 AddLayerNorm 的均值规约不准，会使常量行出现非零输出且误差传入反向。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "174 组常量样例中 90 组均值不准，融合输出和输入梯度最大绝对差约 0.9981 与 120.1992。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "在某些行宽下 LayerNormV4 与 AddLayerNorm 的均值规约不准，会使常量行出现非零输出且误差传入反向。",
+        "original.mechanism",
+        "174 组常量样例中 90 组均值不准，融合输出和输入梯度最大绝对差约 0.9981 与 120.1992。"
+      ],
+      [
+        4,
+        7,
+        "导致",
+        "original.mechanism",
+        "在某些行宽下 LayerNormV4 与 AddLayerNorm 的均值规约不准，会使常量行出现非零输出且误差传入反向。",
+        "original.behavior",
+        "某些行宽下常量行（所有权重相同）归一化后输出不为 0、输入梯度也不为 0（实测最大差可达 0.9981 和 120.1992）。"
+      ],
+      [
+        0,
+        8,
+        "表现",
+        "original.mechanism",
+        "BF16 常量样例融合路径输出最大绝对差约 0.00482178。"
+      ],
+      [
+        3,
+        9,
+        "检测",
+        "mitigation.detect",
+        "对比 aclnnLayerNormWithImplMode/AddLayerNorm 的 FP32 mean/rstd 与 FP64 参考"
+      ],
+      [
+        4,
+        10,
+        "检测",
+        "mitigation.detect",
+        "并检查常量行（x≡c）输出/input grad 是否为 0。"
+      ]
+    ],
+    "limit": "复现基线为 cann/ops-nn f0572f59f5ec10aeba1947c4789d4d33b52079b0，环境为 Ascend910B2、CANN 9.2.0、PyTorch 2.15.0、torch_npu 2.15.0。统计量分支共同要求 BF16/FP16 输入和调用方请求 FP32 mean/rstd，复现用 mode=0、形状(7,64)、每隔16列加机器精度、权重全1、偏置全0、eps=1e-5。未证实提前舍入是统计量差异的唯一原因或导致常量行均值误差。常量行融合反向复现用 BF16 [7,7]、skip全零、gamma=1、beta=0、eps=1e-5及全一上游梯度，受影响行宽范围未明确。约0.00482178为另报的BF16常量样例结果。编目时issue仍开放，未见修复PR。"
+  }
+}

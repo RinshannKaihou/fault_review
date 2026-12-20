@@ -1,0 +1,119 @@
+{
+  "id": "TRN-0799",
+  "sha256": "f318e348b4a901f7ca5314e56c6998c805fafcb9da0a5204fd5d63a9ae4b0557",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0799",
+    "nodes": [
+      [
+        "config",
+        "PyNative开TP≥4且MoE aux系数非零"
+      ],
+      [
+        "loss",
+        "aux反传缩放取1/(dp·tp·cp·accum)"
+      ],
+      [
+        "grad",
+        "replicated路由权重梯度已在TP上规约"
+      ],
+      [
+        "grad",
+        "多除tp·cp使router的aux梯度贡献下降约96%"
+      ],
+      [
+        "grad",
+        "router.weight梯度绝对值之和tp4/tp1≈0.49"
+      ],
+      [
+        "metric",
+        "loss较单卡偏高且差距随步数累积"
+      ],
+      [
+        "metric",
+        "sign_z单边偏置且Muon NS强制fp32后不变"
+      ],
+      [
+        "metric",
+        "最终模型精度明显低于单卡"
+      ],
+      [
+        "metric",
+        "同权重对比逐权重梯度并二分aux贡献"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "PyNative + tensor_parallel≥4 + MoE aux-loss（moe_aux_loss_coeff 非 0）；纯并行重排即可触发，不需要改数据",
+        "cause.behavior",
+        "对 replicated 的 router 权重梯度又除一次 tp·cp，aux 贡献被抹掉约 96%（0.234→0.0095）"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "MoE aux-loss 反传缩放取 main_loss_sense=1/(dp·tp·cp·accum)，对 replicated 的 router 权重梯度又除一次 tp·cp，aux 贡献被抹掉约 96%（0.234→0.0095）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "但 router 权重是 replicated，其梯度已由框架在 TP 上规约，再除 tp·cp 就多除了一次。",
+        "cause.behavior",
+        "对 replicated 的 router 权重梯度又除一次 tp·cp，aux 贡献被抹掉约 96%（0.234→0.0095）"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "第 1 步（momentum=0）比较 Muon NS 输入 = 梯度绝对值之和的 tp4/tp1 比值，除 decoder.layers.N.mlp.router.weight 外全部 66 个权重为 0.99~1.02（正常浮点规约序差），router.weight 约 0.49。",
+        "original.mechanism",
+        "tp1 的 aux 对 router 梯度贡献 0.234、tp4 只有 0.0095（≈0），而主路由梯度 tp1 0.20748 ≈ tp4 0.20689 正确，load_balancing_loss 数值 tp1=tp4=1.0952 也正确——只有 aux-loss 反传到 router 的梯度塌掉约 96%。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "effect.detail",
+        "PyNative+TP≥4+MoE aux-loss≠0，纯并行重排（同一份权重重分片）即触发：loss 相对单卡系统性偏高、随步数累积且与 TP 度无关（tp4≈tp8，tp2≈0），sign_z 单边偏置，强制 fp32 后偏置不变；router.weight 梯度 tp4/tp1≈0.49",
+        "cause.behavior",
+        "对 replicated 的 router 权重梯度又除一次 tp·cp，aux 贡献被抹掉约 96%（0.234→0.0095）"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.mechanism",
+        "sign_z 显示单边偏置；把 Muon Newton-Schulz 强制 fp32 后偏置完全不变，排除 bf16 因素。",
+        "cause.behavior",
+        "对 replicated 的 router 权重梯度又除一次 tp·cp，aux 贡献被抹掉约 96%（0.234→0.0095）"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.behavior",
+        "开启 TP≥4 的 pynative 训练时，loss 曲线整体比单卡高一点点，看起来不严重，但随着步数越拉越开，最终模型精度明显不如单卡；tp2 完全正常。",
+        "cause.behavior",
+        "对 replicated 的 router 权重梯度又除一次 tp·cp，aux 贡献被抹掉约 96%（0.234→0.0095）"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "同权重 tp1 与 tp≥4 对比逐权重梯度 |·| 之和（或看 sign_z 单边性）；用 moe_aux_loss_coeff=0 二分 aux 对 router 梯度的贡献",
+        "original.mechanism",
+        "用 moe_aux_loss_coeff=0 二分：tp1 的 aux 对 router 梯度贡献 0.234、tp4 只有 0.0095（≈0）"
+      ]
+    ],
+    "limit": "DeepSeek-V3 同权重、同数据纯并行重排即可复现，未证明这是必要条件。tp1/tp4/tp8 各跑 50 步比较 sign_z，loss 偏差 tp4≈tp8、tp2≈0。梯度比值来自第 1 步（momentum=0）的 tp4/tp1 对比，aux 贡献下降约 96% 也仅据 tp4 与 tp1 对比。编目时三种改法均待评审，issue 已关闭，无关联 PR 链接，修复合入状态未核实。"
+  }
+}

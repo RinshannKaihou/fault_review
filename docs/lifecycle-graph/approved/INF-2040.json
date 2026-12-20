@@ -1,0 +1,122 @@
+{
+  "id": "INF-2040",
+  "sha256": "df89d15e2857a5c38a5fb25717bce7f6b86a0fd2f4f7d76e240c75dc59133d05",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2040",
+    "nodes": [
+      [
+        "config",
+        "前缀缓存使 mamba_cache_mode 设为 align"
+      ],
+      [
+        "config",
+        "hybrid/GDN 模型启用 MTP 投机解码"
+      ],
+      [
+        "kv",
+        "Mamba 缓存对齐后处理调用融合内核"
+      ],
+      [
+        "compiler",
+        "首个真实请求触发融合内核编译"
+      ],
+      [
+        "compiler",
+        "triton-ascend 3.2.1 转换时 AxisInfo 越界断言失败"
+      ],
+      [
+        "runtime",
+        "首个真实请求返回 500"
+      ],
+      [
+        "runtime",
+        "Worker 意外退出"
+      ],
+      [
+        "runtime",
+        "执行器随后关闭"
+      ],
+      [
+        "config",
+        "去掉前缀缓存或投机解码配置任一项"
+      ],
+      [
+        "gate",
+        "在组合配置下发送首个真实请求验证"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "--enable-prefix-caching 使 vLLM config.py:355 把 mamba_cache_mode 置为 align",
+        "original.mechanism",
+        "hybrid 模型加 speculative_config 时 vllm/v1/worker/gpu_model_runner.py 在 align 分支调用 mamba_utils.postprocess_mamba_align_gpu"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "hybrid/GDN 模型 + --enable-prefix-caching（mamba align）+ MTP 投机解码，triton-ascend 编译 postprocess_mamba_fused_kernel",
+        "original.mechanism",
+        "在 align 分支调用 mamba_utils.postprocess_mamba_align_gpu，该函数由 upstream vLLM PR #40172 引入的 @triton.jit postprocess_mamba_fused_kernel 实现"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.trigger_surface",
+        "hybrid/GDN 模型 + --enable-prefix-caching（mamba align）+ MTP 投机解码，triton-ascend 编译 postprocess_mamba_fused_kernel",
+        "original.mechanism",
+        "GDN prefill kernel 在启动时能编过、图捕获也能完成，编译发生在首个真实请求（warmup 不覆盖）。"
+      ],
+      [
+        3,
+        4,
+        "触发",
+        "original.mechanism",
+        "triton-ascend 3.2.1 转换这个 kernel 时在 PtrOffsetInfo::AxisInfo 的 SmallVector 上 idx<size() 断言失败"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "effect.detail",
+        "首个真实请求返回 500，出现 SmallVector.h:291 断言、Worker 意外退出、executor 关闭"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "triton-ascend 3.2.1 转换这个 kernel 时在 PtrOffsetInfo::AxisInfo 的 SmallVector 上 idx<size() 断言失败，Worker 直接死。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "只有 SmallVector.h:291 的 C++ 断言和 Worker proc died unexpectedly，随后 executor 关闭。"
+      ],
+      [
+        4,
+        8,
+        "规避",
+        "original.behavior",
+        "把 prefix caching 或 speculative-config 任意一个去掉就能稳定跑"
+      ],
+      [
+        4,
+        9,
+        "检测",
+        "mitigation.detect",
+        "在 hybrid/GDN 模型上同时开 --enable-prefix-caching 与 --speculative-config，发首个真实请求；预热不覆盖该 kernel，必须用真实请求验证"
+      ]
+    ],
+    "limit": "本条仅报告 hybrid/GDN 模型、前缀缓存进入 align 与 MTP 投机解码共同启用的场景。只开 MTP 时后处理在 CPU 上执行，不编译该融合内核。启动、图捕获和 /health 均正常，预热未覆盖该内核。编目时修复待定，PR #40172 引入了该内核，未提供修复合入证据。"
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "id": "INF-0795",
+  "sha256": "ddc308bcd15dbbec77e00f6f0b78de6c2c216ca50308c70c6374215d3814c8bd",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "INF-0795",
+    "nodes": [
+      [
+        "config",
+        "SM80+MiniMax-M3+fp8_e5m2+TRITON_ATTN"
+      ],
+      [
+        "runtime",
+        "CUDA graph 捕获执行 KV 写入"
+      ],
+      [
+        "kv",
+        "Python _insert_kv 新分配并高级索引散写"
+      ],
+      [
+        "kv",
+        "index-K cache 被写坏"
+      ],
+      [
+        "forward",
+        "indexer 选错 top-k 块使 attention 读错 KV"
+      ],
+      [
+        "output",
+        "服务无报错却流畅生成纯垃圾"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "SM80（A100/A800）上 MiniMax-M3 + `--kv-cache-dtype fp8_e5m2` + TRITON_ATTN：bf16 路径的 KV 写入走 fused CUDA op（graph-safe），而 **fp8 路径走 `MiniMaxM3SparseAttention._insert_kv`——纯 Python**"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.mechanism",
+        "每次分配一个新 tensor 并做 advanced-index scatter（`idx_cache[slot_mapping] = ...`）。在 CUDA graph 捕获下该写入**损坏 index-K cache**"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "fp8 KV 路径的 _insert_kv 是纯 Python 实现，每次新分配 tensor 并做 advanced-index scatter，非 graph-safe，在 CUDA graph 捕获下写坏 index-K cache。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "在 CUDA graph 捕获下该写入**损坏 index-K cache**，sparse indexer 随后选错 top-k 块 → attention 读到错误 KV。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "sparse indexer 随后选错 top-k 块 → attention 读到错误 KV。这一机制同时解释三个观测（bf16+graph 正常 / fp8+eager 正常 / fp8+graph 垃圾）。",
+        "effect.detail",
+        "SM80 + MiniMax-M3 + fp8_e5m2 KV + TRITON_ATTN 时，任何 CUDA graph 模式下服务正常启动却流畅生成纯垃圾，无报错"
+      ]
+    ],
+    "limit": "结论仅由 SM80 指定组合支撑，未证明其他硬件或后端同因；检测与修复均待定，eager 虽连贯但 5.2 tok/s 不可用，不能视为已验证修复。"
+  }
+}

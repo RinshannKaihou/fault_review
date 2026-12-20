@@ -1,0 +1,96 @@
+{
+  "id": "INF-1853",
+  "sha256": "b2a29ece9b8bb90cb454ee635f19400a8d076763fd9c10bb5f7d6e7bb5d59736",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1853",
+    "nodes": [
+      [
+        "kernel",
+        "splitLoad 每核通道数为 1024 正整数倍"
+      ],
+      [
+        "kernel",
+        "末段长度取余使 copyNum 为 0"
+      ],
+      [
+        "kernel",
+        "写回判据 mod == -1 永不成立"
+      ],
+      [
+        "kernel",
+        "dγ/dβ 的 StoreOneTensor 不触发"
+      ],
+      [
+        "kernel",
+        "dγ/dβ 保留预填值而 grad_input 正常更新"
+      ],
+      [
+        "kernel",
+        "接口返回成功"
+      ],
+      [
+        "gate",
+        "每核通道数为 1024k（k≥2）时预填并读回 dγ/dβ 哨兵"
+      ],
+      [
+        "gate",
+        "将 dγ/dβ 与参考实现比对"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "当每核 totalChannel 为 MAX_CHANNEL_SIZE（1024）的正整数倍时 copyNum 为 0",
+        "cause.behavior",
+        "splitLoad 用 totalChannel % 1024 当末段长度，整除时得 0"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "当每核 totalChannel 为 MAX_CHANNEL_SIZE（1024）的正整数倍时 copyNum 为 0，mod == -1 永不成立，"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "判据 mod == copyNum-1 永不成立，dγ/dβ 的 StoreOneTensor 不触发。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "BN 反向在特定通道规模下 dγ/dβ 完全没有被写回：输出缓冲里留的是调用方预填的值（哨兵/上一轮内容），grad_input 却是对的"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "910B3 走 aclnnFastBatchNormBackward、每核 channel 为 1024 倍数（如 2048）时 dβ 保持哨兵 999（期望 ~12544），dγ 同样未写；grad_input 正常更新，接口返回成功。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "把 dγ/dβ 预填哨兵后跑每核 channel=1024k（k≥2）的 splitLoad 用例，读回是否仍是哨兵"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "original.behavior",
+        "输出缓冲里留的是调用方预填的值（哨兵/上一轮内容），grad_input 却是对的，所以算子看起来「跑成功了」，只有拿 dγ/dβ 与参考实现比才发现整块没更新"
+      ]
+    ],
+    "limit": "实测为 Ascend910B3 上 aclnnFastBatchNormBackward 每核 2048 通道，dβ 保持哨兵 999，对照组约 12544。910B 上须用 Fast 变体进入该路径，legacy 接口及非整除用例正常。编目时 issue 已关闭，未给修复 MR，作者仅建议按 torch 参考语义修正 splitLoad 末段写回判据并补该形状的回归测试。"
+  }
+}

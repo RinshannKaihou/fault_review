@@ -1,0 +1,105 @@
+{
+  "id": "INF-1075",
+  "sha256": "1ad5630ea5ac8d1c18c6e39b0e37c69d0002a6edc1f5f36346bb2875a02fdfdf",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1075",
+    "nodes": [
+      [
+        "config",
+        "vLLM 异步调度（并发批次>1）＋混合模型 Mamba 对齐＋推测解码"
+      ],
+      [
+        "runtime",
+        "输入准备同步只等前向前的事件"
+      ],
+      [
+        "runtime",
+        "_update_states 先于 _prepare_inputs 且无等待"
+      ],
+      [
+        "runtime",
+        "重写上步 GPU 后处理仍在读写的持久缓冲"
+      ],
+      [
+        "kv",
+        "后处理读到新旧混杂的块表或状态索引"
+      ],
+      [
+        "kv",
+        "状态物化或计数出错"
+      ],
+      [
+        "kv",
+        "cache 污染"
+      ],
+      [
+        "runtime",
+        "运行时崩溃"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + async scheduling / max_concurrent_batches>1 + hybrid（Mamba align）+ spec decode",
+        "original.mechanism",
+        "`synchronize_input_prep()` 只等待 `prepare_inputs_event`——该事件在 context 自己的 `finally` 中记录，只标记输入准备（模型 forward **之前**）的结束"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + async scheduling / max_concurrent_batches>1 + hybrid（Mamba align）+ spec decode",
+        "original.mechanism",
+        "唯一排序该 postprocess 的是 `_prepare_inputs` 内部的 `num_accepted_tokens_event.synchronize()`，但 `execute_model` 中 `_update_states`（:4322）先于 `_prepare_inputs`（:4365）执行且中间无任何等待"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "input prep 同步只等 forward 前的事件；_update_states 先于 _prepare_inputs 执行且无等待，改写上一步 postprocess_mamba_align_gpu 仍在读写的持久缓冲"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "`_update_states`（:4322）先于 `_prepare_inputs`（:4365）执行且中间无任何等待——`_update_states` 重写 postprocess 正在使用的全部状态：per-group 持久 block table"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "竞态窗口内 Mamba/hybrid 状态被并发改写——postprocess 读到半新半旧的 block table/状态索引"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "postprocess 读到半新半旧的 block table/状态索引，产出错误的状态物化或计数"
+      ],
+      [
+        5,
+        6,
+        "可能",
+        "original.behavior",
+        "产出错误的状态物化或计数（可发展为 cache 污染或崩溃，报告未给出终端症状矩阵）"
+      ],
+      [
+        5,
+        7,
+        "可能",
+        "original.behavior",
+        "产出错误的状态物化或计数（可发展为 cache 污染或崩溃，报告未给出终端症状矩阵）"
+      ]
+    ],
+    "limit": "上述配置为共同触发条件，竞态窗口随并发批次数增大。报告未给出终端症状矩阵。编目时 PR #53613 仍为 open，拟在 context 顶部等待 `num_accepted_tokens_event`，未证实合入。"
+  }
+}

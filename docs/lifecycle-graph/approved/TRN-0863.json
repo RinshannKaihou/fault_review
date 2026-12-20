@@ -1,0 +1,155 @@
+{
+  "id": "TRN-0863",
+  "sha256": "e8661c6303cd4b78f2a511a626d86f35b3afe81378f75d753e8bbebdc16aa71c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0863",
+    "nodes": [
+      [
+        "compiler",
+        "NPU Inductor 两条生成路径均用原始二阶矩求方差"
+      ],
+      [
+        "kernel",
+        "归约输入满足 mean² >> var"
+      ],
+      [
+        "kernel",
+        "两个大数相减发生灾难性相消"
+      ],
+      [
+        "kernel",
+        "fp32 方差误差与真值同量级"
+      ],
+      [
+        "kernel",
+        "常量或近常量 LayerNorm 可能算出负方差"
+      ],
+      [
+        "kernel",
+        "var+eps 为负时 rsqrt 产生 NaN"
+      ],
+      [
+        "kernel",
+        "LayerNorm 归一化结果超出 [-1,1]"
+      ],
+      [
+        "kernel",
+        "非 2 的幂尾块叠加 padding"
+      ],
+      [
+        "compiler",
+        "persistent 路径若在中心化前施加掩码"
+      ],
+      [
+        "kernel",
+        "padding lane 额外贡献 mean²"
+      ],
+      [
+        "kernel",
+        "尾块方差误差进一步放大"
+      ],
+      [
+        "metric",
+        "大均值小方差输入下与 fp64 对拍"
+      ],
+      [
+        "compiler",
+        "检查生成码是否走 _acc_sum_sq 而非 _acc_m2"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "persistent 与 looped 两条代码生成路径最终都用原始二阶矩闭环 M2 = Σx² - (Σx)²/N = Σx² - N·mean² 求方差；当 mean² >> var 时两个大数相减发生 catastrophic cancellation"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "当 mean² >> var 时两个大数相减发生 catastrophic cancellation，相对误差被放大到 N·mean²/M2 倍。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "当 mean² >> var 时两个大数相减发生 catastrophic cancellation，相对误差被放大到 N·mean²/M2 倍。",
+        "effect.detail",
+        "x≈1e4、var≈2、N=4095 时 fp32 方差误差与真值同量级"
+      ],
+      [
+        2,
+        4,
+        "可能",
+        "original.mechanism",
+        "两条代码生成路径最终都用原始二阶矩闭环 M2 = Σx² - (Σx)²/N = Σx² - N·mean² 求方差；当 mean² >> var 时两个大数相减发生 catastrophic cancellation",
+        "original.mechanism",
+        "常量/近常量输入做 LayerNorm 时中心化方差可被算成负值"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "常量/近常量输入做 LayerNorm 时中心化方差可被算成负值，rsqrt(var+eps) 得 NaN"
+      ],
+      [
+        4,
+        6,
+        "可能",
+        "original.mechanism",
+        "常量/近常量输入做 LayerNorm 时中心化方差可被算成负值，rsqrt(var+eps) 得 NaN，归一化结果超出 [-1,1]"
+      ],
+      [
+        2,
+        10,
+        "导致",
+        "cause.behavior",
+        "mean²>>var 时大数相减灾难性抵消，掩码顺序还会放大 padding 污染。",
+        "original.mechanism",
+        "尾块（4095 等非 2 的幂）叠加 padding 后误差进一步放大"
+      ],
+      [
+        7,
+        10,
+        "触发",
+        "original.mechanism",
+        "尾块（4095 等非 2 的幂）叠加 padding 后误差进一步放大"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "persistent 路径若在中心化之前施加掩码，padding lane 会贡献 mean²（mean≈1e4 时 1e8 量级污染）。"
+      ],
+      [
+        9,
+        10,
+        "导致",
+        "original.mechanism",
+        "尾块（4095 等非 2 的幂）叠加 padding 后误差进一步放大，persistent 路径若在中心化之前施加掩码，padding lane 会贡献 mean²（mean≈1e4 时 1e8 量级污染）。"
+      ],
+      [
+        3,
+        11,
+        "检测",
+        "mitigation.detect",
+        "大均值小方差（如 1e4±2）输入下 var/var_mean/layer_norm 与 fp64 对拍"
+      ],
+      [
+        0,
+        12,
+        "检测",
+        "mitigation.detect",
+        "检查生成码是否走 _acc_sum_sq 而非 _acc_m2"
+      ]
+    ],
+    "limit": "相消以原始二阶矩公式和大均值小方差为共同前提。fp32 误差量级对应 x≈1e4、var≈2、N=4095，未证明其他精度均有相同误差。掩码污染限于 persistent 路径中心化前施加掩码的情形。编目时 issue 为 open，两遍算法补丁及默认开关 TORCHINDUCTOR_WELFORD_TWO_PASS=1 未见独立 MR、未核实，不能视为已合入修复。"
+  }
+}

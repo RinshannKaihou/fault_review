@@ -1,0 +1,76 @@
+{
+  "id": "TRN-0903",
+  "sha256": "1d8105e0b3ad3d6c5d3cdaa69cf2ca70a9ebd838b5a4b7352c62eaf9400ac02f",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "TRN-0903",
+    "nodes": [
+      [
+        "grad",
+        "空专家清零反向被执行"
+      ],
+      [
+        "grad",
+        "连续梯度缓冲区被就地改写"
+      ],
+      [
+        "grad",
+        "共享兄弟分支梯度被污染"
+      ],
+      [
+        "optim",
+        "错误梯度静默写入权重"
+      ],
+      [
+        "runtime",
+        "数据依赖布尔判断触发主机同步"
+      ],
+      [
+        "compiler",
+        "全图编译报数据依赖保护错误"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "其 backward 在 grad.is_contiguous() 时执行 grad[inactive] = 0，直接改写 autograd 传入的 grad_output。",
+        "original.behavior",
+        "用 DeepSpeed 的 EP MoE 训练且某些专家在当前 batch 没有 token 时，空专家的梯度清零会把上游共享的 grad 缓冲区就地改写。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "当同一梯度被 AddBackward0（专家权重参与正则、残差或 tied 路径）或 gradient hook 共享时，清零会污染兄弟分支的梯度。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "非空专家的梯度也被清掉，且不报错、不 NaN，下一步优化器把错误梯度写进权重。",
+        "effect.detail",
+        "最小复现 w 四专家 counts=[4,0,4,0]：期望 w.grad 对角 [2,1,2,1]，实测 [2,0,2,0]"
+      ],
+      [
+        0,
+        4,
+        "导致",
+        "original.mechanism",
+        "if not bool(inactive.any()) 是 data-dependent host 同步，每层触发三次 CPU-GPU 同步"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "if not bool(inactive.any()) 是 data-dependent host 同步，每层触发三次 CPU-GPU 同步，并使 torch.compile(fullgraph=True, capture_scalar_outputs=True) 在 AOTAutograd 报 UserError: Could not guard on data-dependent expression。"
+      ]
+    ],
+    "limit": "兄弟分支污染以同一梯度共享为前提；数值结论限于 DeepSpeed EP 的 w1/w2/w3 路径及 counts=[4,0,4,0]、z+w 最小复现。masked_fill 与去 host 同步仅为 issue 建议，未见修复 PR，其他共享场景未逐一复现。"
+  }
+}

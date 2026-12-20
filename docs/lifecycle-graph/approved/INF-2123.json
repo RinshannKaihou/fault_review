@@ -1,0 +1,127 @@
+{
+  "id": "INF-2123",
+  "sha256": "fc0102d53320386cd92d7fa991dba839f178af4ba374edd7dd6fe573e01a2b7e",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2123",
+    "nodes": [
+      [
+        "kernel",
+        "ttnn.logit 显式预分配与输入浮点 dtype 不同的输出"
+      ],
+      [
+        "kernel",
+        "packer 按输出格式配置"
+      ],
+      [
+        "kernel",
+        "tmp0 按输入格式分配"
+      ],
+      [
+        "kernel",
+        "DataFormatReconfig 全程 Disabled"
+      ],
+      [
+        "kernel",
+        "阶段1按输出格式 pack、阶段2按不同的输入格式 unpack"
+      ],
+      [
+        "kernel",
+        "bf16→fp32 偶位为 -inf、奇位为错位的正确值"
+      ],
+      [
+        "kernel",
+        "bf16→fp32 有 1015/1024 元素绝对误差大于 0.05"
+      ],
+      [
+        "kernel",
+        "fp32→bf16 有 451/1024 元素非有限"
+      ],
+      [
+        "metric",
+        "同 dtype 输出对照或同配置 ttnn.log 对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "ttnn.logit(x, output_tensor=o) 当预分配输出的 float dtype 与输入不同（unary.cpp L45-55 显式允许 mixed-float）时返回 -inf 与垃圾",
+        "cause.behavior",
+        "compute_kernel_hw_startup 按 dfb::out 配 packer，tmp0 却按输入格式分配；阶段1按输出格式 pack、阶段2按输入格式 unpack，DataFormatReconfig 全程 Disabled"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "cause.behavior",
+        "compute_kernel_hw_startup 按 dfb::out 配 packer，tmp0 却按输入格式分配；阶段1按输出格式 pack、阶段2按输入格式 unpack，DataFormatReconfig 全程 Disabled"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "cause.behavior",
+        "compute_kernel_hw_startup 按 dfb::out 配 packer，tmp0 却按输入格式分配；阶段1按输出格式 pack、阶段2按输入格式 unpack，DataFormatReconfig 全程 Disabled"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "compute_kernel_hw_startup 按 dfb::out 配 packer，tmp0 却按输入格式分配；阶段1按输出格式 pack、阶段2按输入格式 unpack，DataFormatReconfig 全程 Disabled"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "于是阶段1按输出格式 pack、阶段2按输入格式 unpack：bf16→fp32 时 1024 元素 bf16 读覆盖 fp32 流前 2048 字节——偶元素是 fp32 低半（来自 bf16 的值为 0 → logit(0)=-inf）、奇元素是高半即原 bf16 值移位到 2k+1",
+        "effect.detail",
+        "bf16→fp32 输出 ~50% 元素 -inf、~99% abs err>0.05（偶位 logit(0)=-inf、奇位为错位的正确值）"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.mechanism",
+        "于是阶段1按输出格式 pack、阶段2按输入格式 unpack：bf16→fp32 时 1024 元素 bf16 读覆盖 fp32 流前 2048 字节——偶元素是 fp32 低半（来自 bf16 的值为 0 → logit(0)=-inf）、奇元素是高半即原 bf16 值移位到 2k+1；主机字节重解释模型精确复现全部 1024 输出。",
+        "original.mechanism",
+        "bf16→fp32 logit 512/1024 非有限、1015 元素 abs err>0.05。"
+      ],
+      [
+        4,
+        7,
+        "表现",
+        "original.mechanism",
+        "于是阶段1按输出格式 pack、阶段2按输入格式 unpack：bf16→fp32 时 1024 元素 bf16 读覆盖 fp32 流前 2048 字节——偶元素是 fp32 低半（来自 bf16 的值为 0 → logit(0)=-inf）、奇元素是高半即原 bf16 值移位到 2k+1；主机字节重解释模型精确复现全部 1024 输出。fp32→bf16 时读前半为 bf16 对、后半为陈旧 L1（451 非有限）。",
+        "effect.detail",
+        "fp32→bf16 输出 451/1024 非有限"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "same-dtype 输出对照或 ttnn.log 同配置对照（均正确）"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "same-dtype 输出对照或 ttnn.log 同配置对照（均正确）"
+      ],
+      [
+        7,
+        8,
+        "检测",
+        "mitigation.detect",
+        "same-dtype 输出对照或 ttnn.log 同配置对照（均正确）"
+      ]
+    ],
+    "limit": "异浮点 dtype 预分配输出与三项内核配置共同造成格式错配。tt-metal main 84ddc0ae9b 在 Blackhole ttsim v1.13.0 确定性复现，同 dtype 及 60+ 个其他混合 dtype 一元算子均正确。主机字节重解释模型精确复现 bf16→fp32 的全部 1024 个输出。fp32 输出时多 tile 写穿 tmp0 尾部仅为未验证推测。编目时修复未提交，issue 建议按输出格式分配 tmp0 并在阶段2重配 unpacker，或对 tmp0 的 pack/unpack 启用 DataFormatReconfig，并补充混合 output_tensor dtype 测试。"
+  }
+}

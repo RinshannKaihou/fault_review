@@ -1,0 +1,65 @@
+{
+  "id": "INF-2133",
+  "sha256": "0b0eb32adeac20bd9acef58bf2ed7d22a00b454a2a4a143c6cb968ac87a96b3e",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2133",
+    "nodes": [
+      [
+        "forward",
+        "FP8 K/V 下向内核传入非单位 layer._q_scale_float"
+      ],
+      [
+        "quant",
+        "BF16/FP16 Q 未经 FP8 量化"
+      ],
+      [
+        "forward",
+        "非单位 q_scale 错误缩放注意力"
+      ],
+      [
+        "output",
+        "BF16 Q 请求输出垃圾文本且无报错"
+      ],
+      [
+        "gate",
+        "CPU 检查 BF16 Q 存储值为 0.25 时是否仍传入 0.25"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "native FlashInfer 路径在 FP8 K/V 下把 layer._q_scale_float 传给 kernel，即使 Q 是 BF16/FP16 且未经 FP8 量化——非单位 query scale 因此错误缩放注意力（sm_scale*q_scale），q_scale=1 时掩盖。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "即使 Q 是 BF16/FP16 且未经 FP8 量化——非单位 query scale 因此错误缩放注意力（sm_scale*q_scale），q_scale=1 时掩盖。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "非单位 query scale 错误缩放注意力；q_scale=1 掩盖",
+        "original.behavior",
+        "FP8 KV cache 模型（如 Qwen3.8-27B FP8）以 BF16 查询运行 vLLM 0.29-0.32 native FlashInfer 后端且注意力 q_scale 非默认 1 时，请求输出垃圾文本；无报错。"
+      ],
+      [
+        0,
+        4,
+        "检测",
+        "mitigation.detect",
+        "CPU 参数边界测试（issue 提供复现器：stored_q_scale=0.25 时 passed=0.25）",
+        "original.mechanism",
+        "CPU 参数边界复现（调用真实 FlashInferImpl.forward，GPU 包装换数值替身）：stored_q_scale=1.0 时 passed=1.0；stored_q_scale=0.25 时 passed=0.25、error=1.234（断言 \"BF16 Q must not receive FP8 query descaling\"）"
+      ]
+    ],
+    "limit": "限 native FlashInfer、FP8 K/V、未量化 BF16/FP16 Q 与非单位 q_scale 共同出现，q_scale=1 掩盖问题。Qwen3.8-27B FP8 服务实测 0.29.0/0.32.0 复现、0.23.0 通过。按查询类型修改前向传参，BF16/FP16 Q 传 q_scale=1，保留 FP8 Q 反量化，验证后 CPU 两档均 passed=1.0，同请求恢复正常。编目时 #53754 合入状态未明确，发布状态未核实。"
+  }
+}

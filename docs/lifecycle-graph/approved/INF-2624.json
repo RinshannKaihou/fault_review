@@ -1,0 +1,76 @@
+{
+  "id": "INF-2624",
+  "sha256": "06abe338ceaf28bfa57b49485009f70502547eb48a9e4ddfd94ff577eec1ae0d",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "INF-2624",
+    "nodes": [
+      [
+        "config",
+        "bf16 query 使用 TRITON_MLA 后端"
+      ],
+      [
+        "config",
+        "decode context parallel（DCP）大于 1"
+      ],
+      [
+        "kernel",
+        "decode LSE 由 fp32 舍入存为 bf16"
+      ],
+      [
+        "kernel",
+        "DCP 按舍入 LSE 加权，rank 权重偏差约 3%"
+      ],
+      [
+        "kernel",
+        "DCP 合并输出误差最高约 2.5%"
+      ],
+      [
+        "output",
+        "生成内容静默劣化，不报错也无 NaN"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "lse = torch.zeros(B, q_num_heads, dtype=q.dtype)。stage-2 kernel 在 fp32 计算 lse_val = e_max + tl.log(e_sum)，再存进该张量（triton_decode_attention.py 约 L754-758），bf16 模型下 LSE 被舍入到 bf16。",
+        "original.trigger_surface",
+        "TRITON_MLA 后端；bf16 query"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.behavior",
+        "bf16 模型用 TRITON_MLA 并开启 decode context parallel 时，各 rank 的部分注意力结果按一个被舍入到 bf16 的 LSE 加权合并"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "stage-2 kernel 把 fp32 lse_val 存进 bf16 张量；DCP 合并按 exp(lse_r-lse) 加权时该误差直接进入权重。",
+        "original.mechanism",
+        "0.03 的 LSE 误差对应约 3% 的 rank 权重误差，直接进入合并后的注意力输出"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "每 rank 权重偏差约 3%，合并输出误差最高约 2.5%；不用 DCP 时不触发。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "合并后的输出最多偏差约 2.5%，生成内容静默劣化；不开 DCP 或换 CUTLASS/AITER MLA 就正常。整个链路不报错、不产生 NaN。"
+      ]
+    ],
+    "limit": "误差均为编目约值，未给出具体复现样本；仅适用于所列 main 97dfd078 的 bf16 TRITON_MLA 且 DCP>1，非 DCP 不触发。编目时 issue open、修复待定。"
+  }
+}

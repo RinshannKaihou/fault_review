@@ -1,0 +1,74 @@
+{
+  "id": "INF-0524",
+  "sha256": "b3272d3a061a49038915b21f5b871ca601b6fee6b1dcad174ce0dd0a8c9adbb1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0524",
+    "nodes": [
+      [
+        "config",
+        "hybrid GDN 显式块大小、前缀缓存与 align"
+      ],
+      [
+        "kv",
+        "add_request 错用 attention 块大小播种索引"
+      ],
+      [
+        "kv",
+        "第二请求续传得到 781 而非 45"
+      ],
+      [
+        "kernel",
+        "precopy 越界读 block_table 得到垃圾块 ID"
+      ],
+      [
+        "runtime",
+        "越界落在未映射处时报 CUDA 非法内存访问"
+      ],
+      [
+        "kv",
+        "越界落在映射内时静默读错 recurrent state"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + hybrid GDN + 显式 `--block-size` + `--enable-prefix-caching` + `--mamba-cache-mode align`（第二请求触发）",
+        "original.mechanism",
+        "带 prefix cache 的**第二**请求 resume（`num_computed_tokens=100096`）得 `state_idx=(100096-1)//128=781`，正确值为 `(100096-1)//2176=45`"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "add_request 用 attention 的 cache_config.block_size 而非 mamba 组块大小播种 _mamba_state_idx_gpu，致 state_idx=781（应为 45）。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "`state_idx=(100096-1)//128=781`，正确值为 `(100096-1)//2176=45`；fused align precopy 内核 `precopy_mamba_align_fused_kernel` 读 `block_table[req, 781]`（表仅 ~61 列）得到垃圾 block id"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "precopy kernel 读越界 block_table，确定性报 CUDA illegal memory access；越界落在映射内时则静默读错 recurrent state。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "effect.detail",
+        "precopy kernel 读越界 block_table，确定性报 CUDA illegal memory access；越界落在映射内时则静默读错 recurrent state。"
+      ]
+    ],
+    "limit": "781/45 仅适用于 num_computed_tokens=100096、attention 块大小 128 和 Mamba 组块大小 2176。确定性复现仅针对所报告的第二请求崩溃情形，映射内静默错读未给出独立复现。编目时已有修复 PR，未说明是否合入，检测待定。"
+  }
+}

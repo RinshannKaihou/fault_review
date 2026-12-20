@@ -1,0 +1,102 @@
+{
+  "id": "INF-1930",
+  "sha256": "c15e033971dd0815df637f29ee9fb6c3b3fdf9b02ecd8b3bfbfecc6deecb9537",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1930",
+    "nodes": [
+      [
+        "compiler",
+        "优化器 construct 启用图编译并从参数组读取学习率"
+      ],
+      [
+        "compiler",
+        "学习率在编译期被固化为常量"
+      ],
+      [
+        "optim",
+        "参数组每步改写的学习率未进入计算图"
+      ],
+      [
+        "metric",
+        "带 jit 时五步打印的学习率恒为 0.001（Tensor）"
+      ],
+      [
+        "loss",
+        "损失收敛异常但无报错或告警"
+      ],
+      [
+        "metric",
+        "逐步核对参数组与 AdamW 算子实际使用的学习率"
+      ],
+      [
+        "gate",
+        "对比有无 @ms.jit 的学习率和损失曲线"
+      ],
+      [
+        "optim",
+        "去掉 construct 的 jit 后学习率正常衰减"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "GRAPH_MODE（@ms.jit 修饰优化器 construct）+ 从 param_groups 读 lr 的写法",
+        "original.mechanism",
+        "construct 内 `lr = float(group.get(\"lr\"))` 在 GRAPH 模式下被编译期固化"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "param_groups 里的 lr 在编译期被当常量捕获，reconfig_param_groups 每步写回的 lr 不进入计算图"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "effect.detail",
+        "同脚本带 jit 时 5 步打印 lr 恒为 0.001（Tensor），去掉 jit 后按 0.001→1e-4→1e-5→1e-6→1e-7 衰减",
+        "cause.behavior",
+        "reconfig_param_groups 每步写回的 lr 不进入计算图，5 步内 lr 恒为初始值"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "逐项分析发现优化器算子实际使用的学习率没有跟随 lr_schedule 更新：construct 内 `lr = float(group.get(\"lr\"))` 在 GRAPH 模式下被编译期固化，之后每步 reconfig_param_groups() 对 param_group['lr'] 的改写不会反映到计算图。",
+        "original.behavior",
+        "为了提速在优化器 construct 上加了 @ms.jit，训练照常跑、不报错不告警，但 loss 就是收敛不到预期：逐步排查学习率才发现它一直停在初始 0.001，warmup/decay 完全没生效"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "每步打印 param_groups[0]['lr'] 与真正传给 adamw_opt 的 lr，看是否随 scheduler 变化"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "对比 construct 有无 @ms.jit 的两条 lr/loss 曲线"
+      ],
+      [
+        2,
+        7,
+        "规避",
+        "original.behavior",
+        "去掉 jit 后同一脚本的 lr 立刻正常衰减，说明问题只在图模式下出现。",
+        "original.mechanism",
+        "优化器算子实际使用的学习率没有跟随 lr_schedule 更新：construct 内 `lr = float(group.get(\"lr\"))` 在 GRAPH 模式下被编译期固化，之后每步 reconfig_param_groups() 对 param_group['lr'] 的改写不会反映到计算图。"
+      ]
+    ],
+    "limit": "复现环境为 MindSpore master、CANN 8.0.0，限于 GRAPH_MODE 下从参数组读取学习率的 AdamW 子类写法。优化器初始化 lr=0.01，每步更新前先乘 0.1。去掉 jit 仅验证了学习率恢复衰减，未报告损失恢复情况。编目时 issue 仍为 open，未给 PR，修复待定。"
+  }
+}

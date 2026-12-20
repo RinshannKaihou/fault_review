@@ -1,0 +1,98 @@
+{
+  "id": "INF-2200",
+  "sha256": "cfc7fc6d3498eab0822527a2c771bc55719019febce4ff485479d8c2a32f2ff5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2200",
+    "nodes": [
+      [
+        "config",
+        "细粒度 TP 任一 size>1 且 pp>1"
+      ],
+      [
+        "config",
+        "配置校验缺少 PP 前置检查"
+      ],
+      [
+        "config",
+        "不兼容的并行配置通过加载"
+      ],
+      [
+        "runtime",
+        "进程组按错误的 (pp, dp, tp) 布局重排 rank"
+      ],
+      [
+        "runtime",
+        "不同流水线阶段的 rank 混入同一 DP 组"
+      ],
+      [
+        "runtime",
+        "首次跨 DP 交换可能全体静默挂起"
+      ],
+      [
+        "output",
+        "服务启动后可能始终不出 token"
+      ],
+      [
+        "gate",
+        "静态对照 all_ranks 的重排布局"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "finegrained_tp_config 任一 size>1 且 pipeline_parallel_size>1",
+        "original.behavior",
+        "在 vLLM-Ascend 上同时启用细粒度 TP（如 embedding_tensor_parallel_size>1）与 pipeline_parallel_size>1 时，配置加载成功、服务正常启动"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "FinegrainedTPConfig._validate_preconditions 无 pp 检查，embedding_tensor_parallel_size>1 + pp>1 通过配置加载并在首个跨 DP 交换挂起而非 fail-fast。"
+      ],
+      [
+        2,
+        3,
+        "触发",
+        "original.behavior",
+        "在 vLLM-Ascend 上同时启用细粒度 TP（如 embedding_tensor_parallel_size>1）与 pipeline_parallel_size>1 时，配置加载成功、服务正常启动",
+        "original.mechanism",
+        "细粒度 TP 进程组构建：vllm_ascend/distributed/parallel_state.py 的 _create_or_get_group（~152 行）用 rank_grid = torch.arange(world_size).reshape(global_pp_size, global_dp_size, global_tp_size)，假设布局为 (pp, dp, tp)"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "rank_grid reshape(pp,dp,tp) 与实际布局 (ext_dp,dp,pp,pcp,tp) 不符，pp>1 时组内混入不同流水线阶段 rank"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.behavior",
+        "在第一次跨 DP 数据交换时全体静默挂起（无报错、无超时提示）。原因是细粒度 TP 的进程组把不同流水线阶段的 rank 错误分到同一组，集合通信语义从根上错位。"
+      ],
+      [
+        5,
+        6,
+        "可能",
+        "original.behavior",
+        "然后在第一次跨 DP 数据交换时全体静默挂起（无报错、无超时提示）。原因是细粒度 TP 的进程组把不同流水线阶段的 rank 错误分到同一组，集合通信语义从根上错位。pp=1 的常规部署不受影响。表现为服务起得来但永远不开始出 token"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "静态审查（本条目即静态分析发现，无硬件复现）；对照 all_ranks 的 (external_dp,dp,pp,pcp,tp) reshape"
+      ]
+    ],
+    "limit": "仅据 vllm-ascend main @ 91db8b306（v0.30.0 线）静态分析，挂起及不出 token 未经硬件复现。pp==1 且 pcp==1 时重排恰好匹配，pcp>1 路径另受 PCP 权重分片不兼容阻挡。编目时指南已记录四个旋钮暂不能与 PP 组合，配置加载时拒绝 pp>1 仅为期望修复，未证实已实施。"
+  }
+}

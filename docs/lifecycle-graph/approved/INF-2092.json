@@ -1,0 +1,96 @@
+{
+  "id": "INF-2092",
+  "sha256": "7b5251aa9e030efe20276d262abb9f681873097212210030b00419173e3fb406",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2092",
+    "nodes": [
+      [
+        "config",
+        "多机 PD 分离 TP16 开启 KV 卸载并接入外部后端"
+      ],
+      [
+        "kv",
+        "fail 策略下跨 TP rank 异步加载 KV"
+      ],
+      [
+        "kv",
+        "同一请求两 rank 成功块数不同却均报 SUCCESS"
+      ],
+      [
+        "schedule",
+        "调度器随后按 KV 加载失败处理请求"
+      ],
+      [
+        "metric",
+        "失败路径记录计数器时抛负增量 ValueError"
+      ],
+      [
+        "runtime",
+        "个别请求首 token 超时并返回 HTTP 500"
+      ],
+      [
+        "gate",
+        "按请求核对各 rank 成功块数与 SUCCESS 状态"
+      ],
+      [
+        "metric",
+        "核对失败路径是否二次抛出指标异常"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "开 KV offloading + 外部 KV 后端、kv_load_failure_policy=fail，多机 PD 分离 TP16。",
+        "original.trigger_surface",
+        "KV offloading + 跨 TP rank 异步加载 + kv_load_failure_policy=fail（PD 分离）"
+      ],
+      [
+        1,
+        2,
+        "表现",
+        "original.mechanism",
+        "同一请求的异步加载结果在 rank 间不一致：adapter.py:228 的 GetResult 里 rank1 报 success_blocks=173、total_blocks_num=173、status=SUCCESS、cost_ms≈4275，而 rank0 只有 success_blocks=6、total_blocks_num=173，status 同样是 SUCCESS——部分加载没有被标记为失败。"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "cause.behavior",
+        "异步 KV 加载在 TP rank 间返回的块数不同（rank1 173/173、rank0 6/173），但两者 status 都是 SUCCESS，调度器随后才按 KV load 失败处理"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "调度器随后按 KV load 失败处理该请求，失败路径再触发 metrics 记录抛 ValueError: Counters can only be incremented by non-negative amounts"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.mechanism",
+        "调度器随后按 KV load 失败处理该请求，失败路径再触发 metrics 记录抛 ValueError: Counters can only be incremented by non-negative amounts，请求最终以 HTTP 500 返回给前端并伴随首 token 超时。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "按请求聚合各 rank 的 success_blocks/total_blocks_num 与 status，status 全 SUCCESS 但块数不一致即命中"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "再核对失败路径是否二次抛 metrics 异常"
+      ]
+    ],
+    "limit": "仅报告上述配置下个别请求的异常，rank0 加载 6/173 块、rank1 加载 173/173 块，均报 SUCCESS。fail 策略允许请求失败，调度器判失败的具体依据未披露，未证实计数器异常导致 HTTP 500 或首 token 超时。编目时 issue 已关闭，未附修复 PR，修复状态未核实。"
+  }
+}

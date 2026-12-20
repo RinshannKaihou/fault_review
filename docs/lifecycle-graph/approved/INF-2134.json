@@ -1,0 +1,107 @@
+{
+  "id": "INF-2134",
+  "sha256": "57a495a6daaac7a43b45584ba2b566cb1ae1baa5395be62b5bda7cd6051f30f1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2134",
+    "nodes": [
+      [
+        "ckpt",
+        "DeepSeek 式 FP8 检查点采用 ceil 网格且行尾不足128行"
+      ],
+      [
+        "load",
+        "无 GPU 或 CC<8.9 时自动回退到反量化加载"
+      ],
+      [
+        "quant",
+        "反量化用 rows // scale_rows 反推块尺寸"
+      ],
+      [
+        "load",
+        "rows 不能被 scale_rows 整除时 ValueError 拒载"
+      ],
+      [
+        "quant",
+        "rows 能被 scale_rows 整除时错推块尺寸"
+      ],
+      [
+        "load",
+        "加载成功但权重数值错误"
+      ],
+      [
+        "output",
+        "推理输出静默偏差"
+      ],
+      [
+        "load",
+        "无 GPU 环境下用 dequantize=True 加载检查"
+      ],
+      [
+        "metric",
+        "与 GPU 路径抽样比对权重值"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "以 block_m = rows // scale_rows 从 scale 网格反推块尺寸。DeepSeek 式块 FP8 检查点的 weight_scale_inv 是 [ceil(M/128), ceil(K/128)]，尾块为部分块："
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.behavior",
+        "DeepSeek-V3/R1 等块 FP8 检查点在 transformers 里走反量化加载（无 GPU 或算力<8.9 自动回退）时：",
+        "original.mechanism",
+        "Fp8Dequantize._dequantize_one 以 block_m = rows // scale_rows 从 scale 网格反推块尺寸。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "rows%scale_rows!=0 时直接 ValueError——DeepSeek-V3/R1 每层 self_attn.kv_a_proj_with_mqa.weight [576,7168]（kv_lora_rank 512+qk_rope 64）scale [5,56]，故无 GPU 机器（自动回退 dequantize）与 CC<8.9 GPU 上这些检查点无法加载；"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "除法恰好整除时（如 [192,K] 配 2 行 scale 网格）用 96 而非 128 的块尺寸，加载成功且权重错。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "要么在维度恰好整除的层用错块尺寸（96 而非 128）成功加载但权重数值错误，推理输出静默偏差。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "成功加载但权重数值错误，推理输出静默偏差。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 DeepSeek 检查点在无 GPU 环境尝试 dequantize=True 加载（必现 ValueError）"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "权重值与 GPU 路径抽样比对"
+      ]
+    ],
+    "limit": "编目核对 transformers 5.17.0 至 v5.20.2 与 main 73d9b84f 同码。两条异常分支均以 128×128 块的 ceil 网格存在部分行尾块且走反量化加载为前提。CPU 按真实 MLA 维度复现拒载，96 代替 128 仅为 192 行配 2 行 scale 的示例。非反量化路径 FP8Linear 已按 ceil 约定分配 scale 行，GPU FP8 直载正常。编目时反量化修复未提交。"
+  }
+}

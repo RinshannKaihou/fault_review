@@ -1,0 +1,107 @@
+{
+  "id": "INF-1822",
+  "sha256": "44af2b45be0ab15703f6b7690a53608b5d6a070f2a383ed18908a300c3b39984",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1822",
+    "nodes": [
+      [
+        "kernel",
+        "进程首次真实 prefill 执行 GDN 内核"
+      ],
+      [
+        "kernel",
+        "recompute_w_u 漏写 u/w 部分有效元素"
+      ],
+      [
+        "kernel",
+        "empty_like 分配的 u/w 未写位置残留未初始化值"
+      ],
+      [
+        "forward",
+        "残留值若含 NaN 则经 GDN 流水线污染整个隐状态"
+      ],
+      [
+        "forward",
+        "首请求 logits 全 NaN"
+      ],
+      [
+        "decode",
+        "greedy 解码退化为 token id 0"
+      ],
+      [
+        "output",
+        "首请求回复连续感叹号"
+      ],
+      [
+        "metric",
+        "GDN 分阶段 NaN/Inf 探测并比对首次 prefill 与后续请求输出"
+      ],
+      [
+        "kernel",
+        "已合入 u/w 输出零初始化，仅掩盖漏写后果"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "引擎进程的第一次真实 prefill（首启），GDN/线性注意力层的 recompute_w_u Triton 内核",
+        "cause.behavior",
+        "wy_fast.py 的 recompute_w_u_fwd_kernel 在进程首次真实 prefill 时漏写 u/w 输出的部分元素；"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "在进程第一次真实 prefill 时没有写满 u / w 输出的部分有效元素，而输出是用 torch.empty_like() 分配的，那些位置保留未初始化内存；"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "那些位置保留未初始化内存；一旦含 NaN，经 u → AscendC fwd_h → fwd_o → out_proj matmul 就会污染整个隐状态。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "effect.detail",
+        "引擎启动后第一次推理 logits 全 NaN，greedy 退化成 token id 0（连续 '!'）；之后每个请求都正常，表现为像 warmup 的假象。单个 NaN 元素即可经 fwd_h→fwd_o→out_proj 污染整个隐状态。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "logits 全 NaN，greedy 解码坍缩到 token id 0（连续 '!'）"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "greedy 解码坍缩到 token id 0（连续 '!'），其后请求全部正常。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 GDN chunk 流水线做分阶段 NaN/Inf 探针；比对首次 prefill 与后续请求的输出。"
+      ],
+      [
+        2,
+        8,
+        "规避",
+        "mitigation.fix",
+        "已合入的修复只是把 u/w 输出改为零初始化（仅掩盖后果）；漏写本身的根因仍待查（triton-ascend codegen / 启动同步）。"
+      ]
+    ],
+    "limit": "报告环境为 v0.23.0 服务 Qwen3.6-27B，首次请求异常，后续请求均正常，易被误认为预热现象。零初始化已合入，仅掩盖后果；首启漏写根因未明，triton-ascend codegen 或启动同步均未证实。"
+  }
+}

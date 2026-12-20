@@ -1,0 +1,144 @@
+{
+  "id": "TRN-0472",
+  "sha256": "9f139bb9c634d7aa9cb9aa4265935c3939b5c32e7f849e64a33f44399f5b6f56",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0472",
+    "nodes": [
+      [
+        "config",
+        "AutoTP（TP>1）下 GPTBigCode 多查询训练"
+      ],
+      [
+        "config",
+        "各 rank 的 query 切片拼接整块共享 K/V"
+      ],
+      [
+        "grad",
+        "各 rank 仅算出复制 K/V 行的部分梯度"
+      ],
+      [
+        "grad",
+        "列并行层的共享 K/V 行梯度未跨 TP 求和"
+      ],
+      [
+        "optim",
+        "各 rank 的 c_attn K/V 参数从第一步起更新方向不同"
+      ],
+      [
+        "optim",
+        "K/V 参数副本间漂移且与单卡不一致"
+      ],
+      [
+        "runtime",
+        "训练全程无报错"
+      ],
+      [
+        "metric",
+        "loss 曲线看不出异常"
+      ],
+      [
+        "gate",
+        "对比 TP>1 与单卡的 c_attn K/V 行梯度"
+      ],
+      [
+        "gate",
+        "逐步 all-gather 对比各 rank 的 K/V 行参数"
+      ],
+      [
+        "grad",
+        "跨 TP 求和共享 K/V 行梯度"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "DeepSpeed AutoTP（tensor_parallel.autotp_size>1）+ GPTBigCode multi_query=True（StarCoder/SantaCoder 类）；c_attn.weight/bias",
+        "cause.behavior",
+        "_bigcode_type_transpose 给每 rank 返回其 query 切片拼接整块共享 K/V 行"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "每 rank 拿自己的 query 行切片加整块共享 K/V。各 rank attention 只用自身 query 头，对复制 K/V 行算的是部分梯度"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "DeepSpeed AutoTP（tensor_parallel.autotp_size>1）+ GPTBigCode multi_query=True（StarCoder/SantaCoder 类）；c_attn.weight/bias",
+        "original.mechanism",
+        "fused_LinearLayer 是 column-parallel，权重梯度留本地，K/V 部分无人跨 TP 组求和。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "各 rank attention 只用自身 query 头，对复制 K/V 行算的是部分梯度；fused_LinearLayer 是 column-parallel，权重梯度留本地，K/V 部分无人跨 TP 组求和。",
+        "original.behavior",
+        "各 rank 的 c_attn K/V 权重从第一步起朝不同方向更新"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "fused_LinearLayer 是 column-parallel，权重梯度留本地，K/V 部分无人跨 TP 组求和。",
+        "original.behavior",
+        "各 rank 的 c_attn K/V 权重从第一步起朝不同方向更新"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "各 rank 的 c_attn K/V 权重从第一步起朝不同方向更新（一步后梯度与单卡差 61%~81%），训练全程无报错但训出的权重与单卡不一致、副本间互相漂移"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "训练全程无报错但训出的权重与单卡不一致、副本间互相漂移"
+      ],
+      [
+        5,
+        7,
+        "表现",
+        "original.behavior",
+        "训出的权重与单卡不一致、副本间互相漂移；loss 曲线本身看不出异常。"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对比 TP>1 与单卡的 c_attn K/V 行梯度"
+      ],
+      [
+        5,
+        9,
+        "检测",
+        "mitigation.detect",
+        "各 rank K/V 行参数逐 step all-gather 对比"
+      ],
+      [
+        3,
+        10,
+        "修复",
+        "original.mechanism",
+        "实测 TP2 一步：rank0 K/V 行梯度 vs 单卡相对误差 0.81、rank1 0.61，两 rank 求和后 2.7e-7（证明求和即可对齐）",
+        "mitigation.fix",
+        "修复 PR https://github.com/deepspeedai/DeepSpeed/pull/8928（merged 2026-10-30T01:04:53Z，issue 同刻 closed）；发布版本未核实"
+      ]
+    ],
+    "limit": "限 DeepSpeed AutoTP（TP>1）训练 GPTBigCode 类 multi_query=True 模型，c_attn.weight 与 c_attn.bias 的 K/V 行均受影响。各 rank 只算部分梯度且未跨 TP 求和，两者共同造成更新偏离。实测 TP2 一步后，rank0、rank1 的 K/V 行梯度相对单卡误差分别为 0.81、0.61，两 rank 梯度求和后相对误差为 2.7e-7。编目时修复 PR #8928 已合入，发布版本未核实。"
+  }
+}

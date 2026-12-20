@@ -1,0 +1,89 @@
+{
+  "id": "INF-2560",
+  "sha256": "ff0aef8c18a27a90b1b7cc3814111b95cf29b1831944e0a3a81f0a50054e4a55",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2560",
+    "nodes": [
+      [
+        "config",
+        "Nkv=1 的量化 KV cache 配置"
+      ],
+      [
+        "kernel",
+        "特化分支跳过 scale 与 offset 量化"
+      ],
+      [
+        "kv",
+        "K/V 缓存错写为 clamp(round(kOut))"
+      ],
+      [
+        "forward",
+        "attention 反量化读到整体偏移的 KV"
+      ],
+      [
+        "forward",
+        "前向输出逐步偏离"
+      ],
+      [
+        "runtime",
+        "接口返回成功，无 NaN、无日志告警"
+      ],
+      [
+        "gate",
+        "预填 -128 哨兵并扫参对拍"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "aclnnDequantRopeQuantKvcache 在 kvHeadNum==1 时走 rope/quant 特化分支",
+        "cause.behavior",
+        "Nkv==1 特化分支跳过整条 scaleK/scaleV/offset 量化通路"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "Nkv==1 特化分支跳过整条 scaleK/scaleV/offset 量化通路，kCacheRef/vCacheRef 直接写 clamp(round(kOut))，未除以 scale 也未加 offset。",
+        "effect.detail",
+        "Nkv=1、scaleK=4 时 kCache 写 10（应 2），scale=0.5 时写 10（应 20）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "写进 kCache/vCache 的是没有除 scale、没有加 offset 的原始值：scale=4 时 10.0 被原样写成 10 而不是 2，scale=0.5 时仍是 10 而不是 20。后续 attention 反量化读到的 KV 整体偏移"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "后续 attention 反量化读到的 KV 整体偏移，输出逐步偏离"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "effect.detail",
+        "Nkv=1、scaleK=4 时 kCache 写 10（应 2），scale=0.5 时写 10（应 20）；Nkv=2/4 同配置正确；两段 rc=0 无告警。",
+        "original.behavior",
+        "接口始终返回成功，没有 NaN、没有日志"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "kCacheRef/vCacheRef 预填 -128 哨兵，按 Nkv=1/2/4 × scale 0.5/1/4 × 有无 offset 扫，与 clamp(round(x/scale)+offset) 对拍。"
+      ]
+    ],
+    "limit": "复现基于 Ascend950PR、CANN 9.3.0、cacheMode=contiguous、quantMode=static，Nkv=2/4 同配置正确。其他版本及端到端偏差幅度未验证，未明确涉及生成回复或解析。编目时 issue 仍开放，修复待定，未附修复 PR。"
+  }
+}

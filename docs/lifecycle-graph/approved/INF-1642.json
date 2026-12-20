@@ -1,0 +1,145 @@
+{
+  "id": "INF-1642",
+  "sha256": "17ded376cefc253780abb0b664d0243e00654ac9d44646057617be304fc46251",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1642",
+    "nodes": [
+      [
+        "config",
+        "主 decoder 开启全量重计算"
+      ],
+      [
+        "metric",
+        "反向重算前向时再次累加 aux tracker"
+      ],
+      [
+        "metric",
+        "被重算的第 2、3 层 tracker 值翻倍"
+      ],
+      [
+        "metric",
+        "聚合 load_balancing_loss 打印约 2.0"
+      ],
+      [
+        "config",
+        "开启 moe_router_force_expert_balance"
+      ],
+      [
+        "forward",
+        "实际 dispatch 均衡为 128/128/128"
+      ],
+      [
+        "loss",
+        "强制均衡时仍从原始 logits 重算自然 routing_map"
+      ],
+      [
+        "metric",
+        "aux 打印值不反映实际均衡 dispatch"
+      ],
+      [
+        "gate",
+        "开关重算比对逐层及聚合值，强制均衡时核对 aux 与各专家 token 数"
+      ],
+      [
+        "metric",
+        "重计算上下文内跳过 tracker 累加"
+      ],
+      [
+        "loss",
+        "强制均衡时用均衡后的专家索引重建 routing_map"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "配置 recompute.full_recompute_layer: [0-3] 开启主 decoder 全量重计算后，MoE aux loss 在前向经 router._attach_and_log_aux_loss -> save_to_aux_losses_tracker 累加进 tracker，反向重算前向时又累加一次"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "反向重算前向时又累加一次，被重计算的 MoE 层（第 2、3 层）翻倍，而不在重计算范围的 MTP 层（第 4 层）只记一次"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.mechanism",
+        "开全量重计算时逐层 tracker 值为 [0, 0, 2.66, 2.77, 1.15]、聚合约 2.0，关重计算（recompute.mode: 'None'）为 [0, 0, 1.33, 1.39, 1.15]、约 1.1"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "moe_router_force_expert_balance=True 时实际 dispatch 已严格均衡（num_tokens_per_expert=128/128/128）"
+      ],
+      [
+        4,
+        6,
+        "触发",
+        "original.mechanism",
+        "moe_router_force_expert_balance=True 时实际 dispatch 已严格均衡（num_tokens_per_expert=128/128/128），但 _compute_aux_loss 仍从原始 logits 重算自然 routing_map（aux 侧 tokens 分布 0~1772 极不均衡）"
+      ],
+      [
+        5,
+        7,
+        "表现",
+        "original.behavior",
+        "开 force_expert_balance 后 dispatch 明明已经 128/128/128 均衡，aux 打印还是那组不均衡的值。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "实际 dispatch 已严格均衡（num_tokens_per_expert=128/128/128），但 _compute_aux_loss 仍从原始 logits 重算自然 routing_map（aux 侧 tokens 分布 0~1772 极不均衡），打印的 aux 不反映实际均衡 dispatch。"
+      ],
+      [
+        2,
+        8,
+        "检测",
+        "mitigation.detect",
+        "同配置开/关 recompute 比对逐层 tracker 值与聚合 load_balancing_loss"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "同配置开/关 recompute 比对逐层 tracker 值与聚合 load_balancing_loss"
+      ],
+      [
+        7,
+        8,
+        "检测",
+        "mitigation.detect",
+        "force_expert_balance 下核对 aux 与 num_tokens_per_expert 是否一致"
+      ],
+      [
+        2,
+        9,
+        "修复",
+        "original.mechanism",
+        "修复 PR !8415：重计算上下文内用 is_in_recompute() 跳过 tracker 累加",
+        "mitigation.fix",
+        "PR !8415：重计算上下文内跳过 tracker 累加，force_balance 时用均衡后 selected_experts_indices 重建 routing_map；修复后 ≈1.2、主 loss 逐位不变"
+      ],
+      [
+        7,
+        10,
+        "修复",
+        "original.mechanism",
+        "force_balance 时把均衡后的 selected_experts_indices 传入 _compute_aux_loss 重建 routing_map。",
+        "mitigation.fix",
+        "PR !8415：重计算上下文内跳过 tracker 累加，force_balance 时用均衡后 selected_experts_indices 重建 routing_map；修复后 ≈1.2、主 loss 逐位不变"
+      ]
+    ],
+    "limit": "复现限于 4 卡 Ascend、PyNative、DeepSeek-V3 小模型且 seq_length 可被专家数整除。仅重复累加缺陷与 CP、track_moe_metrics、force_expert_balance 无关，未重算的第 4 层 MTP 只记一次，关重计算时聚合约 1.1。第二个缺陷出现在强制均衡开启时。编目报告 PR !8415 修复后读数约 1.2、主 loss 逐位不变，未明确 PR 合入状态。"
+  }
+}

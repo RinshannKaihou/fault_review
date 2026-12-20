@@ -1,0 +1,114 @@
+{
+  "id": "TRN-0515",
+  "sha256": "47c7051ffbadbe33a173a8cd95d0322a53b5212f6f2b7235a6acd751d811e903",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0515",
+    "nodes": [
+      [
+        "runtime",
+        "ZeRO-3 BF16 初始化包装将显式 FP32 构造结果转为 BF16"
+      ],
+      [
+        "forward",
+        "RoPE inv_freq 在 BF16 下计算"
+      ],
+      [
+        "forward",
+        "RoPE 角度误差随位置增长"
+      ],
+      [
+        "loss",
+        "长文本训练 loss 静默劣化"
+      ],
+      [
+        "grad",
+        "单条 65k token 的梯度范数为 0.78，单卡为 7.91"
+      ],
+      [
+        "gate",
+        "对比各 ZeRO 级别与单卡的梯度范数及 loss"
+      ],
+      [
+        "gate",
+        "检查 inv_freq 缓冲区是否为 BF16"
+      ],
+      [
+        "forward",
+        "from_pretrained 后以 FP32 重建 rotary 模块"
+      ],
+      [
+        "config",
+        "显式指定 rotary_emb 保持 FP32 以部分规避"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "cause.behavior",
+        "zero.Init 的 fp tensor constructor 包装把显式 dtype=torch.float 的构造结果也 cast 到 bf16，RoPE inv_freq 计算落 bf16",
+        "original.mechanism",
+        "deepspeed.zero.Init(dtype=torch.bfloat16) 内 zero_wrapper_for_fp_tensor_constructor（partition_parameters.py:263-276）把所有浮点构造结果 cast 到 bf16，即使调用方显式传了 dtype=torch.float。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "ZeRO-3 下 inv_freq 在 bf16 计算。RoPE 角度=位置×频率，误差随位置增长。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "长文本 loss 与梯度静默劣化：grad norm 与单卡差一个量级（实测 0.78 vs 7.91），长序列 RoPE 位置编码精度劣化随位置累积，模型质量受损但无报错"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "RoPE 角度=位置×频率，误差随位置增长。实测（Qwen3.8-27B、LoRA、单条 65k token）：ZeRO-3 grad norm 0.78 vs 单 GPU 7.91；ZeRO-0/ZeRO-2 与单卡 bit-identical；from_pretrained 后在 fp32 重建 rotary 模块可使 ZeRO-3 也 bit-identical（loss 0.1093、grad norm 7.906）。"
+      ],
+      [
+        3,
+        5,
+        "检测",
+        "mitigation.detect",
+        "对比 ZeRO-3 与 ZeRO-0/2/单卡的 grad norm 与 loss"
+      ],
+      [
+        4,
+        5,
+        "检测",
+        "mitigation.detect",
+        "对比 ZeRO-3 与 ZeRO-0/2/单卡的 grad norm 与 loss"
+      ],
+      [
+        1,
+        6,
+        "检测",
+        "mitigation.detect",
+        "检查 inv_freq buffer dtype 是否 bf16"
+      ],
+      [
+        1,
+        7,
+        "规避",
+        "original.mechanism",
+        "from_pretrained 后在 fp32 重建 rotary 模块可使 ZeRO-3 也 bit-identical（loss 0.1093、grad norm 7.906）。"
+      ],
+      [
+        1,
+        8,
+        "规避",
+        "mitigation.fix",
+        "部分规避：data_types.keep_in_fp32_modules=[\"rotary_emb\"]（#8699，0.19.8 起 opt-in，默认 \"auto\" 不覆盖 RoPE）"
+      ]
+    ],
+    "limit": "梯度范数及 FP32 重建对照限于 Qwen3.8-27B、LoRA、单条 65k token 实测，ZeRO-0/2 与单卡逐位一致。实测版本为 0.19.7、0.19.8 与 master 1bdaaf73。0.19.8 起显式设置 data_types.keep_in_fp32_modules=[\"rotary_emb\"] 可部分规避，默认 \"auto\" 不覆盖 RoPE。编目记录时未确认修复合入。"
+  }
+}

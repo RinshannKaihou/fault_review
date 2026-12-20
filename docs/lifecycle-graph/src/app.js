@@ -68,12 +68,18 @@ function init(){
   for(const c of unique(records.map(g=>g.confidence)))$('conf').append(new Option(c,c));
   for(const [v,t] of Object.entries(labels)){
     const n=tallies[v];
-    if(n)$('state').append(new Option(t+' · '+number(n),v));
+    // A saved scope can become empty after review. Keep it selectable by URL
+    // so a search restricted to that scope never expands to the entire catalog.
+    const option=new Option(t+' · '+number(n),v);
+    option.disabled=!n;
+    $('state').append(option);
   }
-  $('base').textContent=`${number(total)} 条 · ${number(tallies.basic)} 基础 · ${number(ready.length)} 精细 · ${tallies.partial} 缺项`;
+  $('base').textContent=ready.length===total
+    ?`${number(total)} 张精细图 · ${number(allEdges.length)} 条关系`
+    :`${number(total)} 条 · ${number(tallies.basic)} 仅基础 · ${number(ready.length)} 精细 · ${tallies.partial} 缺项`;
   $('footer').textContent=`只读快照 · ${data.sources.map(x=>x.split(' ')[1].slice(0,7)).join(' / ')}　·　${ready.length} 个精细图 · ${allEdges.length} 条关系`;
   $('description').innerHTML=`<h1>这张图怎样生成？</h1>
-    <p>共 ${number(total)} 条活跃故障，按信息最丰富的视图计数。${number(tallies.basic)} 条展示基础图，${ready.length} 条有精细图，${tallies.partial} 条字段不齐。</p>
+    <p>共 ${number(total)} 条活跃故障，其中 ${number(ready.length)} 条有精细图。点“对照基础图”可查看同一条记录的原因和影响原文。${tallies.basic?`另有 ${number(tallies.basic)} 条仅展示基础图。`:''}${tallies.partial?`${number(tallies.partial)} 条字段不齐。`:''}</p>
     <h3>01　编目与基础图</h3>
     <p>编目分布按案例统计原因子系统和影响对象。一个案例可以有多个标签，标签之间不推断顺序。基础图直接展示原因、影响原文及明确对应的模块。未定位的标签保留原词，缺失的一侧留空。</p>
     <p>有分支、传播方向和措施类型只用于精细图。模块检索同时匹配明确映射的标签和精细图节点。</p>

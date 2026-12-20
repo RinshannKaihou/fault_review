@@ -1,0 +1,87 @@
+{
+  "id": "INF-2601",
+  "sha256": "4045d1ca03a1f8f76e1a0c7a576b6926f3dd0bd1e3fbdf23e7e96a10262a3cb5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2601",
+    "nodes": [
+      [
+        "config",
+        "Ascend950PR带非空bias的pertensor量化MC2"
+      ],
+      [
+        "kernel",
+        "arch35将bias传入mmv3.Init参与反量化前累加"
+      ],
+      [
+        "kernel",
+        "反量化时bias随累加结果乘以s1*s2"
+      ],
+      [
+        "kernel",
+        "scale≈1/448时bias贡献衰减至1e-6量级"
+      ],
+      [
+        "kernel",
+        "x1全0且s1=s2=2^-4时实测0.0625而非16.0"
+      ],
+      [
+        "runtime",
+        "两段接口均返回0且无告警"
+      ],
+      [
+        "gate",
+        "零输入解析式比对与scale对照检测bias缩放"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Ascend950PR / CANN 9.3.0；aclnnMatmulReduceScatterV2 的 pertensor 量化路径（x1Scale/x2Scale 为标量）、bias 非空、fp8_e4m3 输入、HCCL 两 rank、commMode=ai_cpu；A2/A3 不走该 arch35 kernel。",
+        "original.mechanism",
+        "把 biasGM_ 直接传入 mmv3.Init(...)，因此 bias 在 x1Scale/x2Scale 反量化之前就参与矩阵乘累加"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "把 biasGM_ 直接传入 mmv3.Init(...)，因此 bias 在 x1Scale/x2Scale 反量化之前就参与矩阵乘累加，最终等价于 (s1*s2)*(x1@x2+bias)"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "effect.detail",
+        "真实 scale≈1/448 时 bias 被衰减到 1e-6 量级，等于静默丢弃 bias。"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "effect.detail",
+        "Ascend950PR pertensor 量化 + 带 bias 的 MC2：x1 全 0、s1=s2=2^-4、bias=8 时资料公式 16.0、实测 0.0625（差 256 倍）",
+        "original.mechanism",
+        "两 rank、commMode=ai_cpu、HCCL_OP_EXPANSION_MODE=AI_CPU 复现：scale=1.0 时输出 16.0 与资料同解，scale=2^-4 时输出 0.0625"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.behavior",
+        "但 bias 项已经被 x1Scale*x2Scale 缩掉：scale 取真实的 1/448 量级时，bias 对结果的贡献从 8 变成 1e-6，等于这一层根本没有 bias。两段接口都返回 0，没有任何告警"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "构造 x1≡0、bias 非零、s1=s2 的 pertensor 量化 MC2 用例，按 (s1*s2)*(x1@x2)+bias 与实测比对；scale=1 与 scale≠1 两组对照可区分 bias 是否被缩放。"
+      ]
+    ],
+    "limit": "复现限于 Ascend950PR / CANN 9.3.0 的 arch35 pertensor 路径，使用 fp8_e4m3 输入、HCCL 两 rank、commMode=ai_cpu、HCCL_OP_EXPANSION_MODE=AI_CPU。数值对照中 x1(128×256) 全 0、x2(256×256) 全 1、bias=8，scale=1.0 时输出 16.0 与资料同解。A2/A3 不走该内核，perblock 按资料要求 bias=nullptr。将 bias 移到反量化后按 fp32 累加仅为建议，截至 2026-11-26 编目记录为 issue open，未见修复 PR（未核实）。"
+  }
+}

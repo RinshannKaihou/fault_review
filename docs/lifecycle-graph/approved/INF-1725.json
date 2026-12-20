@@ -1,0 +1,109 @@
+{
+  "id": "INF-1725",
+  "sha256": "7f449dc22a65dc6f72d0beb0be30e09bc688a8f3f91251ffc12712423ca17daf",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1725",
+    "nodes": [
+      [
+        "runtime",
+        "PyNative 下输入不参与求导的 Cell 注册反向 hook"
+      ],
+      [
+        "runtime",
+        "外层 hook 记入跨引擎共享的 unpaired 表"
+      ],
+      [
+        "runtime",
+        "自定义 bprop 内触发嵌套反向"
+      ],
+      [
+        "runtime",
+        "内层反向处理后 clear() 清空整表"
+      ],
+      [
+        "runtime",
+        "外层引擎注册的 hook 被一并清除"
+      ],
+      [
+        "runtime",
+        "外层反向结束时 hook 回调未执行"
+      ],
+      [
+        "metric",
+        "日志无报错且该层梯度监控数据缺失"
+      ],
+      [
+        "gate",
+        "嵌套 GradOperation 检查外层 hook 回调日志"
+      ],
+      [
+        "runtime",
+        "按 engine_id 隔离 hook 表并仅处理当前引擎"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "PyNative 下 Cell 注册了 register_backward_hook 但输入不参与求导时，hook 被记为 unpaired，在反向结束时由 ProcessUnPairedCellHook 统一处理；它们挂在 PrimitivePy::unpair_backward_hook_grad_ 这个扁平全局静态 OrderedMap 上，不区分反向引擎。"
+      ],
+      [
+        2,
+        3,
+        "触发",
+        "original.mechanism",
+        "发生嵌套反向（自定义 bprop 里再调 GradOperation 或 backward）时，内层引擎处理完自己的 unpaired hook 后 clear() 清空整表"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "cause.behavior",
+        "unpair_backward_hook_grad_ 是全局静态 map，内层反向的 ProcessUnPairedCellHook 直接 clear() 整表，把外层引擎注册的 hook 一并清掉。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "内层引擎处理完自己的 unpaired hook 后 clear() 清空整表，外层 hook 随之消失"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "外层 hook 随之消失，外层反向结束时找不到可触发的 hook。",
+        "original.behavior",
+        "外层 hook 就不再被调用。"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "日志里看不到任何错误，hook 回调就是没执行，监控面板上这一层的梯度数据直接缺失"
+      ],
+      [
+        5,
+        7,
+        "检测",
+        "mitigation.detect",
+        "外层 Cell 注册 register_backward_hook，在自定义 bprop 里再触发一次内层 GradOperation，检查 hook 回调日志是否缺少外层记录"
+      ],
+      [
+        3,
+        8,
+        "修复",
+        "original.mechanism",
+        "修复为按 engine_id 的嵌套 map。",
+        "mitigation.fix",
+        "issue 给出修复：把 unpair_backward_hook_grad_ 改成按 engine_id 隔离的 std::map<size_t, OrderedMap<string, py::function>>，ProcessUnPairedCellHook 只处理当前引擎（状态 closed）"
+      ]
+    ],
+    "limit": "报告环境为 Ascend 910B、master。故障需同时满足 PyNative 下注册 register_backward_hook、Cell 输入不参与求导且存在嵌套 GradOperation/Tensor.backward，单层反向不受影响。编目记录为 issue 已关闭并给出修复，未明确修复已合入。"
+  }
+}

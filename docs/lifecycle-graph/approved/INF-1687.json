@@ -1,0 +1,102 @@
+{
+  "id": "INF-1687",
+  "sha256": "e3f319fdedd8b29b14d7b8431f14c7aac5cf61dd235340b52253a2b45ce2f6fb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1687",
+    "nodes": [
+      [
+        "compiler",
+        "triton_experimental 直接编译 torch.mv"
+      ],
+      [
+        "compiler",
+        "NPU 放宽 matmul 的 fold 连续性限制"
+      ],
+      [
+        "compiler",
+        "3D×1D matmul 折叠到 mv"
+      ],
+      [
+        "kernel",
+        "M≥16、K 小且行数非 grid 整倍数"
+      ],
+      [
+        "compiler",
+        "TE 对 aten.mv 的前向 lowering 产生错值"
+      ],
+      [
+        "kernel",
+        "前段行正确、尾部按 block 边界整段出错"
+      ],
+      [
+        "gate",
+        "逐形状对照编译版 mv 与 eager 的 max_abs"
+      ],
+      [
+        "gate",
+        "单跑 3D×1D matmul 前向图排除反向"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "但更底层的错值单元是 TE 对 aten.mv 的前向 lowering：脱离 matmul 直接 torch.compile(torch.mv) 在 25×10、16×8 等形状复现同样\"尾部段系统性错、前段正确\"签名"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "把上游 should_fold 的门控从 t1.ndim>=3 and t2.ndim<=2 且 t1 行连续放宽为 t1.ndim>=3 and t2.ndim<=2 一律 fold，3D×1D 批 matvec 因此走 aten._unsafe_view(t1_folded.mv(t2), out)。"
+      ],
+      [
+        2,
+        4,
+        "触发",
+        "original.mechanism",
+        "3D×1D 批 matvec 因此走 aten._unsafe_view(t1_folded.mv(t2), out)。但更底层的错值单元是 TE 对 aten.mv 的前向 lowering",
+        "original.behavior",
+        "同样的路径通过 3D×1D matmul（会被 fold 成 mv）也会错，纯 mm/bmm 全对。"
+      ],
+      [
+        3,
+        4,
+        "触发",
+        "original.trigger_surface",
+        "triton_experimental 后端的 torch.compile(torch.mv) 或 3D×1D matmul（fold 到 mv）；M≥16、K 小（10 量级）、行数非 grid 整倍数",
+        "cause.behavior",
+        "TE对aten.mv前向lowering产生错值，符合NPU多program发射时高pid段写入/归约被跳过。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "但更底层的错值单元是 TE 对 aten.mv 的前向 lowering：脱离 matmul 直接 torch.compile(torch.mv) 在 25×10、16×8 等形状复现同样\"尾部段系统性错、前段正确\"签名",
+        "original.mechanism",
+        "错误呈输出行按 block 边界整段丢失/覆盖形态，符合 NPU 多 program 发射时高 pid 段写入/归约被跳过，而非舍入误差（量级 3~9）。"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "逐 shape 扫描 torch.compile(torch.mv) 与 eager 的 max_abs，重点看 M≥16 且行数非 grid 整倍数的小 K 形状，错误集中在尾部行"
+      ],
+      [
+        5,
+        7,
+        "检测",
+        "mitigation.detect",
+        "3D×1D matmul 另跑 forward-only 图排除反向",
+        "original.mechanism",
+        "失败点在 forward 输出且 flag=0 时独立最小复现同样出错。"
+      ]
+    ],
+    "limit": "两种入口均限于所述 triton_experimental 后端及形状条件，K 小指 10 量级。直接编译 mv 在兼容开关为 0/1 时同值，跨种子稳定。NPU 多 program 发射时高 pid 段写入或归约被跳过仅为推断。编目时 issue 已关闭，修复待定。排查 TE 归约发射边界，或对 rhs 为 1D 的 matvec 关闭 fold、回退 bmm/mv 原生路径，均为建议，尚未证实有效。"
+  }
+}

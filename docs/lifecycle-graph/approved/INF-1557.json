@@ -1,0 +1,98 @@
+{
+  "id": "INF-1557",
+  "sha256": "7924a426f4af76ca7cb3af840e77d94f2e83892f97ec99c551d9ca63a37b4e69",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1557",
+    "nodes": [
+      [
+        "kernel",
+        "多轮 mask 中 UpdateMask 后又手工递减 remaining"
+      ],
+      [
+        "kernel",
+        "FP32 超过 64 个元素时后续数据可能被跳过"
+      ],
+      [
+        "kernel",
+        "FP32 输入 128 个元素时后半数据未参与计算"
+      ],
+      [
+        "kernel",
+        "FP32 128 元素用例方差和标准差后半段错误"
+      ],
+      [
+        "kernel",
+        "FP16/BF16 group tail-A 源步长按 FP32 计算"
+      ],
+      [
+        "kernel",
+        "workspace 搬运读到 padding 区域"
+      ],
+      [
+        "kernel",
+        "FP16/BF16 多轴分组用例输出索引 2/3/6/7 变零"
+      ],
+      [
+        "gate",
+        "两类用例均与 CPU golden 逐元素比对"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "可能",
+        "original.mechanism",
+        "AscendC::Reg::UpdateMask<float>(remaining) 本身会通过引用自动更新 remaining，kernel 在调用后又手工递减一次，处理元素数超过单轮 FP32 mask 容量 64 时，后续数据可能被直接跳过"
+      ],
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "kernel 在调用后又手工递减一次，处理元素数超过单轮 FP32 mask 容量 64 时，后续数据可能被直接跳过——输入 128 个元素时后半部分不参与计算"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "输入 128 个元素时后半部分不参与计算，方差和标准差随之错误。",
+        "original.behavior",
+        "在 Ascend950 上对 128 个元素的 FP32 输入做 dim=[1] 的 reduce_std/var，输出前半段对、后半段错"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "UB 中 tail-A 的 padding 按输入 dtype 的 32B 对齐生成，Phase1OutputToWorkspace 却按 FP32 计算 cache 源步长，FP16/BF16 实际对齐宽度应为 16 个元素、错误实现按 8 个元素算，workspace 搬运读到 padding 区域"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "workspace 搬运读到 padding 区域，部分输出变 0（用例中索引 2、3、6、7 异常）。",
+        "original.behavior",
+        "换到 FP16/BF16 的多轴分组用例，输出里索引 2、3、6、7 直接变成 0，看起来像那几个位置的方差恰好为 0，实际是搬运读了 padding。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对需要超过 64 个 FP32 lane 的多轮 mask 用例与 FP16/BF16 多轴 group 归约用例，与 CPU golden 逐元素比对，重点看输出尾部与索引 2/3/6/7 是否为 0"
+      ],
+      [
+        6,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对需要超过 64 个 FP32 lane 的多轮 mask 用例与 FP16/BF16 多轴 group 归约用例，与 CPU golden 逐元素比对，重点看输出尾部与索引 2/3/6/7 是否为 0"
+      ]
+    ],
+    "limit": "复现环境为 Ascend950DT_9582 + CANN 9.2.0，ReduceStdV2Update Arch35。FP32 用例为 shape=[8,16]、dim=[1]、correction=1、if_std=true/false 两态，FP16/BF16 用例为 shape=(2,256,2,256,2)、dim=[1,3]。建议取消 UpdateMask 后的手工递减，tail-A 源步长按输入 dtype 的 32B 对齐宽度计算（FP16/BF16 为 16 元素）。编目时 issue 已关闭，正文未给 PR 链接，合入版本未核实。"
+  }
+}

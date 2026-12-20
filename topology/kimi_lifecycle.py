@@ -1,8 +1,10 @@
-"""Preview the pending selection, or explicitly run the logged-in Kimi CLI one case at a time."""
+"""Preview a selection or run a bounded pool of single-case Kimi CLI jobs."""
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
+from threading import Event
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -84,6 +87,20 @@ class CLIError(Exception):
     """Only report our own error labels. Never forward CLI output or raw command lines."""
 
 
+def check_max_profile(model):
+    """The CLI inherits thinking effort. Refuse any changed alias or effort."""
+    import tomllib
+    path = Path.home() / ".kimi-code" / "config.toml"
+    with path.open("rb") as stream:
+        cfg = tomllib.load(stream)
+    profile = cfg.get("models", {}).get(model, {})
+    thinking = cfg.get("thinking", {})
+    if (model != DEFAULT_MODEL or profile.get("provider") != "managed:kimi-code"
+            or profile.get("model") != "k3.1-pro" or thinking.get("enabled") is not True
+            or thinking.get("effort") != "max"):
+        raise CLIError("nonstandard_model_or_effort")
+
+
 def failure_code(text):
     """Classify CLI diagnostics in memory. Do not send any excerpt to the log."""
     if isinstance(text, bytes):
@@ -91,7 +108,7 @@ def failure_code(text):
     for code, pattern in (
         ("subscription_limit", r"subscription[ _-]*(?:usage[ _-]*)?limit|订阅.{0,8}(?:额度|上限)"),
         ("rate_limit", r"(?<!\d)429(?!\d)|too many requests|rate[ _-]*limit|限流|请求过于频繁"),
-        ("quota_exhausted", r"quota|usage[ _-]*limit|insufficient[ _-]*(?:balance|credit)|额度不足|额度已|余额不足|用量上限|配额耗尽"),
+        ("quota_exhausted", r"quota|usage[ _-]*limit|insufficient[ _-]*(?:balance|credit)|额度不足|额度已|余额不足|用量上限|配额耗尽|credit[s ]*exhausted|spending limit|payment required|限额已|用量已达"),
         ("auth_error", r"unauthorized|forbidden|not logged in|authentication failed|未登录|登录失效"),
         ("gateway_error", r"bad gateway|gateway timeout|service unavailable|HTTP\S*\s+5\d\d|网关错误"),
         ("cli_error", r"(?im)^\s*(?:error|fatal|traceback)\b"),
@@ -147,6 +164,12 @@ def extract_answer(stream, returncode=0):
             except ValueError:
                 raise CLIError(failure_code(answer) or "invalid_json") from None
         else:
+            # A recognizable, malformed graph needs review. Never treat a
+            # CLI diagnostic, limit warning or unknown response as a graph.
+            if (answer.startswith("{") and not failure_code(answer)
+                    and all(f'"{k}"' in answer for k in ("id", "nodes", "edges"))
+                    and '"error"' not in answer):
+                raise CLIError("malformed_graph") from None
             raise CLIError(failure_code(answer) or "invalid_json") from None
     if not isinstance(graph, dict) or "error" in graph or not ({"id", "nodes", "edges"} & graph.keys()):
         raise CLIError(failure_code(answer) or "unexpected_answer")
@@ -163,7 +186,7 @@ def ask(item, model):
         cmd = ["kimi", "--agent-file", str(agent), "--skills-dir", str(skills), "-m", model,
                "--output-format", "stream-json", "-p", prompt(item["source"])]
         result = subprocess.run(cmd, shell=False, cwd=work, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900)
         issue = failure_code(result.stderr)
         if issue:
             raise CLIError(issue)
@@ -201,10 +224,26 @@ def cache_state(key, ontology):
     return "pending"
 
 
+def active_run():
+    """An advisory lock survives until the dispatcher exits, even after a crash."""
+    path = local_dir("kimi_runs") / ".active"
+    if not path.is_file() or path.is_symlink():
+        return None
+    with path.open("r", encoding="utf8") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            name = stream.read().strip()
+            if name and Path(name).name == name and name.endswith(".jsonl"):
+                return path.parent / name
+    return None
+
+
 def latest_run():
     """Summarize flushed records only. An unfinished log cannot prove liveness."""
     files = (p for p in local_dir("kimi_runs").glob("*.jsonl") if not p.is_symlink() and p.is_file())
-    path = max(files, key=lambda p: (p.stat().st_mtime_ns, p.name), default=None)
+    active = active_run()
+    path = active or max(files, key=lambda p: (p.stat().st_mtime_ns, p.name), default=None)
     if path is None:
         return None
     counts = {"saved": 0, "skipped": 0, "failed": 0}
@@ -212,6 +251,7 @@ def latest_run():
               "last_time": None, "last_event": None, "batch": None, "last_id": None,
               "state": "unconfirmed", "stopped": None, "stop_reason": None, "invalid_lines": 0}
     last_failure = None
+    inflight = set()
     with path.open("rb") as stream:
         for line in stream:
             try:
@@ -229,15 +269,28 @@ def latest_run():
                 result["batch"] = row["batch"]
             if event == "start":
                 result["selected"] = row.get("selected")
+                result.update(model=row.get("model"), workers=row.get("workers", 1),
+                              effort=row.get("effort"))
             if event in ("case_start", "case"):
                 result["last_id"] = row.get("id")
+            if event == "case_start":
+                inflight.add(row.get("id"))
             if event == "case" and row.get("status") in counts:
+                inflight.discard(row.get("id"))
                 counts[row["status"]] += 1
                 last_failure = row.get("reason") if row["status"] == "failed" else None
+                if row.get("stopped"):
+                    result["stop_reason"] = row.get("stop_reason") or last_failure
             if event in ("batch", "summary") and row.get("stopped") is True:
                 result.update(state="stopped", stopped=True, stop_reason=row.get("reason") or last_failure)
             elif event == "summary" and row.get("stopped") is False:
                 result.update(state="completed", stopped=False)
+    if active and result["stopped"] is None:
+        if path.with_suffix(".stop").exists() or result["stop_reason"]:
+            result.update(state="draining", stop_reason=result["stop_reason"] or "user_pause")
+        else:
+            result.update(state="running", stopped=False)
+        result["in_flight"] = sorted(inflight)
     return {**result, **counts, "processed": sum(counts.values())}
 
 
@@ -280,7 +333,7 @@ def selected_cases(path, pending, ontology):
 def save_rejected(row, exc):
     # Only retain the four graph fields, never an unrelated reasoning or debug field.
     graph = {k: v for k, v in row["graph"].items() if k in ("id", "nodes", "edges", "limit")}
-    reason = "validation_failed"
+    reason = "malformed_graph" if isinstance(exc, CLIError) else "validation_failed"
     failure = re.match(r"unmatched evidence (\d+) ([a-z]+\.[a-z_]+)", str(exc))
     if failure:
         reason = f"unmatched_evidence:{failure[1]}:{failure[2]}"
@@ -303,7 +356,14 @@ def one(key, model, ontology):
         return "skipped", cached
     item = lifecycle.prompt_item(key)
     batch.source_for(key, item["sha256"])
-    graph = ask(item, model)
+    try:
+        graph = ask(item, model)
+    except CLIError as exc:
+        if str(exc) != "malformed_graph":
+            raise
+        batch.source_for(key, item["sha256"])
+        row = {"id": key, "sha256": item["sha256"], "model": model, "graph": {}}
+        return "failed", save_rejected(row, exc)
     row = {"id": key, "sha256": item["sha256"], "model": model, "graph": graph}
     try:
         return batch.save(key, row, ontology), ""
@@ -313,12 +373,23 @@ def one(key, model, ontology):
         return "failed", save_rejected(row, exc)
 
 
-def execute(keys, model, ontology, batch_size=20):
+def execute(keys, model, ontology, batch_size=20, workers=1, require_max=False):
     folder = local_dir("kimi_runs")
     folder.mkdir(parents=True, exist_ok=True)
+    lock_path = folder / ".active"
+    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            emit(error="already_running")
+            return 1
+        return dispatch(keys, model, ontology, batch_size, workers, require_max, folder, lock)
+
+
+def dispatch(keys, model, ontology, batch_size, workers, require_max, folder, lock):
     counts = {"saved": 0, "skipped": 0, "failed": 0}
     start = time.monotonic()
-    stop = False
+    halt = Event()
     prefix = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-")
     with NamedTemporaryFile(mode="w", dir=folder, prefix=prefix, suffix=".jsonl",
                             encoding="utf8", delete=False) as log:
@@ -329,50 +400,104 @@ def execute(keys, model, ontology, batch_size=20):
             if not quiet:
                 emit(**row)
 
-        report("start", quiet=True, model=model, selected=len(keys), batch_size=batch_size)
-        for offset in range(0, len(keys), batch_size):
-            window = keys[offset:offset + batch_size]
-            number = offset // batch_size + 1
-            window_start = time.monotonic()
-            window_counts = dict.fromkeys(counts, 0)
-            for key in window:
-                tick = time.monotonic()
-                report("case_start", quiet=True, batch=number, id=key)
-                try:
-                    state, reason = one(key, model, ontology)
-                except CLIError as exc:
-                    state, reason, stop = "failed", str(exc), True
-                except (subprocess.TimeoutExpired, OSError, KeyboardInterrupt, *batch.INVALID) as exc:
-                    state, reason, stop = "failed", type(exc).__name__, True
-                counts[state] += 1
-                window_counts[state] += 1
-                report("case", batch=number, id=key, status=state, reason=reason,
-                       seconds=round(time.monotonic() - tick, 2))
-                if stop:
+        path = Path(log.name)
+        stop_path = path.with_suffix(".stop")
+        report("start", quiet=True, model=model, selected=len(keys), batch_size=batch_size,
+               workers=workers, effort="max" if require_max else "configured")
+        lock.seek(0)
+        lock.truncate()
+        lock.write(path.name)
+        lock.flush()
+
+        def task(key):
+            try:
+                if require_max:
+                    check_max_profile(model)
+                if halt.is_set() or stop_path.exists():
+                    return "skipped", "not_sent", ""
+                state, reason = one(key, model, ontology)
+                return state, reason, ""
+            except CLIError as exc:
+                error = str(exc)
+            except (Exception, KeyboardInterrupt) as exc:
+                error = type(exc).__name__
+            # Signal immediately, even if the dispatcher is draining another
+            # completion. Never re-submit a request or change models.
+            halt.set()
+            return "failed", error, error
+
+        # At most 'workers' futures exist. Batch IDs are reporting boundaries,
+        # so a slow answer never idles all of the other workers.
+        pending, windows = {}, {}
+        cursor = 0
+        stop_reason = ""
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            while pending or cursor < len(keys):
+                if stop_path.exists():
+                    halt.set()
+                    stop_reason = stop_reason or "user_pause"
+                while cursor < len(keys) and len(pending) < workers and not halt.is_set():
+                    key = keys[cursor]
+                    number = cursor // batch_size + 1
+                    tick = time.monotonic()
+                    windows.setdefault(number, (tick, dict.fromkeys(counts, 0)))
+                    report("case_start", quiet=True, batch=number, id=key)
+                    pending[pool.submit(task, key)] = (key, number, tick)
+                    cursor += 1
+                if not pending:
                     break
-            report("batch", batch=number, **window_counts, stopped=stop,
-                   seconds=round(time.monotonic() - window_start, 2))
-            if stop:
-                break
-        report("summary", **counts, remaining=len(keys) - sum(counts.values()), stopped=stop,
-               log=Path(log.name).relative_to(lifecycle.ROOT).as_posix(),
+                finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    key, number, tick = pending.pop(future)
+                    state, reason, error = future.result()
+                    stop_reason = stop_reason or error
+                    counts[state] += 1
+                    _, totals = windows[number]
+                    totals[state] += 1
+                    report("case", batch=number, id=key, status=state, reason=reason,
+                           stopped=bool(stop_reason), stop_reason=stop_reason,
+                           seconds=round(time.monotonic() - tick, 2))
+                for number in list(windows):
+                    opened, totals = windows[number]
+                    size = min(batch_size, len(keys) - (number - 1) * batch_size)
+                    if sum(totals.values()) < size and (pending or not halt.is_set()):
+                        break
+                    report("batch", batch=number, **totals, stopped=bool(stop_reason) and not pending,
+                           reason=stop_reason, seconds=round(time.monotonic() - opened, 2))
+                    del windows[number]
+        if stop_path.exists():
+            stop_reason = stop_reason or "user_pause"
+        report("summary", **counts, remaining=len(keys) - cursor, stopped=bool(stop_reason),
+               reason=stop_reason, log=path.relative_to(lifecycle.ROOT).as_posix(),
                seconds=round(time.monotonic() - start, 2))
-    return int(bool(counts["failed"]))
+    return int(bool(counts["failed"] or stop_reason))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--run", action="store_true", help="invoke Kimi and save unreviewed candidates")
     parser.add_argument("--limit", type=int, help="maximum case count")
-    parser.add_argument("--batch-size", type=int, default=20, help="number of sequential cases per summary")
+    parser.add_argument("--batch-size", type=int, default=20, help="number of cases per summary")
+    parser.add_argument("--workers", type=int, default=1, choices=range(1, 6))
+    parser.add_argument("--require-max", action="store_true",
+                        help="require standard managed K3.1 Pro and max effort before each request")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     select = parser.add_mutually_exclusive_group()
     select.add_argument("--status", action="store_true", help="inspect local coverage and latest run log only")
+    select.add_argument("--stop", action="store_true", help="stop dispatch and drain already submitted requests")
     select.add_argument("--all-pending", action="store_true", help="all pending cases without a cached result")
     select.add_argument("--ids", nargs="+", help="specific pending IDs, in order")
     select.add_argument("--selection", type=Path, help="graph JSON export, requires an explicit --limit")
     select.add_argument("--sample", action="store_true", help="fixed proportional sample across both catalogs")
     args = parser.parse_args(argv)
+    if args.stop:
+        if args.run or args.limit is not None:
+            parser.error("--stop cannot be combined with --run or --limit")
+        path = active_run()
+        if path:
+            path.with_suffix(".stop").touch(mode=0o600)
+        emit(state="draining" if path else "idle")
+        return 0
     if args.status:
         if args.run or args.limit is not None:
             parser.error("--status cannot be combined with --run or --limit")
@@ -390,6 +515,11 @@ def main(argv=None):
         parser.error("expected a kimi-code/ model")
     if "highspeed" in args.model.lower():
         parser.error("highspeed models are disabled for lifecycle extraction")
+    if args.require_max:
+        try:
+            check_max_profile(args.model)
+        except (CLIError, OSError, ImportError, TypeError, ValueError, AttributeError):
+            parser.error("cannot verify standard K3.1 Pro with max effort (requires Python 3.11+)")
     pending = lifecycle.pending_ids()
     ontology = lifecycle.ontology()
     if args.selection:
@@ -412,9 +542,10 @@ def main(argv=None):
     ready = [key for key in keys if cache_state(key, ontology) != "pending"] if args.sample or args.ids else []
     # Keep the initial progress line short on unattended runs. Preview still lists every selected ID.
     listed = keys[:args.batch_size] if args.run and args.all_pending else keys
-    emit(run=args.run, model=args.model, ids=listed, selected=len(keys), cached=ready,
+    emit(run=args.run, model=args.model, workers=args.workers, effort="max" if args.require_max else "configured",
+         ids=listed, selected=len(keys), cached=ready,
          batch_size=args.batch_size, requests=len(keys) - len(ready))
-    return execute(keys, args.model, ontology, args.batch_size) if args.run else 0
+    return execute(keys, args.model, ontology, args.batch_size, args.workers, args.require_max) if args.run else 0
 
 
 if __name__ == "__main__":

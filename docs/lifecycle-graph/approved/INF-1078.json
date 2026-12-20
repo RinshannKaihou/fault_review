@@ -1,0 +1,152 @@
+{
+  "id": "INF-1078",
+  "sha256": "5a13e00537bbfc57765b49c8742bd6a7c3fb2d78f74896fdda75e3b0e0935709",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1078",
+    "nodes": [
+      [
+        "config",
+        "GlmMoeDsa 请求编译（V2 下 mode>=3）"
+      ],
+      [
+        "forward",
+        "V2 的 DeepseekV32Model 缺编译支持装饰"
+      ],
+      [
+        "runtime",
+        "V2 未补装饰时编译为 no-op，仅警告一行后跑 eager"
+      ],
+      [
+        "metric",
+        "无崩溃且输出正确，但延迟与吞吐偏离预期"
+      ],
+      [
+        "metric",
+        "单行警告易淹没在启动日志中"
+      ],
+      [
+        "config",
+        "V2 本地补装饰并使用 fullgraph=True"
+      ],
+      [
+        "compiler",
+        "fullgraph 无法追踪 lru_cache 包裹的能力探测 C 调用"
+      ],
+      [
+        "compiler",
+        "fullgraph 无法追踪 ContextVar.get"
+      ],
+      [
+        "compiler",
+        "fullgraph 也拒绝 @torch._dynamo.disable"
+      ],
+      [
+        "config",
+        "关闭 V2 并用 model-class override 回退到 V1"
+      ],
+      [
+        "compiler",
+        "V1 在 KV 缓存初始化试运行时触发 Inductor 断言失败"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + GlmMoeDsa/DSA V2 runner 模型 + `--compilation-config mode>=3`（config 组合即触发；V1 回退需额外 override）",
+        "original.mechanism",
+        "V2 runner 的 DSA 模型类缺 compile 支持装饰 → mode=3 打印一行警告后静默 eager（编译成 no-op 无提示）。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "V2 runner 的 DSA 模型类缺 compile 支持装饰 → mode=3 打印一行警告后静默 eager（编译成 no-op 无提示）。",
+        "cause.behavior",
+        "DeepseekV32Model 缺 @support_torch_compile，编译成 no-op"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "effect.detail",
+        "警告后以 eager 运行，输出正确但延迟/吞吐偏离预期，警告易淹没在启动日志；",
+        "original.behavior",
+        "**无 crash、输出正确**——纯性能/语义静默降级：用户以为在跑编译路径实际 eager（延迟/吞吐偏离预期）"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "effect.detail",
+        "启动日志仅一行 \"model does not support it\" 警告后以 eager 运行，输出正确但延迟/吞吐偏离预期，警告易淹没在启动日志；"
+      ],
+      [
+        0,
+        6,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + GlmMoeDsa/DSA V2 runner 模型 + `--compilation-config mode>=3`",
+        "cause.behavior",
+        "补装饰后 fullgraph 拒绝 lru_cache 能力探测与 ContextVar.get"
+      ],
+      [
+        5,
+        6,
+        "触发",
+        "original.mechanism",
+        "本地补装饰后 `wrapper.py` 的 `fullgraph=True` 拒绝两处：`fused_q_cutedsl.py:37` 的 `current_platform.has_device_capability(100)`（`@lru_cache` 包裹的 C 调用不可 trace）"
+      ],
+      [
+        0,
+        7,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + GlmMoeDsa/DSA V2 runner 模型 + `--compilation-config mode>=3`",
+        "cause.behavior",
+        "补装饰后 fullgraph 拒绝 lru_cache 能力探测与 ContextVar.get"
+      ],
+      [
+        5,
+        7,
+        "触发",
+        "cause.behavior",
+        "补装饰后 fullgraph 拒绝 lru_cache 能力探测与 ContextVar.get",
+        "original.mechanism",
+        "`workspace.py:153` 的 `_workspace_lane.get()`（ContextVar.get 不支持 trace，`@torch._dynamo.disable` 也因 fullgraph 被拒）。"
+      ],
+      [
+        5,
+        8,
+        "触发",
+        "original.mechanism",
+        "本地补装饰后 `wrapper.py` 的 `fullgraph=True` 拒绝两处",
+        "original.mechanism",
+        "`workspace.py:153` 的 `_workspace_lane.get()`（ContextVar.get 不支持 trace，`@torch._dynamo.disable` 也因 fullgraph 被拒）。"
+      ],
+      [
+        0,
+        10,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + GlmMoeDsa/DSA V2 runner 模型 + `--compilation-config mode>=3`（config 组合即触发；V1 回退需额外 override）",
+        "cause.behavior",
+        "V1 回退撞 Inductor 断言"
+      ],
+      [
+        9,
+        10,
+        "触发",
+        "original.mechanism",
+        "`VLLM_USE_V2_MODEL_RUNNER=0` + model-class override 走 V1 又在 KV-cache init dummy run 死于 `AssertionError: triton_kernel_wrapper_functional was not removed`。",
+        "cause.behavior",
+        "V1 回退撞 Inductor 断言"
+      ]
+    ],
+    "limit": "实测为 GLM-5.2 INT4、mode=3、8×A100 TP8、MTP k=3。V2 静默降级需编译请求与装饰缺失共同成立。fullgraph 失败仅见于本地补装饰后的尝试，V1 断言仅见于关闭 V2 并额外覆盖模型类的回退路径。未记录已合入修复。"
+  }
+}

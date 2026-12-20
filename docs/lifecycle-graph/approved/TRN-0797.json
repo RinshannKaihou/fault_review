@@ -1,0 +1,91 @@
+{
+  "id": "TRN-0797",
+  "sha256": "8c969121a644cd5a94660a778af72bafca37c6703930152e0fa442dc1bf56b78",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0797",
+    "nodes": [
+      [
+        "config",
+        "torch_npu 2.12.0 与 Ascend 950P"
+      ],
+      [
+        "kernel",
+        "NPU pack 输出保留 padding 布局"
+      ],
+      [
+        "grad",
+        "NPU 沿用按原布局生成的 PyTorch 反向"
+      ],
+      [
+        "forward",
+        "无 RNN 的 pack→pad 往返前向恒等"
+      ],
+      [
+        "grad",
+        "反向将 96 行数据按 54 行布局解释"
+      ],
+      [
+        "metric",
+        "输入梯度最大偏差 NPU 为 4.58、CPU 为 0"
+      ],
+      [
+        "metric",
+        "往返反向对比 CPU 梯度并检查形状"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "torch_npu 2.12.0 + Ascend 950P；pack_padded_sequence（enforce_sorted=True）+ 反向",
+        "original.mechanism",
+        "op-plugin 的 NPU pack_padded_sequence kernel 有意改变了输出布局——标准 PyTorch 的 packed data 是 [sum(lengths), *]，NPU 侧保留 padding 变成 [T0*B, *]"
+      ],
+      [
+        1,
+        3,
+        "表现",
+        "original.mechanism",
+        "NPU 侧保留 padding 变成 [T0*B, *]，实测 lens=[12,12,9,7,7,4,2,1]、T=12、B=8 时 CPU 是 (54,3)、NPU 是 (96,3)。前向仍是恒等映射（pack 再 pad_packed_sequence 还原成原张量），所以前向看不出异常；",
+        "original.behavior",
+        "用 pack_padded_sequence + pad_packed_sequence 做一次纯往返（中间不放 RNN），前向结果和输入一模一样，所以模型前向看不出问题；"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "cause.behavior",
+        "NPU kernel 有意把 packed data 从 [sum(lengths),*] 改成保留 padding 的 [T0*B,*]，反向仍是 PyTorch 按原布局生成的那份，前反向两套布局约定不对齐。",
+        "original.mechanism",
+        "NPU 没有覆盖它，96 行数据被按 54 行的布局解释，梯度即错。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "但 _pack_padded_sequence 的反向是与后端无关的那一份 PyTorch 实现，按原布局假设生成，NPU 没有覆盖它，96 行数据被按 54 行的布局解释，梯度即错。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "但 _pack_padded_sequence 的反向是与后端无关的那一份 PyTorch 实现，按原布局假设生成，NPU 没有覆盖它，96 行数据被按 54 行的布局解释，梯度即错。",
+        "original.behavior",
+        "但 backward 之后输入的梯度就错了——NPU 上 max|x.grad - expected| 是 4.58，CPU 是 0，不是精度级差异。"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "pack→pad 往返后 backward，与 CPU 的 x.grad 比 max|diff|；同时打印 p.data.shape（NPU 是 T*B 而非 sum(lengths)）"
+      ]
+    ],
+    "limit": "布局误读由 NPU 保留 padding 与反向沿用原布局共同造成。实测为 torch_npu 2.12.0、Ascend 950P、enforce_sorted=True、无 RNN 往返，lens=[12,12,9,7,7,4,2,1]、T=12、B=8。master 仅核对代码，其他硬件及含 RNN 训练的影响未验证。编目时 issue 仍开放，修复待定。"
+  }
+}

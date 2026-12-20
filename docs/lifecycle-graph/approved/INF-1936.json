@@ -1,0 +1,133 @@
+{
+  "id": "INF-1936",
+  "sha256": "c03f550b3309ab60a74dc0381470d154168914e953663794986142268a01771e",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1936",
+    "nodes": [
+      [
+        "quant",
+        "msmodelslim 26.1.0 将 GLM-4.6V 量化为 W8A8"
+      ],
+      [
+        "quant",
+        "随权重保存含非默认采样项的 generation_config.json"
+      ],
+      [
+        "load",
+        "用 W8A8 量化产物拉起 vLLM 服务"
+      ],
+      [
+        "config",
+        "vLLM 优先读取产物配置并覆盖默认采样参数"
+      ],
+      [
+        "output",
+        "文本推理 content 恒为 null 且 thinking 死循环"
+      ],
+      [
+        "output",
+        "各校准组合下图片推理 content=null 且达到生成长度上限"
+      ],
+      [
+        "gate",
+        "检查落盘配置是否携带非默认采样项"
+      ],
+      [
+        "metric",
+        "查看 vLLM 启动时的采样参数覆盖警告"
+      ],
+      [
+        "config",
+        "删 top_k/top_p 或设 repetition_penalty=1.2"
+      ],
+      [
+        "kernel",
+        "TP=8 启动时算子末维 352 不满足整除 64 的要求"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "cause.behavior",
+        "msmodelslim 26.1.0 保存量化权重时原样带出含 top_k=2、top_p=0.6、temperature=0.8、do_sample 的 generation_config.json",
+        "original.mechanism",
+        "问题出在产物目录里的 generation_config.json：它带着 `{\"top_k\": 2, \"top_p\": 0.6, \"temperature\": 0.8, \"do_sample\": true}` 一起被保存下来"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "msmodelslim 量化产物直接交给 vLLM 拉起（generation_config.json 被一并保存并被推理框架优先读取）",
+        "original.mechanism",
+        "实测矩阵：BF16 基线文本/图片都正常；W8A8 各校准组合下文本与图片分别失败"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "msmodelslim 26.1.0 保存量化权重时原样带出含 top_k=2、top_p=0.6、temperature=0.8、do_sample 的 generation_config.json，vLLM 启动时用它覆盖默认采样参数"
+      ],
+      [
+        2,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "msmodelslim 量化产物直接交给 vLLM 拉起（generation_config.json 被一并保存并被推理框架优先读取）",
+        "original.mechanism",
+        "vLLM 拉起时报 'Default vLLM sampling parameters have been overridden by the model's generation_config.json: {repetition_penalty: 1.05, temperature: 0.8, top_k: 2, top_p: 0.6}'，即推理侧默认采样被这份配置覆盖。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "GLM-4.6V W8A8 文本推理 content 恒 null、thinking 死循环（删 top_k/top_p 或加 repetition_penalty 1.2 才恢复）",
+        "original.mechanism",
+        "即推理侧默认采样被这份配置覆盖。实测矩阵：BF16 基线文本/图片都正常；W8A8 各校准组合下文本与图片分别失败；手动改掉 generation_config 的 top_k/top_p 后文本恢复但图片仍 content=null；加 repetition_penalty 1.2 文本稳定。"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.mechanism",
+        "BF16 基线文本/图片都正常；W8A8 各校准组合下文本与图片分别失败；手动改掉 generation_config 的 top_k/top_p 后文本恢复但图片仍 content=null",
+        "effect.detail",
+        "图片推理各配置下 content=null、finish_reason=length，量化日志仍 SUCCESS"
+      ],
+      [
+        1,
+        6,
+        "检测",
+        "mitigation.detect",
+        "量化产物落盘后检查 generation_config.json 是否携带非默认采样项"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "拉起服务时看 vLLM 是否打印 sampling parameters overridden by generation_config 警告"
+      ],
+      [
+        4,
+        8,
+        "规避",
+        "mitigation.fix",
+        "实测删除 generation_config 中的 top_k/top_p 或加 repetition_penalty 1.2 可缓解文本侧（未核实是否为官方方案）"
+      ],
+      [
+        2,
+        9,
+        "表现",
+        "original.mechanism",
+        "另在 TP=8 拉起时报 aclnnDequantSwigluQuantV2 shape 错误（lastdimSize of x must be divisible by 64，actual 352）。"
+      ]
+    ],
+    "limit": "记录环境为 Ubuntu 22.04 aarch64、Python 3.12、msmodelslim 26.1.0（commit 29e6c1dd），所述量化命令使用 8 张校准图片。量化日志显示 SUCCESS，BF16 基线文本和图片均正常。规避仅在文本侧实测有效，未核实是否为官方方案。修改 top_k/top_p 后图片仍为 content=null，未证实图片异常由采样覆盖导致。TP=8 的算子错误为独立报告的启动现象。编目时 issue 未给出修复。"
+  }
+}

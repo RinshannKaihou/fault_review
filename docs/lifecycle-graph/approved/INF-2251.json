@@ -1,0 +1,132 @@
+{
+  "id": "INF-2251",
+  "sha256": "25094642ae53faff3fe883ee9ce7f1504ee8f5b070d5d03c28e510987de6a498",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2251",
+    "nodes": [
+      [
+        "kernel",
+        "布局守卫与实际内核约束失配"
+      ],
+      [
+        "kernel",
+        "转置非16B对齐行漏读且部分核残留旧值"
+      ],
+      [
+        "metric",
+        "转置PCC近0"
+      ],
+      [
+        "kernel",
+        "1D矩阵乘放行交错输出并借用in0缓冲"
+      ],
+      [
+        "kernel",
+        "矩阵乘多块输出时行块只消费一次"
+      ],
+      [
+        "metric",
+        "矩阵乘PCC约0.3"
+      ],
+      [
+        "kernel",
+        "切片降级后将预分配TILE输出交给RM写入器"
+      ],
+      [
+        "kernel",
+        "切片按tile读取RM字节导致输出全错"
+      ],
+      [
+        "kernel",
+        "切片写入器越过L1分配末尾"
+      ],
+      [
+        "gate",
+        "与torch参考实现逐元素对照并检查PCC"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "transpose.cpp:203 守卫检查逻辑 tile 倍数，但 noc_async_*_sharded 实际要求 shard 行 16B 对齐",
+        "original.mechanism",
+        "bf16 (1,1,32,96) WIDTH_SHARDED 8 核（shard [32,12]，行 24B）时 6 次 32B 读代替 8 次 24B 读（末 2 shard/行不读、8B padding 进 CB），写侧 [96,4] 输出每行只写 4/8 页、核 4-7 留旧 L1，PCC 近 0 无报错"
+      ],
+      [
+        1,
+        2,
+        "表现",
+        "original.mechanism",
+        "6 次 32B 读代替 8 次 24B 读（末 2 shard/行不读、8B padding 进 CB），写侧 [96,4] 输出每行只写 4/8 页、核 4-7 留旧 L1，PCC 近 0 无报错"
+      ],
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "以 in0_shard_width/in0_block_w==1 借用 in0 数据流缓冲（RO_IN0_TENSOR 视图），mcast_in1 分支只查 shard 几何与 in1 布局、out_block 限制在 is_sharded() 守卫内而 interleaved 输出放行"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "out_block_h=4、in0_num_blocks_y=in1_num_blocks_x=2 时四块输出走过仅前向的缓冲，行块只消费一次，PCC≈0.3"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "四块输出走过仅前向的缓冲，行块只消费一次，PCC≈0.3"
+      ],
+      [
+        0,
+        6,
+        "导致",
+        "original.mechanism",
+        "step!=1 触发 rm_only 把 TILE 输入降级 ROW_MAJOR 后，slice.cpp:380 无条件把调用者 TILE 分页的预分配输出交给 RM writer（同文件已有 can_land_in_preallocated 判据未用）"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "无条件把调用者 TILE 分页的预分配输出交给 RM writer（同文件已有 can_land_in_preallocated 判据未用），输出按 tile 读 RM 字节全错且 writer 越过 L1 分配末尾"
+      ],
+      [
+        6,
+        8,
+        "导致",
+        "original.mechanism",
+        "无条件把调用者 TILE 分页的预分配输出交给 RM writer（同文件已有 can_land_in_preallocated 判据未用），输出按 tile 读 RM 字节全错且 writer 越过 L1 分配末尾"
+      ],
+      [
+        2,
+        9,
+        "检测",
+        "mitigation.detect",
+        "与 torch 参考实现逐元素对照（PCC 检查）可检出；布局校验层全部放行"
+      ],
+      [
+        5,
+        9,
+        "检测",
+        "mitigation.detect",
+        "与 torch 参考实现逐元素对照（PCC 检查）可检出；布局校验层全部放行"
+      ],
+      [
+        7,
+        9,
+        "检测",
+        "mitigation.detect",
+        "与 torch 参考实现逐元素对照（PCC 检查）可检出；布局校验层全部放行"
+      ]
+    ],
+    "limit": "三个独立算子故障共享布局守卫失配机制，在 Wormhole N150、tt-metal f288db45673 的 quasar 实验路径上分别静默触发。转置为非16B对齐的24B行，4核48B行对照正确；矩阵乘要求多块输出并借用in0缓冲；切片要求rm_only降级配预分配TILE输出，step=1且begin非对齐也报告同型故障。torch对照可检出错值，未证明能直接检测越界写。编目时三个issue均open，修复待定。"
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "id": "INF-1463",
+  "sha256": "452cf853c897959c3bcbb3dc75a083717d1580b0c74e2e8a950a7fe3a86ea4c6",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1463",
+    "nodes": [
+      [
+        "config",
+        "Hopper 开启 warp_specialize，tile 分给两组"
+      ],
+      [
+        "compiler",
+        "第二组指针的 arange 已切片到 [64,128)"
+      ],
+      [
+        "compiler",
+        "sliceOp 将 off_m+64 映射共享给第二组全部克隆操作"
+      ],
+      [
+        "compiler",
+        "克隆时指针行偏移再次加 64"
+      ],
+      [
+        "kernel",
+        "将 64~127 行错存到 128~191 行"
+      ],
+      [
+        "kernel",
+        "越过 tile 边界写入 192 行缓冲的 guard 区且无报错"
+      ],
+      [
+        "gate",
+        "对照 warp_specialize 开关并用 NaN 预填输出缓冲"
+      ],
+      [
+        "config",
+        "关闭 warp_specialize 规避"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "Hopper 上 warp_specialize=True 把 tile 分给两个 consumer warp group（如 BLOCK_M=128 + num_warps=4）时",
+        "original.mechanism",
+        "指针访问携带每行偏移（off_m + tl.arange(0,128)）且 pass 已把该 arange 切片到 [64,128)"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "Triton main Hopper + warp_specialize=True（tile 分两个 consumer warp group）+ descriptor 访问与指针访问共用行偏移变量",
+        "original.mechanism",
+        "descriptor 访问只携带块起始坐标，pass 给第二 consumer 的副本 off_m + 64；指针访问携带每行偏移（off_m + tl.arange(0,128)）且 pass 已把该 arange 切片到 [64,128)；但 sliceOp 把 off_m -> off_m+64 记录进所有为第二 consumer 克隆的 op 共享的映射"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "sliceOp 把 off_m→off_m+64 记入第二 consumer 全部克隆 op 共享的映射；指针偏移本已按行切片，克隆时再加 64"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "sliceOp 把 off_m -> off_m+64 记录进所有为第二 consumer 克隆的 op 共享的映射，指针偏移因此加两次 64。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "指针偏移本已按行切片，克隆时再加 64，第二组 64~127 行被存到 128~191 行。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "True 时行错位写出 tile 边界（192 行缓冲的 guard 区被写入）。",
+        "effect.detail",
+        "128×128 tile warp_specialize=False 全对、=True 行错位写出 tile 边界 64 行、无错误消息"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "warp_specialize True/False 对照 + NaN 预填输出缓冲检测未写/错写行"
+      ],
+      [
+        5,
+        7,
+        "规避",
+        "mitigation.fix",
+        "待定（issue open；规避 warp_specialize=False）"
+      ]
+    ],
+    "limit": "触发条件为 Triton main 在 Hopper 上开启 warp_specialize，tile 分给两个 consumer warp group，且 descriptor 读取与指针写入共用行偏移变量。单 program、128×128 tile 复现中，关闭该开关后 128 行全部正确写入。编目时 issue 仍开放，修复待定。"
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "id": "TRN-0770",
+  "sha256": "6a2e3810d555484404b145614ea8f17a79d4f06c143b29e7ff6bf6a481b343a5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0770",
+    "nodes": [
+      [
+        "config",
+        "PPO/GRPO 用 bf16 fused 且温度非1"
+      ],
+      [
+        "kernel",
+        "bf16 logits 先除温度再升 fp32"
+      ],
+      [
+        "policy",
+        "T=0.7 时 old_logprob 与采样记录最大差0.054"
+      ],
+      [
+        "loss",
+        "importance ratio 与 KL 带固定偏差"
+      ],
+      [
+        "metric",
+        "训练不报错且 loss 曲线看似正常"
+      ],
+      [
+        "gate",
+        "同批对拍 fused 与 fp32/T 路径"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "verl FusedLinearForPPO torch 后端（默认 fused backend）+ temperature≠1 的 PPO/GRPO 训练 + bf16 logits；H100 实测。",
+        "original.mechanism",
+        "在 torch 后端中先对 bf16 logits 做 temperature 除法，再把结果 upcast 到 fp32 计算 log-prob 与 entropy。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "在 torch 后端中先对 bf16 logits 做 temperature 除法，再把结果 upcast 到 fp32 计算 log-prob 与 entropy。rollout 采样器侧用的是 fp32 logits / T，两条路径在除法这一步就分叉：bf16 的量化步长把 logprob 误差放大到 0.054（T=0.7）。",
+        "effect.detail",
+        "T=0.7 时 logprob 与 rollout 采样器公式最大差 0.054"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "训练侧重算的 old_logprob 与 rollout 采样器记录的 logprob 系统性对不上（T=0.7 最大差 0.054），importance ratio 与 KL 因此带一个随温度放大的固定偏差"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.behavior",
+        "训练侧重算的 old_logprob 与 rollout 采样器记录的 logprob 系统性对不上（T=0.7 最大差 0.054），importance ratio 与 KL 因此带一个随温度放大的固定偏差；训练不报错、loss 曲线看起来正常"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "同 batch 用 fused 与未融合路径（fp32 logits/T）对拍 logprob 与 entropy；temperature≠1 时差异随 bf16 量化步长放大"
+      ]
+    ],
+    "limit": "限于 verl FusedLinearForPPO 的 torch 后端和 bf16 logits。0.054 为 H100、T=0.7 实测，温度越低差异越大，T=1 时不显现。编目时 PR #8684 仍 open、未合入，建议先升 fp32 再除温度，补丁在 H100、T=0.7 实测差异降至 3.8e-6，entropy 仍以 bf16 返回。"
+  }
+}

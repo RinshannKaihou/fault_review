@@ -1,0 +1,76 @@
+{
+  "id": "INF-0459",
+  "sha256": "b59e633830b5e479cc9e9469dd82f41f0d8ffb0d9a24c832a2acdf1fd04e0c67",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0459",
+    "nodes": [
+      [
+        "schedule",
+        "DSV4 CP prefill，chunk 恰为 cp_size token"
+      ],
+      [
+        "runtime",
+        "单行 shard 被判为连续，.contiguous() 不拷贝"
+      ],
+      [
+        "runtime",
+        "shard 保留 cp_size 倍膨胀的 row pitch"
+      ],
+      [
+        "kernel",
+        "aiter mhc_pre 按膨胀 pitch 越界寻址"
+      ],
+      [
+        "runtime",
+        "GPU 报 Memory access fault"
+      ],
+      [
+        "kernel",
+        "越界地址恰好映射时可能静默损坏"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "CP round-robin 切分对 view 切片调 .contiguous()；chunk 恰为 cp_size token 时 shard 仅 1 行，被判为连续不拷贝，保留 cp_size 倍膨胀的 row pitch。",
+        "original.trigger_surface",
+        "DSV4 CP prefill + chunk 恰 cp_size token"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "size-1 外维 `is_contiguous()` 恒 True→`.contiguous()` 为 no-op→shard 保留 `cp_size` 倍膨胀的 row pitch（`cp_size*row_numel` 而非 `row_numel`）。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "shard 保留 `cp_size` 倍膨胀的 row pitch（`cp_size*row_numel` 而非 `row_numel`）。下游用 `stride(0)` 作 pitch 的 kernel 将 shard 视为 `cp_size` 倍大。",
+        "effect.detail",
+        "下游按 stride(0) 取 pitch 的 aiter mhc_pre 越界寻址"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "aiter `mhc_pre` 据此 size buffer descriptor 越界寻址→`Memory access fault by GPU node-N`（8 GPU 8 不同地址）。"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "effect.detail",
+        "下游按 stride(0) 取 pitch 的 aiter mhc_pre 越界寻址，报 Memory access fault by GPU；越界地址恰好已映射时可能静默损坏。"
+      ]
+    ],
+    "limit": "静默损坏是越界地址恰好已映射时的条件性风险，未给出本条实测数值后果。其他模型和 chunk 大小未验证。编目时 PR 仍为 open，检测与修复均待定。"
+  }
+}

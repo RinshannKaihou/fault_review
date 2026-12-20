@@ -1,0 +1,162 @@
+{
+  "id": "TRN-0819",
+  "sha256": "7b3fb06d085d3864f49cc3d428b0c1fe8a65df0446dad52011d5289d0fe3f9a6",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0819",
+    "nodes": [
+      [
+        "kernel",
+        "A8W8 权重为 FRACTAL_NZ 且 N 为偶数非 32 倍数"
+      ],
+      [
+        "config",
+        "host 只校验 N 为偶数并放行"
+      ],
+      [
+        "kernel",
+        "Cast 缺兜底，dstOffset 非 16 对齐时整段漏写"
+      ],
+      [
+        "kernel",
+        "tailNum 非 16 倍数时尾块归约纳入界外未初始化数据"
+      ],
+      [
+        "kernel",
+        "int8 输出 16/16 行均有错且无报错"
+      ],
+      [
+        "kernel",
+        "N=2064 时 out_scale 偏差约 0.2"
+      ],
+      [
+        "kernel",
+        "N=2104/2128/1072 时 out_scale 为 NaN"
+      ],
+      [
+        "quant",
+        "下游量化受污染"
+      ],
+      [
+        "metric",
+        "与 CPU 参考逐行比对 int8 输出和 out_scale"
+      ],
+      [
+        "config",
+        "补充 N%32 校验并拒绝非对齐配置"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "三是 host/tiling 层只校验 N 为偶数、不校验 32 对齐，aclnn 接口 A8W8/A8W4 分支同样无该校验，非法配置被放行到 kernel 静默错值。",
+        "original.trigger_surface",
+        "A8W8 权重 FRACTAL_NZ、N 为偶数且非 32 倍数；A2/A3 arch22 kernel，v1/v2 均命中"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "CastFp32ToInt8Template 只处理 tokenLen%32==0 与 %16==0 两个分支，缺 else 兜底，dstOffset（loopIdx*tokenLen/2）非 16 对齐时该段输出整段不被写入",
+        "original.trigger_surface",
+        "A8W8 权重 FRACTAL_NZ、N 为偶数且非 32 倍数；A2/A3 arch22 kernel，v1/v2 均命中"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "ReduceMaxSmall 尾块在 tailNum 非 16 倍数时让 WholeReduceMax 把界外未初始化数据纳入归约，产生错误 max 或 NaN",
+        "original.trigger_surface",
+        "A8W8 权重 FRACTAL_NZ、N 为偶数且非 32 倍数；A2/A3 arch22 kernel，v1/v2 均命中"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.mechanism",
+        "host/tiling 层只校验 N 为偶数、不校验 32 对齐，aclnn 接口 A8W8/A8W4 分支同样无该校验，非法配置被放行到 kernel 静默错值",
+        "effect.detail",
+        "A8W8+NZ、N=2064/2104/2128/1072 时 int8 输出 16/16 行全错、每行 553~658/1032 元素超差；out_scale 错值或 NaN，无报错，同输入两次结果一致。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "dstOffset（loopIdx*tokenLen/2）非 16 对齐时该段输出整段不被写入",
+        "effect.detail",
+        "A8W8+NZ、N=2064/2104/2128/1072 时 int8 输出 16/16 行全错、每行 553~658/1032 元素超差；out_scale 错值或 NaN，无报错，同输入两次结果一致。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "ReduceMaxSmall 尾块在 tailNum 非 16 倍数时让 WholeReduceMax 把界外未初始化数据纳入归约，产生错误 max 或 NaN",
+        "original.mechanism",
+        "不经 int8 cast 的 out_scale（fp32）同样错误，N=2064 时偏差约 0.2，N=2104/2128/1072 时直接为 NaN，向下游全面污染。"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "original.mechanism",
+        "ReduceMaxSmall 尾块在 tailNum 非 16 倍数时让 WholeReduceMax 把界外未初始化数据纳入归约，产生错误 max 或 NaN",
+        "original.mechanism",
+        "不经 int8 cast 的 out_scale（fp32）同样错误，N=2064 时偏差约 0.2，N=2104/2128/1072 时直接为 NaN，向下游全面污染。"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.behavior",
+        "同时 out_scale 这一路 fp32 输出也错，偏差约 0.2，或者直接变成 NaN，把下游量化全部污染。",
+        "original.mechanism",
+        "N=2064 时偏差约 0.2，N=2104/2128/1072 时直接为 NaN，向下游全面污染。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "同时 out_scale 这一路 fp32 输出也错，偏差约 0.2，或者直接变成 NaN，把下游量化全部污染。",
+        "original.mechanism",
+        "N=2064 时偏差约 0.2，N=2104/2128/1072 时直接为 NaN，向下游全面污染。"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "按 N%32!=0 构造 A8W8 grouped matmul，与 CPU 参考逐行比对 int8 输出与 out_scale，检查 out_scale 是否 NaN"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "按 N%32!=0 构造 A8W8 grouped matmul，与 CPU 参考逐行比对 int8 输出与 out_scale，检查 out_scale 是否 NaN"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "按 N%32!=0 构造 A8W8 grouped matmul，与 CPU 参考逐行比对 int8 输出与 out_scale，检查 out_scale 是否 NaN"
+      ],
+      [
+        1,
+        9,
+        "修复",
+        "original.mechanism",
+        "修复 PR !16506 已合入（补 N%32 校验，把静默错值改为拒绝）"
+      ]
+    ],
+    "limit": "实测为 A8W8+NZ、arch22、M=16、K=256、E=1、N=2064/2104/2128/1072，N=2048 对照正常。编目时 !16506 已合入，仅拒绝非对齐 N，支持正确计算的 !17330 仍 open。"
+  }
+}

@@ -1,0 +1,173 @@
+{
+  "id": "INF-1821",
+  "sha256": "83377472c9839a3d1d8fe038ab84a31c7e7ce5a14ce1a9650ebf626fe5554c6b",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1821",
+    "nodes": [
+      [
+        "kv",
+        "KV 池重构丢失三个 TP 不对等生产入口"
+      ],
+      [
+        "config",
+        "PD 分离下 Prefill TP=2、Decode TP=1"
+      ],
+      [
+        "kv",
+        "收发线程构造时未传入 TP 不对等 worker"
+      ],
+      [
+        "kv",
+        "start_load_kv 不再分发至 _load_kv_tp_mismatch"
+      ],
+      [
+        "kv",
+        "分条 PUT 与异步分条 GET 不可达"
+      ],
+      [
+        "kv",
+        "同步加载落到普通 GET"
+      ],
+      [
+        "kv",
+        "Decode 普通 PUT 只写 head_or_tp_rank:0"
+      ],
+      [
+        "kv",
+        "下一轮 Prefill 查 8 个键仅 4 个存在"
+      ],
+      [
+        "kv",
+        "整段前缀被判不命中"
+      ],
+      [
+        "metric",
+        "前缀命中量 hit_tokens=0"
+      ],
+      [
+        "forward",
+        "请求退化为全量重算"
+      ],
+      [
+        "metric",
+        "初始化报 TP mismatch 且每 128 token 报 PUT 成功"
+      ],
+      [
+        "gate",
+        "原有测试未覆盖生产链而漏检"
+      ],
+      [
+        "gate",
+        "比对 effective rank 对象数与 exists_count"
+      ],
+      [
+        "gate",
+        "检查收发线程构造时 worker 是否为 None"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "#11444 重构 KV 池初始化、传输线程构造与 load 分发时丢掉了三个生产入口：KVCacheStoreSendingThread 与 KVCacheStoreRecvingThread 构造时没有传入 TP 不对等的 worker，故分条 PUT 与异步分条 GET 不可达；"
+      ],
+      [
+        0,
+        3,
+        "导致",
+        "cause.behavior",
+        "#11444 重构 KV 池初始化与传输线程构造后，Sending/RecvingThread 不再收到 TP 不对等 worker，start_load_kv 也不走 _load_kv_tp_mismatch，分条 I/O 不可达。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "KVCacheStoreSendingThread 与 KVCacheStoreRecvingThread 构造时没有传入 TP 不对等的 worker，故分条 PUT 与异步分条 GET 不可达；"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "KVPoolWorker.start_load_kv() 也不再路由到 _load_kv_tp_mismatch()，同步加载落到普通 GET。"
+      ],
+      [
+        1,
+        6,
+        "触发",
+        "original.mechanism",
+        "在 MultiConnector 拓扑下 Decode(TP=1) 需把 KV 拆进 effective_tp=2 的 key 命名空间，缺发送线程 worker 时普通 PUT 只写 head_or_tp_rank:0，",
+        "original.trigger_surface",
+        "PD 分离 + AscendStore/MultiConnector + Prefill 与 Decode 的 TP 不一致（#11444 之后）"
+      ],
+      [
+        2,
+        6,
+        "导致",
+        "original.mechanism",
+        "在 MultiConnector 拓扑下 Decode(TP=1) 需把 KV 拆进 effective_tp=2 的 key 命名空间，缺发送线程 worker 时普通 PUT 只写 head_or_tp_rank:0，日志显示 put 只有单一 rank 的 key，"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "缺发送线程 worker 时普通 PUT 只写 head_or_tp_rank:0，日志显示 put 只有单一 rank 的 key，下一轮 Prefill 查询 keys=4 multi_tp_keys=8、exists 4/8，响应 hit_tokens=0。"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.behavior",
+        "但下一轮 Prefill 去查同一段前缀时只有一半对象存在（exists 4/8），整段前缀被拒绝、hit_tokens=0，请求退化为全量重算。"
+      ],
+      [
+        8,
+        9,
+        "表现",
+        "effect.detail",
+        "下一轮 Prefill 查 8 个 key 只有 4 个存在（exists 4/8），前缀被判不命中、hit_tokens=0；"
+      ],
+      [
+        8,
+        10,
+        "导致",
+        "original.behavior",
+        "整段前缀被拒绝、hit_tokens=0，请求退化为全量重算。"
+      ],
+      [
+        1,
+        11,
+        "表现",
+        "original.behavior",
+        "PD 分离下 Prefill 与 Decode 的 TP 不一致（典型 Prefill TP=2 / Decode TP=1）时，KV 池看似在工作：Decode 每 128 token 都打印 KV pool put 成功，初始化日志也明确报 TP mismatch detected 与 num_sub_keys。"
+      ],
+      [
+        0,
+        12,
+        "表现",
+        "original.mechanism",
+        "原有测试直接往线程里注入 mock worker 或单测 helper，未验证从配置到线程构造与分发的生产链，故未拦住。"
+      ],
+      [
+        7,
+        13,
+        "检测",
+        "mitigation.detect",
+        "在多 connector PD 拓扑下比对 KV 池中 effective rank 的对象数与 lookup 的 exists_count"
+      ],
+      [
+        2,
+        14,
+        "检测",
+        "mitigation.detect",
+        "检查传输线程构造时 worker 是否为 None"
+      ]
+    ],
+    "limit": "只写 rank 0、exists 4/8 与每 128 token 报 PUT 成功的记录限于 PD 分离、AscendStore/MultiConnector、Mooncake backend、Prefill TP=2、Decode TP=1、block_size=128 的 Qwen3-1.7B dense GQA 复现，未证明其他 TP 比例或反向配置有相同数值。编目时 issue 已关闭，正文未给修复 PR。恢复 worker 注入与 _load_kv_tp_mismatch 分发、补充 TP 双向生产链回归均为待验证建议。"
+  }
+}

@@ -1,0 +1,137 @@
+{
+  "id": "TRN-0839",
+  "sha256": "f4e6b5ad7aa73b32f1e5ad5a342fc6f887331266d7ef0cf2acf3e92e3fee9548",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0839",
+    "nodes": [
+      [
+        "config",
+        "use_vllm 下采样变换与 IS 或序列 mask 同开"
+      ],
+      [
+        "rollout",
+        "rollout 存经采样变换并重归一化的 logprob"
+      ],
+      [
+        "policy",
+        "trainer 仅按温度在全词表重算 old logprob"
+      ],
+      [
+        "policy",
+        "两种 logprob 口径差被当作训推不一致"
+      ],
+      [
+        "policy",
+        "启用 IS 修正时 token 权重偏离 1"
+      ],
+      [
+        "policy",
+        "启用序列 mask 且达到 delta 阈值时误屏蔽序列"
+      ],
+      [
+        "metric",
+        "rollout_correction/kl 显示虚假不一致"
+      ],
+      [
+        "policy",
+        "策略更新被错误加权"
+      ],
+      [
+        "policy",
+        "策略更新丢弃误屏蔽的样本"
+      ],
+      [
+        "metric",
+        "reward 曲线仍可能正常"
+      ],
+      [
+        "metric",
+        "固定模型在 CPU 对比两侧 logprob"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.behavior",
+        "GRPO 开着 top_p/top_k/min_p/repetition_penalty 同时又开 rollout 重要性采样或 off-policy 序列 mask 时，即使 rollout 与 trainer 权重完全相同，修正项也会把采样截断当成训推差异",
+        "original.trigger_surface",
+        "ms-swift GRPO + use_vllm；rollout_importance_sampling_mode 或 off_policy_sequence_mask_delta 非空；同时设置 top_p<1、top_k>0、min_p>0、repetition_penalty!=1 或 structured_outputs。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "use_vllm 的 rollout 存 processed_logprobs（已截断重归一化）",
+        "original.mechanism",
+        "rollout_importance_sampling_mode 与 off_policy_sequence_mask_delta 直接消费 old - rollout，因此采样变换本身被当成训推不一致。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "trainer 的 grpo_trainer.py 只做 logits.div_(temperature) 后 selective_log_softmax 在全词表重算 old logprob。",
+        "original.mechanism",
+        "rollout_importance_sampling_mode 与 off_policy_sequence_mask_delta 直接消费 old - rollout，因此采样变换本身被当成训推不一致。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "修正项也会把采样截断当成训推差异：token IS 权重被系统性压到 1 以下",
+        "effect.detail",
+        "权重一致时，top_p=0.9 下 2367/5009 token 差值超 1e-3、1460 个 IS 权重低于 0.99、KL 0.0148，delta=0.005 时 32/32 序列被 mask；repetition_penalty=1.1 时权重 0.035–8.29。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.behavior",
+        "修正项也会把采样截断当成训推差异：token IS 权重被系统性压到 1 以下、序列被大量误 mask。",
+        "effect.detail",
+        "权重一致时，top_p=0.9 下 2367/5009 token 差值超 1e-3、1460 个 IS 权重低于 0.99、KL 0.0148，delta=0.005 时 32/32 序列被 mask"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.behavior",
+        "修正项也会把采样截断当成训推差异：token IS 权重被系统性压到 1 以下、序列被大量误 mask。训练不报错，rollout_correction/kl 指标却显示 0.01~0.09 的『不一致』"
+      ],
+      [
+        4,
+        7,
+        "导致",
+        "original.behavior",
+        "token IS 权重被系统性压到 1 以下、序列被大量误 mask。训练不报错，rollout_correction/kl 指标却显示 0.01~0.09 的『不一致』；策略更新被错误加权或丢弃样本"
+      ],
+      [
+        5,
+        8,
+        "导致",
+        "original.behavior",
+        "序列被大量误 mask。训练不报错，rollout_correction/kl 指标却显示 0.01~0.09 的『不一致』；策略更新被错误加权或丢弃样本"
+      ],
+      [
+        3,
+        9,
+        "可能",
+        "original.behavior",
+        "训练不报错，rollout_correction/kl 指标却显示 0.01~0.09 的『不一致』；策略更新被错误加权或丢弃样本，reward 曲线仍可能正常。"
+      ],
+      [
+        3,
+        10,
+        "检测",
+        "mitigation.detect",
+        "固定模型、纯 CPU 下对比 rollout processed_logprobs 与 trainer 全词表重算；开 top_p/top_k/min_p/repetition_penalty 时检查 rollout_correction/kl 是否脱离 0、token IS 权重是否系统性偏离 1。"
+      ]
+    ],
+    "limit": "实测限于权重一致的 Qwen2.5-0.5B-Instruct fp32/CPU、32 序列（8 prompt×4）、temperature=1.0。IS 修正与序列 mask 可分别启用，误屏蔽比例取决于采样参数及 delta，不能外推至所有组合。编目时维护者仅计划拒绝相关组合、仅 metrics 时告警并补文档，issue 仍 open，未发布修复。"
+  }
+}

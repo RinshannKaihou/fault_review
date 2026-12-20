@@ -1,0 +1,111 @@
+{
+  "id": "INF-1608",
+  "sha256": "f41fc7a3ae5c2c4b9c26e26ce8c165af17c5b2f014dfe84c6cc8b756beb6e7f6",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1608",
+    "nodes": [
+      [
+        "kernel",
+        "调用方显式误传更宽的 x1_dtype/x2_dtype"
+      ],
+      [
+        "kernel",
+        "未校验字节宽度便按 override 重解释原缓冲区"
+      ],
+      [
+        "runtime",
+        "ACL 计算的覆盖范围为原缓冲区的 2~4 倍"
+      ],
+      [
+        "kernel",
+        "设备侧越界读取原缓冲区"
+      ],
+      [
+        "kernel",
+        "算子静默返回被相邻显存污染的结果"
+      ],
+      [
+        "runtime",
+        "ACL 报非法地址并崩溃"
+      ],
+      [
+        "gate",
+        "核对 override 与实际张量的位宽"
+      ],
+      [
+        "gate",
+        "将量化矩阵乘输出与 dequant 参考比对"
+      ],
+      [
+        "runtime",
+        "异常时检查 ACL 非法地址报错"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Ascend 910B + MindSpore pyboost 自定义 quant_matmul 路径；调用方显式传入更宽的 x1_dtype/x2_dtype dtype override（如 int8 权重传 float16/int32）",
+        "cause.behavior",
+        "GetQuantMatmulAclDtype 只把 override dtype 转成 aclDataType，不校验字节宽度；新路径按 override 重解释原 device buffer 而非 Cast 出新 tensor。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "ConvertType 仍沿用原 shape/stride/storage_shape 与 device_address，只换 dtype。aclCreateTensor 按 numel(storage_shape)*itemsize(override) 计算张量覆盖范围，但这块显存是按真实 dtype 的 itemsize 分配的",
+        "original.mechanism",
+        "当 override 更宽（实际 int8/uint8、override float16/int32）时读范围是 buffer 的 2~4 倍"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "original.mechanism",
+        "当 override 更宽（实际 int8/uint8、override float16/int32）时读范围是 buffer 的 2~4 倍，device 侧越界读"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.mechanism",
+        "device 侧越界读，结果被相邻显存污染或 ACL 报非法地址 crash。",
+        "original.behavior",
+        "算子不报错、照常返回结果，但读的是权重 buffer 之外 2~4 倍的显存，输出被相邻数据污染"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.mechanism",
+        "device 侧越界读，结果被相邻显存污染或 ACL 报非法地址 crash。"
+      ],
+      [
+        1,
+        6,
+        "检测",
+        "mitigation.detect",
+        "审查 x1_dtype/x2_dtype 等 override 是否与实际 tensor dtype 位宽一致"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "量化 matmul 输出与 dequant 参考比对，异常时看 ACL 是否报非法地址"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "异常时看 ACL 是否报非法地址"
+      ]
+    ],
+    "limit": "限 Ascend 910B 的 MindSpore PyBoost 自定义 quant_matmul 路径，需显式误传更宽 dtype。2~4 倍对应实际 int8/uint8、override float16/int32。无复现脚本，越界及后果未经复现验证。IsFourBitType 未覆盖 ACL_INT4，int4 override 未展开 shape，未证实其产生相同后果。编目时修复待定，issue 仅建议校验字节宽度一致或按 4bit 规则展开 shape，否则抛出 MS_EXCEPTION，确需变宽时保留 PyBoostUtils::CastTensor 路径。"
+  }
+}

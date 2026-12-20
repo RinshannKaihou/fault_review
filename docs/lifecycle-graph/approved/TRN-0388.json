@@ -1,0 +1,135 @@
+{
+  "id": "TRN-0388",
+  "sha256": "8112821f346a0eff069cc5f863927930a4bec91603771d80ed9ef670243bbadb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0388",
+    "nodes": [
+      [
+        "kernel",
+        "两段式调用 aclnnMhcPreSinkhornBackward"
+      ],
+      [
+        "grad",
+        "M·K≥2M 时 gradBias/gradPhi 系统偏离有限差分"
+      ],
+      [
+        "kernel",
+        "B=0 时两段返回 0 但三项梯度均未写入"
+      ],
+      [
+        "kernel",
+        "归约读与清零形成跨调用 WAR"
+      ],
+      [
+        "kernel",
+        "UB 越界读残渣随并发核间调度变化"
+      ],
+      [
+        "runtime",
+        "8 线程共享 aclrt context 并发重放不同 shape"
+      ],
+      [
+        "grad",
+        "梯度输出被跨调用污染，出现稳定或随机错误"
+      ],
+      [
+        "gate",
+        "多 eps 有限差分与反向梯度对拍"
+      ],
+      [
+        "gate",
+        "金丝雀与 initcheck 交叉验证未写入"
+      ],
+      [
+        "gate",
+        "racecheck 检查同 block WAR"
+      ],
+      [
+        "gate",
+        "并发重放与单线程基准比对位模式"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "表现",
+        "original.mechanism",
+        "aclnnMhcPreSinkhornBackward（Ascend 910B3×8、CANN 9.2.0，libopapi 两段式纯 C 调用实测，master arch22 与 9.2.0 零功能改动）三缺陷：(1) 大 shape 反向梯度与前向有限差分存在 ~2e-2 系统偏差，触发条件 M·K≥2M（M=B·S,K=N·C），bf16/fp16 均复现",
+        "effect.detail",
+        "M·K≥2M 起 gradBias/gradPhi 与有限差分偏差达 1e-2~3e-2 且符号可反"
+      ],
+      [
+        0,
+        2,
+        "表现",
+        "original.mechanism",
+        "B=0 空批次两段返回 0 但 gradPhi/gradAlpha/gradBias 全部未写（金丝雀 0xAB 残留，mssanitizer initcheck 交叉验证 393220 字节 GM 未初始化读）"
+      ],
+      [
+        0,
+        6,
+        "表现",
+        "original.mechanism",
+        "共享 aclrt context 8 线程并发调用时输出被跨调用污染（74 次 FAIL，2 条稳定错摘要+大 shape/空批次随机摘要）"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "cause.behavior",
+        "kernel 侧归约读与清零构成跨调用 WAR 并伴 UB 越界读，共享 context 并发调用时输出被跨调用污染。",
+        "original.mechanism",
+        "定位为 kernel 侧 mhc_pre_grad_kernel.h:938 WholeReduceSum 读 dpreLocalList_[outPos] 与 :826 Duplicate 清零的跨调用 WAR（racecheck 16 处）加 28 处 UB 越界读（串行下残渣稳定、并发下随核间调度变化）。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "cause.behavior",
+        "kernel 侧归约读与清零构成跨调用 WAR 并伴 UB 越界读，共享 context 并发调用时输出被跨调用污染。",
+        "original.mechanism",
+        "跨调用 WAR（racecheck 16 处）加 28 处 UB 越界读（串行下残渣稳定、并发下随核间调度变化）。"
+      ],
+      [
+        5,
+        6,
+        "触发",
+        "effect.detail",
+        "8 线程共享 context 并发重放不同 shape 时 74 次输出位模式与单线程基准不一致（部分稳定错、部分随机错），单线程串行不可见。"
+      ],
+      [
+        1,
+        7,
+        "检测",
+        "mitigation.detect",
+        "反向梯度与前向有限差分对拍（多 eps 平滑外推）",
+        "original.mechanism",
+        "FD eps 0.2→0.005 平滑收敛证明偏差在 backward 侧、前向 bitwise 可复现"
+      ],
+      [
+        2,
+        8,
+        "检测",
+        "original.mechanism",
+        "B=0 空批次两段返回 0 但 gradPhi/gradAlpha/gradBias 全部未写（金丝雀 0xAB 残留，mssanitizer initcheck 交叉验证 393220 字节 GM 未初始化读）"
+      ],
+      [
+        3,
+        9,
+        "检测",
+        "mitigation.detect",
+        "mssanitizer racecheck 检同 block WAR"
+      ],
+      [
+        6,
+        10,
+        "检测",
+        "mitigation.detect",
+        "并发多 shape 重放与单线程基准比位模式。"
+      ]
+    ],
+    "limit": "大形状偏差在 M·K≥2M（M=B·S，K=N·C）时由 bf16/fp16 实测复现。并发污染共同归因于跨调用 WAR 和 UB 越界读，未证明任一单独足以解释全部错误。仅跨调用污染在单线程串行重放时不可见，单 case×8 线程及 aclnnAdd 同参数并发对照均未复现。无训练框架受害报告，实际收敛损害未验证。编目时修复待定。"
+  }
+}

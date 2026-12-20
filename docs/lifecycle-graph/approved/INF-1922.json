@@ -1,0 +1,96 @@
+{
+  "id": "INF-1922",
+  "sha256": "2b67882942534b6d8a320746ea573497b7597b8d8fc200c44b113c79a71f827b",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1922",
+    "nodes": [
+      [
+        "schedule",
+        "v0.23 异步调度下 A 完成、中止或被抢占时第 N+1 步仍在飞"
+      ],
+      [
+        "kv",
+        "处理第 N 步时无栅栏即归还 A 的全部 KV 块"
+      ],
+      [
+        "kv",
+        "PD 消费端 B 复用这些块并通过 Mooncake 收 KV"
+      ],
+      [
+        "kv",
+        "A 的第 N+1 步写入陈旧数据污染 B 的 KV"
+      ],
+      [
+        "output",
+        "长文请求偶发乱码、NaN、语义跳变或重复"
+      ],
+      [
+        "kv",
+        "追踪完成、中止或抢占时的块归属并检查释放后下一步是否仍写入"
+      ],
+      [
+        "schedule",
+        "上游按调度步序号设置栅栏延迟归还 KV 块"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "async scheduling 在 step N 的输出被处理前又发出 step N+1 → 处理 step N 时请求 A 被判 finished/aborted/preempted → A 的块立即回池",
+        "cause.behavior",
+        "v0.23 调度器在处理 step N 时就把请求全部 KV 块 free 回池，没有按已调度步序号的延迟释放栅栏，已在飞的 step N+1 仍会往这些块写"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "A 的块立即回池 → 新的 PD 消费端请求 B 复用这些块并通过 Mooncake 收 KV"
+      ],
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "async scheduling 在 step N 的输出被处理前又发出 step N+1 → 处理 step N 时请求 A 被判 finished/aborted/preempted → A 的块立即回池 → 新的 PD 消费端请求 B 复用这些块并通过 Mooncake 收 KV → A 那个已在飞的 step N+1 把陈旧数据写进 B 的块。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "effect.detail",
+        "PD 消费端请求 B 复用这些块并经 Mooncake 收到 KV 后，A 的 step N+1 把陈旧数据写进同一批块，B 的 KV 被污染"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "典型表现是长文请求偶发乱码或 NaN，且只在 async scheduling + PD 分离 + 有请求在完成/抢占的同时还有一步在飞时出现",
+        "original.behavior",
+        "下游请求的 KV 被别人的陈旧数据覆盖后的表现：语义跳变、重复、数值异常。"
+      ],
+      [
+        1,
+        5,
+        "检测",
+        "mitigation.detect",
+        "v0.23 + async scheduling + PD KV consumer 下对 finish/abort/preempt 做块归属追踪，检查被释放块是否在下一步仍被写；复现需第二个 step 已在飞"
+      ],
+      [
+        1,
+        6,
+        "修复",
+        "original.mechanism",
+        "上游 vLLM 用 #45357 的延迟释放修了这条整请求路径",
+        "mitigation.fix",
+        "上游已修：backport https://github.com/vllm-project/vllm/pull/45357 的延迟释放语义（给已调度步编号、在 update_from_output 记录最新已处理序号、块挂到该栅栏之后再还池）"
+      ]
+    ],
+    "limit": "报告配置为 v0.23 + --async-scheduling + PD 分离 KV consumer（Mooncake）+ MTP，未证明 MTP 是必要条件。复现需完成、中止或抢占与下一步在飞重叠，且 B 已复用块并接收 KV。编目时上游 #45357 已修，v0.23 需回移该语义。相邻案例缺少块归属证据，不能据此解释已含修复的 v0.25.1 案例。"
+  }
+}

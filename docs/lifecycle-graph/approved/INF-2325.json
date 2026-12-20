@@ -1,0 +1,116 @@
+{
+  "id": "INF-2325",
+  "sha256": "cb86e3cd25ba8f67190de2c2d2bc35ae4c943ba270a108abd56f1027e193ef23",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2325",
+    "nodes": [
+      [
+        "kernel",
+        "aclnnSignBitsUnpack 解包小输出"
+      ],
+      [
+        "kernel",
+        "fp32 输出不足256元素时多搬一块对齐数据"
+      ],
+      [
+        "kernel",
+        "fp32 输出后恒定越界写32字节"
+      ],
+      [
+        "kernel",
+        "fp16 在 n≤31 时越界写16~32字节"
+      ],
+      [
+        "runtime",
+        "精确分配时紧邻张量头部8个元素被静默改为-1.0"
+      ],
+      [
+        "runtime",
+        "接口返回成功且无报错"
+      ],
+      [
+        "gate",
+        "输出后布置哨兵缓冲区逐位检查"
+      ],
+      [
+        "runtime",
+        "小输出按32字节对齐冗余申请显存"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "aclnnSignBitsUnpack 在 out 元素数 <256（ACL_FLOAT，out 字节数 <1024）时向 out 之后越界写恒定 32 字节；越界内容为 8 个 -1.0f，与本用例真实输出无关，属多搬一块对齐数据。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "out 元素数小于 256（fp32 时 out 字节数 <1024）时，算子向 out 之后恒多搬一块对齐数据，越界写恒定 32 字节"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "out=ACL_FLOAT16 同形态（n≤31 越界 16~32B，≥512B 归零）。",
+        "original.behavior",
+        "用 aclnnSignBitsUnpack 解包符号位且输出张量很小（fp32 元素数 <256 或 fp16 <512 字节量级）时"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.behavior",
+        "算子会在输出缓冲区结尾之外多写固定 32 字节的 -1.0 值：紧随其后分配的另一个张量（权重、激活均可）的头部 8 个元素被静默改成 -1.0",
+        "original.mechanism",
+        "调用方若按 out 精确尺寸申请显存，相邻 tensor 即被踩坏。"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.behavior",
+        "算子会在输出缓冲区结尾之外多写固定 32 字节的 -1.0 值：紧随其后分配的另一个张量（权重、激活均可）的头部 8 个元素被静默改成 -1.0，接口返回成功、无任何报错。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "out 之后布置哨兵缓冲区逐位检查（issue 方法）",
+        "original.signature",
+        "out 后 32 字节出现 8 个 -1.0f；仅小 out 尺寸触发；同法 Abs 无越界。"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "out 之后布置哨兵缓冲区逐位检查（issue 方法）",
+        "original.mechanism",
+        "out=ACL_FLOAT16 同形态（n≤31 越界 16~32B，≥512B 归零）。"
+      ],
+      [
+        2,
+        7,
+        "规避",
+        "mitigation.detect",
+        "小 out 场景按 32 字节对齐冗余申请可缓解。"
+      ],
+      [
+        3,
+        7,
+        "规避",
+        "mitigation.detect",
+        "小 out 场景按 32 字节对齐冗余申请可缓解。"
+      ]
+    ],
+    "limit": "复现环境为 Atlas A2 910B2/CANN 9.2.0。恒定越界32字节仅见于 fp32 小输出，输出≥1024B 时归零；fp16 在 n≤31 时越界16~32B，输出≥512B 时归零。同机同法 aclnnAbs 7组均无越界。冗余申请仅为缓解建议，编目时 issue 仍开放，未见修复 MR。"
+  }
+}

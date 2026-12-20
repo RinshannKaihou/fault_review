@@ -1,0 +1,78 @@
+{
+  "id": "TRN-0752",
+  "sha256": "0adbf878ae15bb954e1b9c7ffb62ddf731256f7902e3c630b3c5a109d606383a",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "TRN-0752",
+    "nodes": [
+      [
+        "forward",
+        "训练中以负索引执行 take"
+      ],
+      [
+        "kernel",
+        "eager 反向 put_ 负索引静默不写"
+      ],
+      [
+        "grad",
+        "take 负索引反向梯度恒零无告警"
+      ],
+      [
+        "optim",
+        "相关参数因零梯度无更新"
+      ],
+      [
+        "compiler",
+        "compile 重写为 index_select 且未回绕"
+      ],
+      [
+        "kernel",
+        "GatherV3 越界并延迟报 507035"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "aclnnInplacePut 不回绕负索引：遇到负索引既不写也不报错返回成功；torch.take 的导数正是 zeros_like(self).put_(index, grad, accumulate=True)",
+        "original.mechanism",
+        "② op-plugin eager 路径：aten 的 put_ 按展平 self 索引、接受 [-numel, numel-1]，而 aclnnInplacePut 不回绕，遇到负索引什么都不写也不报错直接返回成功"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "torch.take 的导数是 zeros_like(self).put_(index, grad, accumulate=True)，因此 NPU 上 take 的负索引梯度恒为 0，CPU 为非零，全程无异常无告警。",
+        "effect.detail",
+        "put_ 负索引后 NPU 存储全 0（CPU 为 [1,0,0,0,1,0,0,0,1]），take 负索引反向梯度恒 0、无告警"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "反向梯度却整块为 0：参数拿不到任何更新，loss 却照常下降（因为前向正确）"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "_index_select_rewrite 为了让 gather 走 CANN register 算子，把 aten.index / aten._unsafe_index 重写成原生 aten.index_select，但把原始索引张量直接交过去——aten.index 允许负索引并按 ATen 语义回绕，aten.index_select 不允许",
+        "original.trigger_surface",
+        "torch.compile + TORCHINDUCTOR_NPU_BACKEND=triton_experimental 下 aten.index/_unsafe_index/take 的负索引"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "aten.index 允许负索引并按 ATen 语义回绕，aten.index_select 不允许，于是负索引下发 GatherV3 越界，设备抛 vector core exception 507035，只在下一次 stream 同步时浮出"
+      ]
+    ],
+    "limit": "eager 零梯度链仅证实于 take，不能外推到所有 gather/scatter；MR !49519 在原文中为 open 且只修编译根因，未证明已合入。两者都修 5/5 仅是所列版本、910B4 单卡的样本结果，其他环境未验证。"
+  }
+}

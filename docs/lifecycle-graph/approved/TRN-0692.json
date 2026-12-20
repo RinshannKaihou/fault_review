@@ -1,0 +1,120 @@
+{
+  "id": "TRN-0692",
+  "sha256": "a6a7b2ec39586c121ec3989d2381ebf052de265f2c494186400152814c6b964b",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0692",
+    "nodes": [
+      [
+        "compiler",
+        "950 上编译 SDPA dropout_p>0 并反向"
+      ],
+      [
+        "kernel",
+        "950 不支持 v3，SDPA 回落 v1"
+      ],
+      [
+        "kernel",
+        "v1 meta 将三个整型 RNG 返回值写死为零"
+      ],
+      [
+        "compiler",
+        "AOT 反向图丢失运行时 seed、offset 和 numels"
+      ],
+      [
+        "kernel",
+        "反向用默认零值重建 dropout 掩码"
+      ],
+      [
+        "kernel",
+        "反向重建掩码与前向真实掩码不同"
+      ],
+      [
+        "grad",
+        "q/k/v 梯度约 310k/311k 元素超差"
+      ],
+      [
+        "gate",
+        "前向逐位一致使推理及数值用例漏检"
+      ],
+      [
+        "gate",
+        "保存并恢复 NPU RNG 状态后对拍编译与 eager 梯度"
+      ],
+      [
+        "gate",
+        "950 上 SDPA 加 dropout 训练抽检梯度"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Ascend950PR/9589、torch_npu 2.13.0、CANN 9.2.0-beta.2；SDPA dropout_p>0 + 反向 + torch.compile",
+        "original.mechanism",
+        "950 上 aclnn fused attention v3 不可用（npu_fusion_attention_v3 直接 RuntimeError: Ascend950 not support），SDPA 在 ScaledDotProductAttentionKernelNpuOpApi.cpp 回落 v1 npu_fusion_attention"
+      ],
+      [
+        1,
+        2,
+        "表现",
+        "original.mechanism",
+        "v1 schema 返回 (Tensor×4, int seed, int offset, int numels)，其 meta 实现（_meta_registrations.py）把三个 int 写死 0"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "其 meta 实现（_meta_registrations.py）把三个 int 写死 0；torch.compile 的 AOTAutograd 用 meta/fake 值追踪反向图，int 返回值无法携带运行时值→反向图 npu_fusion_attention_grad 不带 seed/offset/numels（取默认 0）"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "反向图 npu_fusion_attention_grad 不带 seed/offset/numels（取默认 0）→反向用 seed=0/offset=0 重新生成 dropout 掩码"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "反向用 seed=0/offset=0 重新生成 dropout 掩码，与 forward 真实掩码不同"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "反向 q/k/v 梯度约 310k/311k 元素超差、max_abs 0.68~4.75、allclose(1e-4) False",
+        "original.mechanism",
+        "反向用 seed=0/offset=0 重新生成 dropout 掩码，与 forward 真实掩码不同→梯度错。"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.mechanism",
+        "影响 950 上所有 SDPA+dropout>0+反向+torch.compile 训练；前向逐位一致故推理/数值用例无法发现。"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "保存/恢复 npu RNG 状态后编译与 eager 梯度对拍（aot_eager/inductor × dynamic）"
+      ],
+      [
+        6,
+        9,
+        "检测",
+        "mitigation.detect",
+        "950 上 SDPA+dropout 训练加梯度抽检"
+      ]
+    ],
+    "limit": "限于 Ascend950 上 SDPA dropout_p>0、反向与 torch.compile 同时启用的场景。aot_eager/inductor × dynamic 组合均复现，训练照常运行且 loss 无异常。dropout_p=0 或 910B3 走 v3 时对照逐位一致。编目时张量 RNG 包装 MR 6179 尚未合入，仅 Python 同语义原型验证 4 组合梯度 max_abs=0。"
+  }
+}

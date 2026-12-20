@@ -1,0 +1,142 @@
+{
+  "id": "INF-1707",
+  "sha256": "333db13adaab1025bcbf5a2edd463b999bc00fdd41b4aa31589177d052fef6ff",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1707",
+    "nodes": [
+      [
+        "kernel",
+        "A8W4 MSD 路径的 rowIndex 为负或 >= tokens"
+      ],
+      [
+        "runtime",
+        "GetWorkspaceSize 和 Launch 均放行越界索引"
+      ],
+      [
+        "kernel",
+        "强转为 uint64 outRow 后未校验范围即执行 AtomicAdd"
+      ],
+      [
+        "kernel",
+        "负索引回绕为巨大偏移并越界写入 yGm"
+      ],
+      [
+        "kernel",
+        "索引 >= tokens 时越界写入 yGm"
+      ],
+      [
+        "runtime",
+        "rowIndex=-1 时 Sync 报 507057"
+      ],
+      [
+        "runtime",
+        "rowIndex=1000000 时 Sync 报 507015"
+      ],
+      [
+        "kernel",
+        "其他 token 的 y 行可能被写坏"
+      ],
+      [
+        "gate",
+        "注入 -1 与 >=tokens 的索引检查入口是否拒绝"
+      ],
+      [
+        "gate",
+        "用 memcheck 观察越界写"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "grouped_matmul_finalize_routing A8W4 MSD（antiquant）路径，tokenRanks/rowIndex 含负值或 >= tokens",
+        "original.behavior",
+        "rowIndex 越界（-1 或远超 token 数）时接口不拦，GetWorkspaceSize 和 Launch 都返回成功"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "越界索引在 GetWorkspace/Launch 阶段被静默接受",
+        "original.mechanism",
+        "在 VectorAtomicProcess 中把 tokenRanks/rowIndex 强转为 uint64 outRow，随后直接对 yGm[outRow*n+...] 做 AtomicAdd，没有校验 outRow 是否在 [0, tokens) 内。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "A8W4 MSD 路径把 rowIndex 强转 uint64 outRow 后直接对 yGm 做 AtomicAdd，未校验 outRow 属于 [0,tokens)；负值回绕为巨大偏移。",
+        "original.behavior",
+        "而那次越界的 AtomicAdd 已经按回绕后的巨大偏移写进了显存"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "在 VectorAtomicProcess 中把 tokenRanks/rowIndex 强转为 uint64 outRow，随后直接对 yGm[outRow*n+...] 做 AtomicAdd，没有校验 outRow 是否在 [0, tokens) 内。",
+        "effect.detail",
+        "rowIndex=1000000 时报 507015；合法 rowIndex=0 正常。越界 AtomicAdd 发生在报错之前，可写坏其它 token 的行。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.mechanism",
+        "负 rowIndex 被强转成 uint64 后回绕为巨大偏移，越界索引在 GetWorkspace/Launch 阶段被静默接受：rowIndex=-1 时 GetWS/Launch SUCCESS、Sync 报 507057",
+        "effect.detail",
+        "越界 AtomicAdd 发生在报错之前"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.mechanism",
+        "rowIndex=1000000 时 Sync 报 507015",
+        "effect.detail",
+        "越界 AtomicAdd 发生在报错之前"
+      ],
+      [
+        3,
+        7,
+        "可能",
+        "original.behavior",
+        "而那次越界的 AtomicAdd 已经按回绕后的巨大偏移写进了显存，可能已经改坏别的 token 的 y 行。"
+      ],
+      [
+        4,
+        7,
+        "可能",
+        "effect.detail",
+        "越界 AtomicAdd 发生在报错之前，可写坏其它 token 的行。"
+      ],
+      [
+        1,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对 rowIndex 注入 -1 与 >=tokens 的值，确认 GetWorkspace/Launch 是否拒绝"
+      ],
+      [
+        3,
+        9,
+        "检测",
+        "mitigation.detect",
+        "用 memcheck 观察越界写"
+      ],
+      [
+        4,
+        9,
+        "检测",
+        "mitigation.detect",
+        "用 memcheck 观察越界写"
+      ]
+    ],
+    "limit": "复现环境为 Ascend910B3、CANN 9.1.0-beta.3、ops-transformer HEAD 4b3d39658e1d 的 A8W4 MSD 路径。错误码仅对应所测索引，合法 rowIndex=0 正常。未证实其他 token 的 y 行实际受损。编目时 issue 已关闭，未见修复 PR。"
+  }
+}

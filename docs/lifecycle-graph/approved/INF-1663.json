@@ -1,0 +1,109 @@
+{
+  "id": "INF-1663",
+  "sha256": "8ec92c82960422ee1fff7a9ea096b16b840e72d916eb0db0f1cbcaa00ceefb07",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1663",
+    "nodes": [
+      [
+        "kernel",
+        "updates 元素数 >65536 且 indices 越界"
+      ],
+      [
+        "kernel",
+        "AICPU TensorScatterUpdate 走 ParallelFor"
+      ],
+      [
+        "runtime",
+        "device/sharder 非空时等所有 worker 完成后返回 OK"
+      ],
+      [
+        "kernel",
+        "ParallelFor 返回值覆盖 ret 中的错误码"
+      ],
+      [
+        "kernel",
+        "多 worker 并发读写非原子 ret"
+      ],
+      [
+        "runtime",
+        "越界时 RunGraph 仍返回 SUCCESS"
+      ],
+      [
+        "kernel",
+        "越界行及同一分片尾部出现错误元素"
+      ],
+      [
+        "gate",
+        "同一越界输入跨 65536 阈值对比 RunGraph 返回值"
+      ],
+      [
+        "gate",
+        "逐元素自检发现算子结果错误"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "TensorScatterUpdate 的 AICPU 实现 + updates 元素数 >65536（走 ParallelFor）+ indices 含越界值；CANN 9.1.0、Ascend910B3"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "ParallelFor 在 device/sharder 非空时无条件 return KERNEL_STATUS_OK，且其内部 barrier 保证所有 worker 先于该赋值完成"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "ParallelFor 在 device/sharder 非空时无条件 return KERNEL_STATUS_OK，且其内部 barrier 保证所有 worker 先于该赋值完成，因此 worker 写入的 KERNEL_STATUS_PARAM_INVALID / KERNEL_STATUS_INNER_ERROR 100% 被覆盖成 OK。"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "cause.behavior",
+        "updates_nums>65536 时走 ParallelFor，其无条件返回 OK 覆盖 worker 写的 PARAM_INVALID；ret 还是非原子 uint32，多 worker 并发读写。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "因此 worker 写入的 KERNEL_STATUS_PARAM_INVALID / KERNEL_STATUS_INNER_ERROR 100% 被覆盖成 OK。",
+        "original.behavior",
+        "只要 updates 超过 65536 个元素、indices 里带一个越界值，RunGraph 依旧返回成功、日志里只有 success"
+      ],
+      [
+        1,
+        6,
+        "表现",
+        "original.behavior",
+        "只要 updates 超过 65536 个元素、indices 里带一个越界值，RunGraph 依旧返回成功、日志里只有 success，可输出里已经混进了错误元素（越界那一行和同 shard 被提前丢弃的尾部各得 -1 之类的值）。"
+      ],
+      [
+        5,
+        7,
+        "检测",
+        "mitigation.detect",
+        "同一份越界 indices 分别用 >65536 与 ≤65536 的 updates 规模各跑一次比较 RunGraph 返回值；只测小规模会漏。"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "original.behavior",
+        "错误码被并行框架的返回值吞掉，上层只能靠逐元素自检发现",
+        "original.mechanism",
+        "SELF_CHECK total=70000 mismatch=10 -> FAIL，同时 RunGraph 返回 SUCCESS；合法输入对照 mismatch=0 且 PASS。"
+      ]
+    ],
+    "limit": "实测环境为 Ascend 910B3、CANN 9.1.0 内置算子。x_shape={14000,5}、indices_shape={14000,1}、updates_shape={14000,5}、updates_nums=70000 且一个索引为 14000 时，10 个元素错误。相同越界输入在 updates 元素数 ≤65536 时走串行分支，正确返回 PARAM_INVALID。未证明数据竞争导致错误码覆盖。编目时 issue 已关闭，仅建议将 ret 改为 std::atomic<uint32_t>、用局部变量承接单次结果并避免 ParallelFor 返回值覆盖 ret，未给 PR 号，未证实修复合入。"
+  }
+}

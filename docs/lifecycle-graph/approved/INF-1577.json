@@ -1,0 +1,122 @@
+{
+  "id": "INF-1577",
+  "sha256": "2c662184271998eeaa7cf928f106103f02749bcf426fe10e630a8749462c8c0f",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1577",
+    "nodes": [
+      [
+        "runtime",
+        "Ascend PyNative 异步开启 DVM --opt_level=1"
+      ],
+      [
+        "compiler",
+        "DVM 按 Tensor* 追踪数据流，忽略别名依赖"
+      ],
+      [
+        "compiler",
+        "两个 DVM 支持算子间插入 frontend-only 边界"
+      ],
+      [
+        "compiler",
+        "边界只创建别名 Tensor，不下发后端任务"
+      ],
+      [
+        "compiler",
+        "边界未 flush 前序 pending 融合图"
+      ],
+      [
+        "compiler",
+        "后续 DVM 捕获将新 Tensor 当外部 Load"
+      ],
+      [
+        "compiler",
+        "丢失对前序结果的隐式依赖"
+      ],
+      [
+        "kernel",
+        "融合算子链结果间歇性静默出错"
+      ],
+      [
+        "gate",
+        "同一段代码开关 DVM 对比输出"
+      ],
+      [
+        "gate",
+        "边界后强制 flush 或同步并检查差异是否消失"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "触发",
+        "original.trigger_surface",
+        "Ascend PyNative 异步执行 + DVM 无图融合 --opt_level=1；算子链中夹 old op_graph view（strided_slice）、StopGradient/HookBackward 或 detach",
+        "original.mechanism",
+        "边界算子不下发 backend task、只在前端创建 alias tensor，前面 pending 的融合 kernel 没被 flush"
+      ],
+      [
+        2,
+        3,
+        "触发",
+        "original.mechanism",
+        "当两个 DVM 支持算子之间插入 frontend-only 边界算子（old op_graph view 如 strided_slice、RunOpInVM 的 StopGradient/InsertGradientOf/HookBackward/CellBackwardHook、detach），边界算子不下发 backend task、只在前端创建 alias tensor"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "边界算子不下发 backend task、只在前端创建 alias tensor，前面 pending 的融合 kernel 没被 flush"
+      ],
+      [
+        1,
+        5,
+        "导致",
+        "original.mechanism",
+        "DVM lazy fusion 按 Tensor* 建图追踪数据流，而不是按 alias/storage 关系建依赖。",
+        "cause.behavior",
+        "old op_graph view、StopGradient 等 frontend-only 边界算子生成新 Tensor 但不触发 backend push/wait，pending 融合图未 flush，后续捕获当成新外部输入。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "前面 pending 的融合 kernel 没被 flush，后续 DVM 捕获把新 Tensor 当外部 Load，丢掉对前序结果的隐式依赖。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "后续 DVM 捕获把新 Tensor 当外部 Load，丢掉对前序结果的隐式依赖。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "后续 DVM 捕获把新 Tensor 当外部 Load，丢掉对前序结果的隐式依赖。复现链路 y0=neg(x0); y1=mul(y0,x1); y2=strided_slice(y1,begin=(5,),end=(4091,),strides=(1,)); y3=abs(y2)，关 DVM 正常、开 DVM 结果错误。",
+        "original.behavior",
+        "输出对不上，而且不是每次都错——只在 strided_slice/detach/StopGradient 这类不下发设备的边界算子前后出现，没有报错也没有 NaN，属于纯静默精度错误。"
+      ],
+      [
+        7,
+        8,
+        "检测",
+        "mitigation.detect",
+        "同一段代码开关 DVM 融合对比输出"
+      ],
+      [
+        7,
+        9,
+        "检测",
+        "mitigation.detect",
+        "在 view/StopGradient/Detach 边界后强制 flush 或同步，看差异是否消失"
+      ]
+    ],
+    "limit": "共同触发条件为 Ascend PyNative 异步执行、DVM --opt_level=1 及两个 DVM 支持算子间的 frontend-only 边界，包括 old op_graph view、StopGradient、HookBackward 或 detach。明确复现链路为 neg→mul→strided_slice→abs，关融合正常，开融合并非每次都错。编目时 issue open，master 未修，边界生成新 Tensor 前 flush pending 融合图仅为待验证的修复方向。"
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "id": "INF-2830",
+  "sha256": "eb74d81cbb2410023bd817a3f63c7d7aa026ea03ec126fbefa0f84ddcfb840b4",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2830",
+    "nodes": [
+      [
+        "config",
+        "Kimi K3/K3.1 NoPE 短预填充，TP>1 且非 FULL 图"
+      ],
+      [
+        "kernel",
+        "O-proj 按 ceil(full/tp) 预分配分片行"
+      ],
+      [
+        "kernel",
+        "SFA 裁剪隐藏状态与注意力输出"
+      ],
+      [
+        "kernel",
+        "仅投影裁剪行，归约分片与预分配行数不符"
+      ],
+      [
+        "kernel",
+        "full16/TP4、actual 5..12 时形状报错"
+      ],
+      [
+        "kernel",
+        "full16/TP4、actual 1..4 时静默广播留未初始化槽且分片错位"
+      ],
+      [
+        "output",
+        "服务不报错但回答质量异常"
+      ],
+      [
+        "kernel",
+        "CPU 模拟检查投影形状与未初始化行"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "NoPE 层（qk_rope_head_dim==0）在 AscendSFAImpl 中当 cudagraph_runtime_mode!=FULL（PIECEWISE 或 eager）时把 hidden_states 与 attn_output 裁到 num_actual_tokens",
+        "original.trigger_surface",
+        "vllm-ascend main 66072f6e + Kimi K3/K3.1 NoPE 层(qk_rope_head_dim==0) + TP>1 + token-sharded O-projection + 短 prefill（num_actual_tokens < full padded bucket，非 FULL cudagraph）；CPU 可复现，NPU 同配置"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "SFA 非 FULL 图下裁到 num_actual_tokens 只投影裁剪行，而 Kimi token-sharded 投影预分配 ceil(full/tp) 行；reduce-scatter 行数不匹配，形状错或广播留未初始化槽。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "SFA 非 FULL 图下裁到 num_actual_tokens 只投影裁剪行，而 Kimi token-sharded 投影预分配 ceil(full/tp) 行；reduce-scatter 行数不匹配，形状错或广播留未初始化槽。",
+        "original.mechanism",
+        "并只把裁剪后的 attn_output 传给 KimiOProjMMReduceScatterOp，该 op 只 reduce-scatter ceil(num_actual_tokens/tp_size) 行。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "以 full_num_tokens=16、tp_size=4 为例：num_actual_tokens=5..12 时 dst(4,H) 对 projected(2,H) 形状不匹配抛 RuntimeError"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "effect.detail",
+        "full_tokens=16、tp=4：actual=5..12 时 dst(4,H) 对 projected(2,H) 抛 RuntimeError；1..4 时 projected(1,H) 静默广播到 3 行，output[3] 留 torch.empty 未初始化值，TP 分片错位。"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "有些则静默把 1 行投影广播到多行并留下未初始化的 output 槽，TP 分片与注意力输出错位；服务不报错但回答质量异常"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "在 CPU 模拟 bucket 16/TP4、实际 token 3/5/16 的 token-sharded Kimi O-proj 路径，检查 dst/proj 形状与未初始化行"
+      ]
+    ],
+    "limit": "适用于开启 fused KimiOProjMMReduceScatterOp 的 token-sharded 投影路径，裁剪与分片预分配共同造成行数不符。满 bucket 或 FULL 图不触发。编目时 PR 26114 为 open，建议对非 PCP 路径保留完整目标张量并将裁剪后已 gate 的注意力输出补齐再投影。仅 CPU 形状模拟通过，合入及发布未核实，未做 NPU 硬件验证或回归测试，回答质量异常缺少定量对照。"
+  }
+}

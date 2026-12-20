@@ -1,0 +1,91 @@
+{
+  "id": "INF-2825",
+  "sha256": "55b372e5d3d1a4c4883de35022138556d1452bd2f4d4ab446e3be099ef76a614",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2825",
+    "nodes": [
+      [
+        "kernel",
+        "Ascend 上调用 ll2float 将 int64 向量转为 fp32"
+      ],
+      [
+        "compiler",
+        "位模式提示 64 位元素被当成两个 32 位 lane"
+      ],
+      [
+        "kernel",
+        "N≥2 时后 floor(N/2) 个车道为垃圾值"
+      ],
+      [
+        "kernel",
+        "依赖该转换的索引/计数 kernel 静默产生错值"
+      ],
+      [
+        "gate",
+        "覆盖奇偶长度并与普通 cast 或 CPU 结果逐元素比对"
+      ],
+      [
+        "kernel",
+        "改用 x.to(tl.float32)"
+      ],
+      [
+        "kernel",
+        "对 int32 输入改用 int2float_rn"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "Ascend NPU + triton-ascend + libdevice.ll2float_rn/_rz/_rd/_ru 的 int64 向量（N≥2）+ compile_mode='simd' 或默认；float2ll/float2int、x.to(tl.float32) 不触发",
+        "original.behavior",
+        "在 Ascend 上用 triton-ascend 调 libdevice.ll2float_rn/_rz/_rd/_ru 把 int64 向量转 fp32 时，编译和运行不报错、N=1 也正确，但任何 N≥2 的向量后半车道会变成垃圾值"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "垃圾值恰是 int64 输入低/高 32 位字按 float 重解释的位模式（123456789 的 bits 0x075BCD15 -> 1.65e-34），说明 64 位元素被当成两个 32 位 lane。",
+        "original.mechanism",
+        "扩展扫描 N=2/3/5/7/9/17 呈固定模式——前 ceil(N/2) 车道正确，后 floor(N/2) 车道为垃圾"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "但任何 N≥2 的向量后半车道会变成垃圾值（前 N/2 正确）：例如 8 个 123456789 得到前四个正常值、后四个是 1.65e-34/0；坏值每次运行还可能不同（NaN/1.0）。改用普通 x.to(tl.float32) 或 int32 的 int2float 就正确，依赖 libdevice 精度转换的索引/计数 kernel 会静默错值。"
+      ],
+      [
+        2,
+        4,
+        "检测",
+        "mitigation.detect",
+        "在 Ascend 上用 N≥2 的 int64 向量调用 libdevice.ll2float_rn/_rz/_rd/_ru，与 x.to(tl.float32) 或 CPU 结果逐元素比对，覆盖奇数/偶数长度"
+      ],
+      [
+        2,
+        5,
+        "规避",
+        "mitigation.fix",
+        "待定（issue open，2026-12-14；规避改用 x.to(tl.float32) 或 int2float_rn，未见修复 PR）",
+        "original.mechanism",
+        "普通 cast x.to(tl.float32) 全车道正确"
+      ],
+      [
+        2,
+        6,
+        "规避",
+        "mitigation.fix",
+        "待定（issue open，2026-12-14；规避改用 x.to(tl.float32) 或 int2float_rn，未见修复 PR）",
+        "original.behavior",
+        "改用普通 x.to(tl.float32) 或 int32 的 int2float 就正确"
+      ]
+    ],
+    "limit": "64 位元素被当成两个 32 位 lane 是依据位模式作出的推断，未用 IR/汇编证实。N=1、普通 cast 与 float2ll/float2int 扫描正常。int2float_rn 仅适用于 int32 输入，未证明可等价替代任意 int64 转换。2026-12-14 编目时 issue 仍开放，未见修复 PR。"
+  }
+}

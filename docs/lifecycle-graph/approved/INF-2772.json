@@ -1,0 +1,80 @@
+{
+  "id": "INF-2772",
+  "sha256": "1beb0469914bf61c93a0c207ad78e4401990d5fab1eb26705cc1cd123c0e0ebd",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "INF-2772",
+    "nodes": [
+      [
+        "kv",
+        "k=1推测解码使GDN页恰等于attn页"
+      ],
+      [
+        "config",
+        "最大页等于attn页即提前return"
+      ],
+      [
+        "kv",
+        "较小PLE状态未补齐物理页"
+      ],
+      [
+        "kv",
+        "Offloading按163840字节偏移存取PLE"
+      ],
+      [
+        "kv",
+        "HiSparse与Offloading下恢复出陈旧PLE"
+      ],
+      [
+        "output",
+        "恢复后token全错，满模型重复文本"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "开启推测解码后每个 Mamba conv state 增加 num_speculative_tokens 行，k=1 时 GDN conv state 从 3 行变 4 行，GDN page 变成 65536+2097152=2162688 B，恰好等于 2112-token FP8 attention page（2112×1024 B）",
+        "cause.behavior",
+        "mamba_page_size 取各布局最大值，恰等于 attn page 时提前 return，较小 Mamba spec 仍按自身 page_size 计算 offload 偏移。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "较小的 PLE short-conv state 从 9 行变 10 行（147456→163840 B）却因提前 return 没有被 padding。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "OffloadingConnector 计算 MambaSpec 的 block stride 时用 page_size_bytes（非 AttentionSpec 分支），于是按 b×163840 存取 PLE block，而不是 b×2162688。",
+        "cause.behavior",
+        "较小 Mamba spec 仍按自身 page_size 计算 offload 偏移。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "于是按 b×163840 存取 PLE block，而不是 b×2162688。恢复后 layer 1 的 PLE block 是陈旧字节",
+        "original.behavior",
+        "同时开 HiSparse 与 CPU offload，并启用 MTP 或 ngram 推测解码。当前缀被驱逐、又从 CPU 层恢复后"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "恢复后 layer 1 的 PLE block 是陈旧字节，输出 NaN 并污染下游。",
+        "effect.detail",
+        "恢复后 0/32 token 正确、首 token logprob −9999，满模型重复 'Register Register…'；关推测解码正常。"
+      ]
+    ],
+    "limit": "结论限Qwen4-35B-A3B的多布局组合连接器场景；单OffloadingConnector+MTP k=1实测正常，不能推广到所有offload，修复待定且未见PR。"
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "id": "INF-1985",
+  "sha256": "dd5c46e12292cce60d87330861c7858380ad6d35e696770593987650ba089007",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1985",
+    "nodes": [
+      [
+        "kv",
+        "写入分页 KV 缓存时槽号超出容量上界"
+      ],
+      [
+        "kernel",
+        "normal 内核只跳过负槽号且缺上界检查"
+      ],
+      [
+        "kernel",
+        "超容量槽号直接用作缓存块内行偏移"
+      ],
+      [
+        "kernel",
+        "KV 数据写到缓存块外"
+      ],
+      [
+        "kv",
+        "其他序列的 KV 或工作区被覆盖"
+      ],
+      [
+        "kv",
+        "某些请求的 KV 内容异常变化"
+      ],
+      [
+        "output",
+        "续跑输出前后不一致"
+      ],
+      [
+        "runtime",
+        "32槽时 slot=100 的 GetWS/Launch/Sync 全成功"
+      ],
+      [
+        "metric",
+        "错误发生处没有任何日志"
+      ],
+      [
+        "gate",
+        "断言参数错误并比对 arch35 与 arch22 是否都拒绝"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "aclnnScatterPaKvCache，slotMapping 超出 [0, num_blocks*block_size-1]",
+        "cause.behavior",
+        "normal 内核只写 if (slotValue < 0) continue 跳过负 slot，不对 slot >= num_blocks*block_size 拒绝"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "只写 if (slotValue < 0) continue，缺上界，slotMapping 直接作 keyCache/valueCache 的块内行偏移"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "缺上界，slotMapping 直接作 keyCache/valueCache 的块内行偏移",
+        "effect.detail",
+        "slotMapping 超出 [0, num_blocks*block_size-1]（如容量32槽时 slot=100）调用 aclnnScatterPaKvCache，GetWS/Launch/Sync 全 SUCCESS，实际写到块外。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "实际写到了块外，别的序列的 KV 或 workspace 被覆盖。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "别的序列的 KV 或 workspace 被覆盖。症状是某些请求的 KV 内容莫名变了、续跑输出前后不一致"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "别的序列的 KV 或 workspace 被覆盖。症状是某些请求的 KV 内容莫名变了、续跑输出前后不一致"
+      ],
+      [
+        1,
+        7,
+        "表现",
+        "effect.detail",
+        "slotMapping 超出 [0, num_blocks*block_size-1]（如容量32槽时 slot=100）调用 aclnnScatterPaKvCache，GetWS/Launch/Sync 全 SUCCESS，实际写到块外。",
+        "original.mechanism",
+        "cacheMode PA_NZ：legal slot=0 正常，slot=100 的 GetWS/Launch/Sync 全 SUCCESS，exit 42。"
+      ],
+      [
+        1,
+        8,
+        "表现",
+        "original.behavior",
+        "slot 超出块表容量也不报错：接口返回成功，实际写到了块外，别的序列的 KV 或 workspace 被覆盖。症状是某些请求的 KV 内容莫名变了、续跑输出前后不一致，而错误发生点没有任何日志。"
+      ],
+      [
+        1,
+        9,
+        "检测",
+        "mitigation.detect",
+        "用 slot >= num_blocks*block_size 的 slotMapping 调 aclnnScatterPaKvCache，断言参数错误；比对 arch35 与 arch22 是否都拒绝"
+      ]
+    ],
+    "limit": "复现使用 PA_NZ、num_blocks=1、block_size=32，slot=0 正常，slot=100 时三个调用阶段均成功。arch35 的 nz_non_contiguous 路径已有上界检查，不能据此推断 normal 路径也有检查。检测建议仅检查接口是否拒绝超容量槽号，不能直接判定覆盖对象。内核补上界检查和 host 值域校验均为建议，编目时 issue 已关闭但未附 MR，修复未核实。"
+  }
+}

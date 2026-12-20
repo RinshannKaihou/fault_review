@@ -1,0 +1,83 @@
+{
+  "id": "TRN-0607",
+  "sha256": "ee71f714ab0bc981472c0db9a2ae06b048df94da4e2515307feb86476ee4cf39",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0607",
+    "nodes": [
+      [
+        "grad",
+        "输入非连续 scaledGrads view"
+      ],
+      [
+        "kernel",
+        "原地反缩放乘法回写失效"
+      ],
+      [
+        "kernel",
+        "两段返回 0 但存储中 0/8 元素改动"
+      ],
+      [
+        "kernel",
+        "含 Inf 时 foundInf 置 1 但未反缩放"
+      ],
+      [
+        "grad",
+        "梯度保留 loss scale 倍放大"
+      ],
+      [
+        "optim",
+        "optimizer.step 收到仍放大的梯度"
+      ],
+      [
+        "gate",
+        "反缩放前后做 allclose 断言并交替执行连续对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "in-place 反缩放对非连续 scaledGrads view 的 MakeContiguous+ViewCopy 回写失效，反缩放静默不执行"
+      ],
+      [
+        1,
+        2,
+        "表现",
+        "original.mechanism",
+        "storage=[1..8] fp32、invScale=2.0：连续 view [8]/stride[1] 正确更新 8/8；非连续 sliced view [4]/stride[2] 与二维 [2,2]/[4,1] 均返回 0/0 但 0/8 元素改动"
+      ],
+      [
+        1,
+        3,
+        "表现",
+        "original.mechanism",
+        "非连续 view 内含 Inf 时 foundInf 正确置 1 但不反缩放——非有限检查走到了、乘法写回没走到，缺陷定位在 in-place 回写步。"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "effect.detail",
+        "foundInf 正常置位但乘法写回丢失，两段返回 0 无错误码，梯度保留 loss scale 倍放大"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "反缩放调用成功返回但该梯度数值完全没有除以 scale：上层看到 foundInf 检查结果正确、无任何报错，但后续 optimizer.step 拿到的是仍放大 N 倍的梯度"
+      ],
+      [
+        1,
+        6,
+        "检测",
+        "mitigation.detect",
+        "对非连续梯度 view 在 unscale 前后 allclose 断言；连续对照用例交替执行"
+      ]
+    ],
+    "limit": "实测环境为 Atlas A2 910B3、CANN 9.2.0、master@6df08e45，非连续用例 10/10 零改动，连续及连续带 offset 对照正常。tiling 按 storage shape 而非逻辑 view 取元素数，与回写缺陷仅疑似同源，因果方向未证实。编目时 issue 已关闭，未见修复 MR。"
+  }
+}

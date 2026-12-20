@@ -1,0 +1,100 @@
+{
+  "id": "TRN-0693",
+  "sha256": "7d164d0f32cffe18e402f837731478bf794f2465aae8f49cfb808a95b2383a0f",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0693",
+    "nodes": [
+      [
+        "kernel",
+        "反向边界采样时 y1/x1 邻点越界"
+      ],
+      [
+        "kernel",
+        "四处双线性邻点无条件执行 DataCopyPad"
+      ],
+      [
+        "kernel",
+        "越界邻点仍写入 gradValue 缓冲区末尾之外"
+      ],
+      [
+        "runtime",
+        "相邻设备内存被静默破坏"
+      ],
+      [
+        "kernel",
+        "算子返回成功且无报错"
+      ],
+      [
+        "runtime",
+        "他处偶发数值错误"
+      ],
+      [
+        "runtime",
+        "延迟发生崩溃"
+      ],
+      [
+        "gate",
+        "尾部哨兵校验与 memcheck 定位越界写"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "910B2、CANN 9.2.0；location 映射到边界采样点（y1/x1 邻点越界）的 deformable attention 反向",
+        "original.mechanism",
+        "numKeys=1 合法 k 仅 0，k(y1,x1)=1 已越界仍写 offset+8 起的 8 个 fp32（32B/次），多次累加得 160B"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "四处双线性邻点写入（(y0,x0)/(y0,x1)/(y1,x0)/(y1,x1)）无条件 DataCopyPad，无任何边界判断；文档 docs/aclnnMultiScaleDeformableAttentionGrad.md:49 明确要求「越界邻点不累加」",
+        "original.mechanism",
+        "numKeys=1 合法 k 仅 0，k(y1,x1)=1 已越界仍写 offset+8 起的 8 个 fp32（32B/次），多次累加得 160B"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "gradValue 输出缓冲区末尾之外固定 160 字节被静默写入（哨兵预填后三档 guard 均检出污染），相邻 device 张量/内存被破坏"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.behavior",
+        "gradValue 输出缓冲区末尾之外固定 160 字节被静默写入（哨兵预填后三档 guard 均检出污染），相邻 device 张量/内存被破坏，算子返回成功、无报错"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.behavior",
+        "相邻 device 张量/内存被破坏，算子返回成功、无报错；受害内存属谁不可控，表现为偶发他处数值错或迟到崩溃"
+      ],
+      [
+        3,
+        6,
+        "可能",
+        "original.behavior",
+        "相邻 device 张量/内存被破坏，算子返回成功、无报错；受害内存属谁不可控，表现为偶发他处数值错或迟到崩溃"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "输出缓冲后设哨兵区（预填 0xA5）round-trip 校验；memcheck 定位 illegal write of size 160",
+        "original.mechanism",
+        "guard_verify 三档（1024/4096/16384B，预填 0xA5）dirty 恒 160B、first_off=0、span=[0,159]，为固定量真实越界非工具假象；memcheck 报 illegal write of size 160。"
+      ]
+    ],
+    "limit": "固定越界写 160 字节仅在 910B2、CANN 9.2.0 所给边界采样参数（numKeys=1，gradValue=fp32[1x1x1x8]）及 1024/4096/16384B 三档 guard 下实测。受害内存归属不可控，他处数值错或迟到崩溃并非必现。编目记录中 issue 于 2026-11-09 为 open，未见修复 PR。"
+  }
+}

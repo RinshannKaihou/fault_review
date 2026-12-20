@@ -1,0 +1,96 @@
+{
+  "id": "TRN-0476",
+  "sha256": "726c75f72ac71d1c1118a73890abf4122cae4c16d6c385e2c47fa11fd67018b5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0476",
+    "nodes": [
+      [
+        "kernel",
+        "词表维 V=0"
+      ],
+      [
+        "kernel",
+        "InitParams 漏申请 logitsMax 的 UB 缓冲区"
+      ],
+      [
+        "kernel",
+        "无条件搬运 logitsMax 至与 sumExpLogits 重叠的地址"
+      ],
+      [
+        "kernel",
+        "Log 实际对 logitsMax 求对数"
+      ],
+      [
+        "loss",
+        "lossOut 错算为 ln(logitsMax)-predicted"
+      ],
+      [
+        "kernel",
+        "两段接口均返回 0 且无告警"
+      ],
+      [
+        "metric",
+        "loss 曲线整体平移或畸变"
+      ],
+      [
+        "gate",
+        "抽查空词表分片的 lossOut 并与解析公式对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "V=0 时 InitParams 的 else 分支只申请 sumExpLogits/predictedLogits 的 UB buffer、漏申请 logitsMax"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "InitParams() 的 vLen<=0 else 分支只申请 sumExpLogitsQue_/predictedLogitsQue_ 的 UB buffer、没有 logitsMaxQue_/logitsMaxTensor；BtCompute() 无条件 GMToUB(logitsMaxGm_, logitsMaxTensor,...) 搬进与 sumExpLogitsTensor 重叠地址"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "BtCompute() 无条件 GMToUB(logitsMaxGm_, logitsMaxTensor,...) 搬进与 sumExpLogitsTensor 重叠地址，紧跟的 Log(logTensor, sumExpLogitsTensor,...) 对 logitsMax 求对数。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "V=0 时 lossOut = ln(logitsMax) - predictedLogits：实测 ln(0.5)-0.25=-0.943 而非期望 ln(2.0)-0.25=0.443（logitsMax 数值被当 sumExpLogits 用）"
+      ],
+      [
+        0,
+        5,
+        "表现",
+        "original.mechanism",
+        "aclnnFusedCrossEntropyLossWithMaxSum 在 vocabParallelLogitsOptional 词表宽度 V=0 时 lossOut 错值且两段返回 0。",
+        "effect.detail",
+        "两段均返回 0，无告警。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "使 lossOut 静默变成 ln(logitsMax)-predicted 而非 ln(sumExp)-predicted，数值看似合理但系统性错误；两段接口返回 0、无告警，loss 曲线只会整体平移/畸变，难以归因。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "词表维为 0 的分片（VP 空分片）对 lossOut 抽查与解析公式对照"
+      ]
+    ],
+    "limit": "故障实测环境为 Ascend 910B2、CANN 9.2.0，纯 C++ fp32 对照仅词表形状不同，未提供完整训练曲线实测。首段返回 161002 或补齐 UB 分配为待定方案，编目回访时 PR !13086 仍未合入。"
+  }
+}

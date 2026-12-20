@@ -1,0 +1,120 @@
+{
+  "id": "INF-2315",
+  "sha256": "8fa3d490ed093fae2faab9d3f91a93937f693ba8ec54b5cd91b133ced0ca07e8",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2315",
+    "nodes": [
+      [
+        "runtime",
+        "混合模型 FULL graph 回放含填充行（decode/spec）"
+      ],
+      [
+        "kv",
+        "padding 行状态索引指向跨层共享的零号空页"
+      ],
+      [
+        "kernel",
+        "未跳过索引 0 的状态内核在共享页读写循环状态"
+      ],
+      [
+        "kv",
+        "一次 padded 回放内零号块出现 13 个非有限视图"
+      ],
+      [
+        "forward",
+        "下一个真实步骤将 NaN 读入注意力计算"
+      ],
+      [
+        "forward",
+        "整批不相关请求的注意力输出变为 NaN"
+      ],
+      [
+        "metric",
+        "统计零号块非有限视图数量"
+      ],
+      [
+        "metric",
+        "图回放加 padding 时监控整批 NaN"
+      ],
+      [
+        "gate",
+        "非 Triton GDN 后端运行 padded replay 用例"
+      ],
+      [
+        "kernel",
+        "XPU GDN 内核已修复未跳过索引 0 的问题"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM 混合 GDN/SSM+attention 模型；FULL graph 回放 + 批 padding（decode/spec）；",
+        "original.behavior",
+        "混合架构（Mamba/GDN 类线性注意力+attention）模型用图回放跑 decode 且批次有 padding 时：padding 行的循环状态指针全部指向 0 号块——这个块是所有层共享的空页。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "padding 行 state index 填 NULL_BLOCK_ID=block 0，统一 hybrid KV 布局里该块是全部层共享单一 null 页，不跳过 index 0 的 state kernel 在此读写循环状态。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "不跳过 index 0 的 state kernel 直接在该页按各自层布局读写循环状态：实测一次 padded 回放内 block 0 出现 13 个非有限视图，随后整批 attention 输出变 NaN。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "没有特判 0 号块的 state kernel 会把各层循环状态都写进这一页（实测一次回放后该页出现 13 个非有限值），下一个真实步骤把 NaN 读进 attention 计算"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "下一个真实步骤把 NaN 读进 attention 计算，整批不相关请求的输出一起变 NaN",
+        "original.mechanism",
+        "随后整批 attention 输出变 NaN。"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "对 block 0 做非有限视图计数"
+      ],
+      [
+        5,
+        7,
+        "检测",
+        "mitigation.detect",
+        "graph 回放+padding 下监控整批 NaN"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "graph 回放+padding 下监控整批 NaN；对 block 0 做非有限视图计数；非 Triton GDN 后端跑 padded replay 用例。"
+      ],
+      [
+        2,
+        9,
+        "修复",
+        "original.mechanism",
+        "XPU GDN kernel 曾不跳过（vllm-xpu-kernels#660 kernel 侧已修）"
+      ]
+    ],
+    "limit": "默认 CUDA 路径的 Triton GDN 跳过 state index<=0，不触发。XPU 已实测触发，编目时其内核侧已修，其他将索引 0 当普通槽的后端存在同类风险。每个 Mamba-spec 组预留一个清零 scratch block 并让 padding 行指向该块的方案在 XPU FULL graph+async+spec burst 下验证无 NaN，编目时尚未实施，仍待维护者表态。"
+  }
+}

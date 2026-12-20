@@ -1,0 +1,89 @@
+{
+  "id": "INF-2798",
+  "sha256": "64605d4dbc6f0f0d18face4caa9c7533a5eecbd7fc9e465b3f276bf0c47fd2ea",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2798",
+    "nodes": [
+      [
+        "load",
+        "TP 分片起点位于 32 列组中间"
+      ],
+      [
+        "load",
+        "scale 容量未计首组内偏移"
+      ],
+      [
+        "load",
+        "末组 scale 无处存放，配对补零或错位成填充字节"
+      ],
+      [
+        "forward",
+        "部分 rank 末段列输出系统性偏差"
+      ],
+      [
+        "output",
+        "部分 token 结果不正确"
+      ],
+      [
+        "metric",
+        "ARC-Challenge 准确率从 97.18% 降至 96.33%"
+      ],
+      [
+        "load",
+        "逐 rank 比较所需与实际 scale 容量"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "TP 分片起点落在 32 列 group 中间（p+K 跨组）",
+        "original.mechanism",
+        "若 ceil((p+K)/32) > ceil(K/32)，最后一个真实 group 的 scale 没有存放位置，配对阶段补 0 或错位成 padding 字节。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "行并行 scale 只按本地宽度 ceil(K/32) 分配，未计首个不完整 group 的偏移；切组时最后一个真实 group 的 scale 落到容量外，配对用 padding 0 填充。",
+        "original.mechanism",
+        "若 ceil((p+K)/32) > ceil(K/32)，最后一个真实 group 的 scale 没有存放位置，配对阶段补 0 或错位成 padding 字节。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "某些 rank 的最后一小段输入列使用的是 padding 0 而不是 checkpoint 的 scale：模型能正常启动、显存和形状都对、日志无警告，但该 rank 的输出在这几列上系统性偏大或偏小。"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "effect.detail",
+        "低比特 MXFP 权重按张量并行加载后，部分 rank 输出偏差、部分 token 结果不对",
+        "original.behavior",
+        "某些 rank 的最后一小段输入列使用的是 padding 0 而不是 checkpoint 的 scale"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.behavior",
+        "Qwen3.8-Flash-Next 的 640 列 down_proj 在 32 分片下 16/32 个 rank 命中，单层单组 GEMM 有 40950/40960 个输出不符，端到端 ARC-Challenge 准确率从 97.18% 掉到 96.33%"
+      ],
+      [
+        1,
+        6,
+        "检测",
+        "mitigation.detect",
+        "按 ceil((p+K)/32) 与 ceil(K/32) 比较每个 rank 的 scale 容量"
+      ]
+    ],
+    "limit": "限于 MXFP4/MXFP8 行并行加载时满足 ceil((p+K)/32)>ceil(K/32) 的分片，p=(rank*K)%32。准确率回退来自 Qwen3.8-Flash-Next 的 640 列 down_proj、TP32 实例，其他模型仅核对形状，未证明均有端到端回退。编目时 PR #25761 仍 open、未合入。"
+  }
+}

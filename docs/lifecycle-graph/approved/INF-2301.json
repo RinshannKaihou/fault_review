@@ -1,0 +1,120 @@
+{
+  "id": "INF-2301",
+  "sha256": "dfefb5ed6fab2a7de93448094876b3668452cd349e334ed5f5ff1bb751136b9a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2301",
+    "nodes": [
+      [
+        "kv",
+        "同分片各组在不同拉取任务中先后就绪"
+      ],
+      [
+        "kv",
+        "按请求与分片整体覆写待重排暂存区"
+      ],
+      [
+        "kv",
+        "先到的 GQA 草稿分组被丢弃"
+      ],
+      [
+        "kv",
+        "解码侧使用未经重排的跨 rank 交错草稿 KV"
+      ],
+      [
+        "decode",
+        "草稿预测不可用"
+      ],
+      [
+        "metric",
+        "推测解码接受长度坍缩"
+      ],
+      [
+        "metric",
+        "吞吐同步下降"
+      ],
+      [
+        "metric",
+        "输出正确性监控未发现草稿 KV 损坏"
+      ],
+      [
+        "metric",
+        "按分片及组监控接受长度并对比等 TP 基线"
+      ],
+      [
+        "metric",
+        "核查暂存覆盖前后的分组数"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "对 per-(request_id, shard_idx) 的 pending reformat stash 整体赋值，同 shard 的 attention group 在不同 pull task 中变为 ready 时 stash 被多次调用，后到调用静默丢弃先前 group"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "_stash_pending_reformat 对每 (request_id,shard_idx) 整体赋值，同 shard 分组在不同 pull task 完成时后到覆盖先前，被丢分组以未 reformat 布局被 decode 消费。",
+        "original.mechanism",
+        "实践中被丢的总是多 KV head 的 GQA 传输组"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "被丢 group 不经 _reformat_pending_kv_caches 重排，其 KV 以跨 rank 交错布局被 decode 消费。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "draft KV 布局错乱导致 draft 预测不可用"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "唯一外部表现是推测解码接受长度明显坍缩（draft KV 布局错乱导致 draft 预测不可用），吞吐同步下降"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.behavior",
+        "唯一外部表现是推测解码接受长度明显坍缩（draft KV 布局错乱导致 draft 预测不可用），吞吐同步下降"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.mechanism",
+        "GLM 家族目标模型（MLA+SFA indexer，1 KV head 组，不需 reformat）输出不受影响，损坏的是 DSpark 投测 draft 模型 KV（3 层 GQA、8 KV heads、sliding window 2048、k=7）。因此损坏对输出正确性监控不可见，只表现为推测解码接受长度坍缩。"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "监控推测解码接受长度（accept length）按 shard/组拆分；对比 decode TP=prefill TP 基线；检查 stash 覆盖前后 group 数。"
+      ],
+      [
+        1,
+        9,
+        "检测",
+        "mitigation.detect",
+        "检查 stash 覆盖前后 group 数。",
+        "original.signature",
+        "stash 覆盖可从 connector 日志分组序列核对。"
+      ]
+    ],
+    "limit": "适用于 vllm-ascend PD 分离使用 mooncake p2p connector 且 decode TP<prefill TP 的多 KV head GQA 草稿组。双节点复现中 DSPark 草稿组有 8 个 KV heads，GLM 目标模型 MLA/indexer 的单 KV head 组无需重排，目标输出正常。编目时按组追加合并仅为修复建议，未确认合入。"
+  }
+}

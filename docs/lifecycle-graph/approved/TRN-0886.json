@@ -1,0 +1,124 @@
+{
+  "id": "TRN-0886",
+  "sha256": "2d5d900a815b5fee7238c50a90df5bd9e802113f7837542011d496468f5c3128",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0886",
+    "nodes": [
+      [
+        "config",
+        "Ascend950 fp32 高精度带 bias 且同核多 n tile"
+      ],
+      [
+        "kernel",
+        "bias 行共用一份 UB 缓冲"
+      ],
+      [
+        "kernel",
+        "bias 缺少 V→MTE2 反依赖"
+      ],
+      [
+        "kernel",
+        "同核下一 tile 的 CopyInBias 提前覆盖未读完的 bias"
+      ],
+      [
+        "kernel",
+        "当前 tile 读入下一 tile 的 bias"
+      ],
+      [
+        "kernel",
+        "每核首 tile 正确后续全错但 rc=0、无 NaN"
+      ],
+      [
+        "forward",
+        "部分通道的激活静默偏离"
+      ],
+      [
+        "grad",
+        "部分通道的梯度静默偏离"
+      ],
+      [
+        "metric",
+        "与 golden 逐元素比对"
+      ],
+      [
+        "metric",
+        "检查每列 bias 归属"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "可能",
+        "original.trigger_surface",
+        "Ascend950（DAV_3510）、CANN ops-nn、fp32 高精度模式 opImplMode=0x20、带 bias 的 mat_mul_v3，且同一 AI core 处理多个 n tile（N/baseN 与核数不整除）",
+        "original.mechanism",
+        "于是同一核上下一个 tile 的 CopyInBias 可能先于当前 tile 的 BiasFillVfT 完成，当前 tile 实际读入下一 tile 的 bias。"
+      ],
+      [
+        1,
+        3,
+        "可能",
+        "original.mechanism",
+        "bias 行只使用一份 UB 缓冲 ubOffsetBias_，每个 tile 入口的 CopyInBias（MTE2）覆盖该缓冲，随后 BiasFillVfT（V）把它读入寄存器；A/B 乒乓都有 V_MTE2 保护，bias 只有 MTE2_V，没有 V→MTE2 反依赖。于是同一核上下一个 tile 的 CopyInBias 可能先于当前 tile 的 BiasFillVfT 完成"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "original.mechanism",
+        "A/B 乒乓都有 V_MTE2 保护，bias 只有 MTE2_V，没有 V→MTE2 反依赖。于是同一核上下一个 tile 的 CopyInBias 可能先于当前 tile 的 BiasFillVfT 完成"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "于是同一核上下一个 tile 的 CopyInBias 可能先于当前 tile 的 BiasFillVfT 完成，当前 tile 实际读入下一 tile 的 bias。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "同一核处理的第一个 tile 正确、后续 tile 的整段列使用的是下一个 tile 的 bias，实测误差约 25.5%。接口返回成功 rc=0，无 ACL 错误、无 NaN",
+        "original.mechanism",
+        "每核第一个 tile 正确、后续 tile 全错，误差约 25.5%。"
+      ],
+      [
+        4,
+        6,
+        "可能",
+        "original.behavior",
+        "训练中会表现为部分通道/输出维度的激活与梯度静默偏离，loss 曲线未必立即异常。",
+        "original.mechanism",
+        "训练侧使用同一 aclnn matmul 前向/反向路径，fp32 高精度训练与带 bias 的 linear 层可达；本 issue 未单独给出训练步实测。"
+      ],
+      [
+        4,
+        7,
+        "可能",
+        "original.behavior",
+        "训练中会表现为部分通道/输出维度的激活与梯度静默偏离，loss 曲线未必立即异常。",
+        "original.mechanism",
+        "训练侧使用同一 aclnn matmul 前向/反向路径，fp32 高精度训练与带 bias 的 linear 层可达；本 issue 未单独给出训练步实测。"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "original.behavior",
+        "接口返回成功 rc=0，无 ACL 错误、无 NaN，只有与 golden 逐元素比对或检查每列 bias 归属才能发现"
+      ],
+      [
+        5,
+        9,
+        "检测",
+        "original.behavior",
+        "接口返回成功 rc=0，无 ACL 错误、无 NaN，只有与 golden 逐元素比对或检查每列 bias 归属才能发现"
+      ]
+    ],
+    "limit": "提前覆盖以同核多 tile、单份 UB 缓冲和缺少反依赖为共同前提。约 25.5% 仅为 A/B ND 连续、带 fp32 bias、opImplMode=0x20、N=11792、baseN=256、64 核的复现值。训练步未单独实测，loss 曲线未必立即异常。仅建议在 hasBias 路径用独立事件 V_MTE2(0x3) 补反依赖，编目时未核实修复 PR 已合入。"
+  }
+}

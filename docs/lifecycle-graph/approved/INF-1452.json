@@ -1,0 +1,157 @@
+{
+  "id": "INF-1452",
+  "sha256": "040d1fa95f22f7e585877388922a2c4b487805c93721eefa041593512cee8ad3",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1452",
+    "nodes": [
+      [
+        "config",
+        "SGLang Kimi-K3 显式选用 nvidia_kda 预填充后端"
+      ],
+      [
+        "schedule",
+        "serving 预填充批内含 ≥2 条序列"
+      ],
+      [
+        "kernel",
+        "预填充运行 NvidiaKDAKernel"
+      ],
+      [
+        "kernel",
+        "失败调用中单个 KDA 头自约 token 78 漂移"
+      ],
+      [
+        "kernel",
+        "单头数值每 35-55 token 增长约十倍至溢出"
+      ],
+      [
+        "kernel",
+        "长序列预填充约 1,800 token 起产出 NaN"
+      ],
+      [
+        "output",
+        "当前请求答案变成 '!!!!' 且 logprobs 为 NaN"
+      ],
+      [
+        "kv",
+        "NaN 写入 KV 缓存与循环状态"
+      ],
+      [
+        "output",
+        "后续复用同一前缀的请求返回垃圾"
+      ],
+      [
+        "gate",
+        "minimal.pt 单头2048词元探针检查 token 1792 起的NaN"
+      ],
+      [
+        "gate",
+        "检查答案 '!!!!' 模式与 logprob NaN"
+      ],
+      [
+        "config",
+        "切换至 Triton 预填充后端"
+      ],
+      [
+        "config",
+        "使用指定 main 版本的 Blackwell K3 默认 FlashInfer"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.behavior",
+        "在 SGLang 上对 Kimi-K3 显式选用 nvidia_kda 线性注意力 prefill 后端时，并发 prefill（批内 ≥2 条序列）中长序列（约 1,800 token 起）产出 NaN",
+        "original.mechanism",
+        "serving 中 NvidiaKDAKernel 仅在 prefill 批含 ≥2 序列时运行（单序列走 Triton），故并发下暴露"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "serving 中 NvidiaKDAKernel 仅在 prefill 批含 ≥2 序列时运行（单序列走 Triton），故并发下暴露"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.mechanism",
+        "--linear-attn-prefill-backend nvidia_kda 下 Kimi-K3 prefill 序列过约 1,800 token 返回 NaN。失败调用中单个 KDA 头（beta 0.93-1.0）自约 token 78 漂移、每 35-55 token 增长约十倍至溢出"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "单个 KDA 头（beta 0.93-1.0）自约 token 78 漂移、每 35-55 token 增长约十倍至溢出"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "Kimi-K3 prefill 序列过约 1,800 token 返回 NaN。失败调用中单个 KDA 头（beta 0.93-1.0）自约 token 78 漂移、每 35-55 token 增长约十倍至溢出；NaN 写入 KV cache 与循环状态"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "并发 prefill（批内 ≥2 条序列）中长序列（约 1,800 token 起）产出 NaN：答案文本变成 '!!!!'、logprobs 为 NaN"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.mechanism",
+        "失败调用中单个 KDA 头（beta 0.93-1.0）自约 token 78 漂移、每 35-55 token 增长约十倍至溢出；NaN 写入 KV cache 与循环状态，后续请求复用前缀继承。"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.behavior",
+        "由于 NaN 已写入 KV cache 和循环状态，后续复用同一前缀的其他请求也返回垃圾。"
+      ],
+      [
+        5,
+        9,
+        "检测",
+        "mitigation.detect",
+        "kernel 级探针（minimal.pt 单头 2048 token，~10s 无需模型）token 1792 起复现",
+        "original.mechanism",
+        "kernel 级复现：单 KDA 头（模型 layer 5 TP rank 7）2048 token minimal.pt，vendored pipeline token 1792 起 NaN、Triton 正常。"
+      ],
+      [
+        6,
+        10,
+        "检测",
+        "mitigation.detect",
+        "答案文本 '!!!!' 模式 + logprob NaN"
+      ],
+      [
+        5,
+        11,
+        "规避",
+        "mitigation.fix",
+        "规避：改用 Triton prefill 后端（--linear-attn-prefill-backend triton）",
+        "original.behavior",
+        "同负载用 Triton 后端完全正确。"
+      ],
+      [
+        5,
+        12,
+        "规避",
+        "mitigation.fix",
+        "或依赖 #43246 后 main 的 Blackwell 默认 FlashInfer（显式选 nvidia_kda 才中招）",
+        "original.mechanism",
+        "#43246 后 main 的 Blackwell K3 prefill 默认 FlashInfer，显式选 nvidia_kda 才受影响。"
+      ]
+    ],
+    "limit": "SGLang Kimi-K3 在 B300 实测。显式选用 nvidia_kda 且批内 ≥2 条序列是 serving 运行该内核的共同条件，单序列走 Triton。并发不保证失败，约 1,800 token 并非严格阈值，8×1024 也有 1/80 坏。单头探针无需并发。Triton 同输入与 fp32 参考一致。已排除 FP8 KV、bf16 SSM 和本地补丁，累计 log-decay 跌破 -88.7 仅为非诊断性观测。#43246 后 main 的 Blackwell K3 prefill 默认 FlashInfer，显式选 nvidia_kda 才受影响。编目时 issue 仍开放，未见上游修复。"
+  }
+}

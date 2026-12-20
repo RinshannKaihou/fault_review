@@ -1,0 +1,100 @@
+{
+  "id": "INF-1686",
+  "sha256": "89be94f25a53f881d10eb50d649f492506ccf665df97a392a79adcef9661181b",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1686",
+    "nodes": [
+      [
+        "forward",
+        "int32/int8/uint8 输入取零概率约 9%"
+      ],
+      [
+        "forward",
+        "float16 在 52M 元素中可能出现 1 个 -0.0"
+      ],
+      [
+        "forward",
+        "SELU 前向输出恰为零（含 -0.0）"
+      ],
+      [
+        "kernel",
+        "arch35 selu_grad 用 LT 将零点判入 SCALE"
+      ],
+      [
+        "grad",
+        "零点梯度与 PyTorch 相差 0.7074×|grad|"
+      ],
+      [
+        "gate",
+        "整数用例大量逐位对比失败"
+      ],
+      [
+        "metric",
+        "所测 41,819,668 个 mismatch 均位于零点"
+      ],
+      [
+        "gate",
+        "构造正负零用例逐位对比并覆盖整数输入"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "表现",
+        "original.mechanism",
+        "对 int 类型（int32/int8/uint8）影响显著：离散值取 0 的概率约 9%，大量用例 bitwise mismatch",
+        "original.trigger_surface",
+        "selu_grad 的 arch35 kernel + outputs 恰为 0 或 -0.0；int32/int8/uint8 输入最容易命中"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "float16 仍可能在 52M 元素中出现 1 个 -0.0（IEEE 754 下 -0.0 < 0 为 false）触发同一问题。"
+      ],
+      [
+        2,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "selu_grad 的 arch35 kernel + outputs 恰为 0 或 -0.0",
+        "original.mechanism",
+        "CompareScalar(selMask, outFp32, (float)0.0f, CMPMODE::LT, n);——即 outputs < 0 判为 SAP 分支，outputs >= 0（含 0）走 SCALE 分支"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "selu_grad.h:78 用 CMPMODE::LT 判 outputs<0，outputs==0 落 SCALE 分支；PyTorch elu_backward 用 <=0 走 SAP 分支。",
+        "original.mechanism",
+        "后果：outputs == 0 的边界点 NPU 输出 SCALE*grad（1.0507×grad）、PyTorch 输出 SAP*grad（1.7581×grad），差异 0.7074×|grad|。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "单个点就差 0.7074×|grad|。整数输入（int8/int32）里 0 很常见（约 9%），所以这些用例成片 bitwise 不过"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.mechanism",
+        "288 个非广播用例（6 dtype × 48 例）全量 NPU vs golden 三方对比，2.76 亿元素逐点统计中 outputs==0 位置 41,819,668 个 mismatch（占 100.0%），outputs!=0 位置零 mismatch。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "构造 outputs 恰为 0（含 -0.0）的用例做逐位对比；int 型输入的随机用例里取 0 约占 9%，能放大该差异。"
+      ]
+    ],
+    "limit": "限于 arch35 的 selu_grad 内核。288 个非广播用例的 2.76 亿元素中，所有 mismatch 均位于 outputs==0，未给出零点总数，不能据此推断零点失配率。编目时 issue 已关闭，正文建议将 CMPMODE::LT 改为 CMPMODE::LE，未给出修复 PR，未证实合入。"
+  }
+}

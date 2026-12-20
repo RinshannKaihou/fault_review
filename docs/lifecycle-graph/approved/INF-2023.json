@@ -1,0 +1,109 @@
+{
+  "id": "INF-2023",
+  "sha256": "f8db34ed3aa48386de0327db5f335bb17baf36d40ab0eb459e5de597dec24f1a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2023",
+    "nodes": [
+      [
+        "load",
+        "SFA 模型以 load_format=dummy 启动"
+      ],
+      [
+        "load",
+        "后处理推导 SFA 内核权重"
+      ],
+      [
+        "load",
+        "dispose 将 kv_b_proj 参数置空但保留注册"
+      ],
+      [
+        "sync",
+        "VERL 从 Megatron actor 推送新权重"
+      ],
+      [
+        "sync",
+        "vLLM 按名命中空参数"
+      ],
+      [
+        "sync",
+        "写入 [7168,512] 分片时形状断言失败"
+      ],
+      [
+        "sync",
+        "Megatron→vLLM 在线权重同步中断"
+      ],
+      [
+        "rollout",
+        "rollout 停留在旧权重"
+      ],
+      [
+        "load",
+        "检查参数形状并再次加载真实权重验证断言"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "SFA 模型（GLM-5.2 等）+ VERL 实时权重同步 + load_format=dummy",
+        "original.mechanism",
+        "AscendSFAImpl.process_weights_after_loading() 从 kv_b_proj 推导 SFA 内核权重 W_UK_T/W_UV 后调 dispose_layer(kv_b_proj)"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "从 kv_b_proj 推导 SFA 内核权重 W_UK_T/W_UV 后调 dispose_layer(kv_b_proj)；dispose_layer 执行 x.set_(torch.empty((0,), ...))，TP-local 参数从 [7168, 512] 变成 [0]，但参数名仍由 named_parameters() 暴露。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "TP-local 参数从 [7168, 512] 变成 [0]，但参数名仍由 named_parameters() 暴露。",
+        "original.mechanism",
+        "VERL 从 Megatron actor 推送更新后的 kv_b_proj.weight 时，vLLM 能按名解析到参数，column-parallel loader 却无法把 [7168,512] 的分片写进空存储"
+      ],
+      [
+        3,
+        4,
+        "触发",
+        "original.mechanism",
+        "VERL 从 Megatron actor 推送更新后的 kv_b_proj.weight 时，vLLM 能按名解析到参数，column-parallel loader 却无法把 [7168,512] 的分片写进空存储"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "vLLM 能按名解析到参数，column-parallel loader 却无法把 [7168,512] 的分片写进空存储，命中 AssertionError: param_data.shape == loaded_weight.shape。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "训练侧把新权重推过来会直接报维度断言失败，kv_b_proj 的目标张量已经是空壳（shape [0]），整条 Megatron→vLLM 在线权重同步就断在这里"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "effect.detail",
+        "在线同步中断，rollout 停在旧权重"
+      ],
+      [
+        2,
+        8,
+        "检测",
+        "mitigation.detect",
+        "load_format=dummy 启动后检查 named_parameters 中 kv_b_proj.weight 的 shape 是否为 [0]；再调一次 load_weights 推真实权重看是否断言"
+      ]
+    ],
+    "limit": "记录的复现场景为 GLM-5.2 等 SFA 模型以 load_format=dummy 启动并由 VERL 实时推送新权重。未推送时服务看似正常，其他加载方式未验证。编目时 issue 仅建议显式关闭 live reload 时才释放参数并引入 weight_transfer 能力开关，未附 PR，修复状态未核实。"
+  }
+}

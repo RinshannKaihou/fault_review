@@ -1,0 +1,167 @@
+{
+  "id": "INF-2730",
+  "sha256": "79793bf7d177764b753d9337c5f334c83c73f97e0ab2e34183974e1336a28029",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2730",
+    "nodes": [
+      [
+        "kv",
+        "DFlash2开APC且约3.5k token以上长前缀命中"
+      ],
+      [
+        "kv",
+        "hit_length计入null块而虚高"
+      ],
+      [
+        "schedule",
+        "调度跳过target前缀前向"
+      ],
+      [
+        "kernel",
+        "非因果滑窗FIA缺mask读未写块且输出NaN"
+      ],
+      [
+        "forward",
+        "drafter拿不到对应的hidden states"
+      ],
+      [
+        "kv",
+        "滑窗块映射与实际填充块不一致"
+      ],
+      [
+        "forward",
+        "DFlash2 draft全零"
+      ],
+      [
+        "decode",
+        "所有draft token被拒且接受率恰好归零"
+      ],
+      [
+        "metric",
+        "meanlen为1.00且吞吐明显下降"
+      ],
+      [
+        "output",
+        "最终输出文本与cold一致"
+      ],
+      [
+        "gate",
+        "冷启动benchmark未发现异常"
+      ],
+      [
+        "config",
+        "关闭APC后恢复正常"
+      ],
+      [
+        "decode",
+        "改用MTP后恢复正常"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "可能",
+        "original.mechanism",
+        "命中匹配处 del computed[i+num_contiguous_blocks:] 只保留尾部窗口块，其余用 null 填充，但 hit_length = len(computed_blocks[0]) * block_size 把 null 块也算进命中长度，报告约整段前缀。",
+        "original.trigger_surface",
+        "DFlash2 外部 drafter（sliding_window=2048）+ --enable-prefix-caching、cached prompt 超过 ~3.5k token"
+      ],
+      [
+        0,
+        3,
+        "可能",
+        "original.mechanism",
+        "另一条证据 PR #24788（Fixes #24699）把原因归为非因果滑窗 FIA 使用 sparse_mode=0 且无 mask，warm APC 请求读到未写块，attention 输出 NaN、DFlash2 draft 全零"
+      ],
+      [
+        0,
+        7,
+        "表现",
+        "original.behavior",
+        "使用 DFlash2 外部 drafter 并开启前缀缓存（vLLM 0.32 默认开启）的推理服务，同一长 prompt 第一次（cold）接受率正常在 65–80%，重复请求命中前缀缓存后接受率直接掉到恰好 0%：每个 draft token 都被拒、meanlen=1.00，吞吐明显下降"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "hit_length = len(computed_blocks[0]) * block_size 把 null 块也算进命中长度，报告约整段前缀。调度器因此认为 cached segment 已算完，跳过 target 在这段上的 forward"
+      ],
+      [
+        2,
+        4,
+        "可能",
+        "original.mechanism",
+        "调度器因此认为 cached segment 已算完，跳过 target 在这段上的 forward，drafter 拿不到对应 hidden states"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.mechanism",
+        "drafter 拿不到对应 hidden states，早期位置残留垃圾，ring-clamped block mapping 与实际填充块不一致"
+      ],
+      [
+        5,
+        7,
+        "可能",
+        "original.mechanism",
+        "ring-clamped block mapping 与实际填充块不一致，所有 draft token 都被拒，接受率恰好 0%。"
+      ],
+      [
+        3,
+        6,
+        "可能",
+        "original.mechanism",
+        "非因果滑窗 FIA 使用 sparse_mode=0 且无 mask，warm APC 请求读到未写块，attention 输出 NaN、DFlash2 draft 全零"
+      ],
+      [
+        6,
+        7,
+        "可能",
+        "original.mechanism",
+        "attention 输出 NaN、DFlash2 draft 全零；改缓存 splitfuse mask 并用 sparse_mode=4/pre_tokens=next_tokens=W-1 后，A/B（Qwen3.8-27B-W8A8、TP2、K=7、APC）warm tok/s 与接受率从 0 恢复到 39.9–100%",
+        "original.behavior",
+        "重复请求命中前缀缓存后接受率直接掉到恰好 0%：每个 draft token 都被拒、meanlen=1.00，吞吐明显下降"
+      ],
+      [
+        7,
+        8,
+        "表现",
+        "original.behavior",
+        "接受率直接掉到恰好 0%：每个 draft token 都被拒、meanlen=1.00，吞吐明显下降"
+      ],
+      [
+        7,
+        9,
+        "表现",
+        "original.behavior",
+        "每个 draft token 都被拒、meanlen=1.00，吞吐明显下降，但最终输出文本与 cold 一致，也不报错。"
+      ],
+      [
+        7,
+        10,
+        "表现",
+        "original.behavior",
+        "阈值约 3.5k token，真实多轮 agentic 请求（17–26k）会长期停在 0%，而冷启动 benchmark 看不出问题。"
+      ],
+      [
+        7,
+        11,
+        "规避",
+        "original.signature",
+        "warm 请求 vllm:spec_decode_num_accepted_tokens_total 增量为 0、meanlen=1.00；cold 同 prompt 正常；关闭 APC 或切 MTP 后恢复。"
+      ],
+      [
+        7,
+        12,
+        "规避",
+        "original.behavior",
+        "真实多轮 agentic 请求（17–26k）会长期停在 0%，而冷启动 benchmark 看不出问题。关掉 APC 或改用 MTP 方法后恢复正常。"
+      ]
+    ],
+    "limit": "两条归因并列且均未经维护者确认。约3.5k token阈值仅见vLLM-Ascend 0.32.0rc1与vLLM 0.32.0、A3/TP2、Qwen3.8-27B-W8A8及滑窗2048的DFlash2实测，其他长度与模型未核实。PR #24788收录时尚未合入，缓存splitfuse mask并使用sparse_mode=4、pre_tokens=next_tokens=W-1的方案仅在该模型TP2、K=7、APC的A/B中报告warm接受率恢复至39.9–100%，16个输出SHA256与基线一致。排除null块的hit_length修改仅为issue建议。"
+  }
+}

@@ -1,0 +1,134 @@
+{
+  "id": "TRN-0936",
+  "sha256": "0d959ec053a78d0eaa57c1728d11d4c09a6b7e79f6b12060d36b0d937e0eb35a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0936",
+    "nodes": [
+      [
+        "config",
+        "Float16Module 搭配全局辅助损失路由"
+      ],
+      [
+        "config",
+        "未保护的 FP32 路由计数降为半精度"
+      ],
+      [
+        "forward",
+        "BF16 下 ga_steps 在 256 处永久停滞"
+      ],
+      [
+        "forward",
+        "BF16 专家计数继续累加且在大计数处截断"
+      ],
+      [
+        "forward",
+        "BF16 跑 260 微批后计数和为 2048（期望 2080）"
+      ],
+      [
+        "loss",
+        "平均专家计数与全局辅助损失被放大"
+      ],
+      [
+        "loss",
+        "负载均衡信号逐渐偏离"
+      ],
+      [
+        "forward",
+        "FP16 单专家累计超 65504 token 后计数溢出为 inf"
+      ],
+      [
+        "grad",
+        "router 权重梯度出现 NaN"
+      ],
+      [
+        "metric",
+        "两种精度异常均无单独报错"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Megatron-LM main + Float16Module（--bf16 或 --fp16）+ TopKRouter(moe_router_load_balancing_type=global_aux_loss)",
+        "cause.behavior",
+        "TopKRouter 的 ga_steps 与 global_tokens_per_expert 两个 FP32 buffer 未受 keep-in-fp32 保护，Float16Module 转型时被降为 bf16/fp16。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "BF16 下 ulp(256)=2，ga_steps += 1 在 256 处四舍五入回 256.0 并永久停滞"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "BF16 下 ulp(256)=2，ga_steps += 1 在 256 处四舍五入回 256.0 并永久停滞，global_tokens_per_expert 继续累加且在大计数处按 ulp(16384)=128 截断"
+      ],
+      [
+        1,
+        4,
+        "表现",
+        "cause.behavior",
+        "TopKRouter 的 ga_steps 与 global_tokens_per_expert 两个 FP32 buffer 未受 keep-in-fp32 保护，Float16Module 转型时被降为 bf16/fp16。",
+        "original.mechanism",
+        "issue 给出 H200 确定性复现：BF16 260 微批 ga_steps=256.0、计数和 2048（期望 2080）"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.mechanism",
+        "ga_steps += 1 在 256 处四舍五入回 256.0 并永久停滞，global_tokens_per_expert 继续累加且在大计数处按 ulp(16384)=128 截断，averaged_tokens_per_expert 与 global_aux_loss 被系统性放大"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "ga_steps += 1 在 256 处四舍五入回 256.0 并永久停滞，global_tokens_per_expert 继续累加且在大计数处按 ulp(16384)=128 截断，averaged_tokens_per_expert 与 global_aux_loss 被系统性放大"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "averaged_tokens_per_expert 与 global_aux_loss 持续被放大，负载均衡信号慢慢偏离"
+      ],
+      [
+        1,
+        7,
+        "导致",
+        "original.mechanism",
+        "FP16 下任一专家跨 tp_dp_cp_group 与梯度累积累计超过 65504 token 后 buffer 溢出为 inf"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "FP16 下任一专家跨 tp_dp_cp_group 与梯度累积累计超过 65504 token 后 buffer 溢出为 inf，router 权重梯度变 NaN。"
+      ],
+      [
+        5,
+        9,
+        "表现",
+        "original.behavior",
+        "averaged_tokens_per_expert 与 global_aux_loss 持续被放大，负载均衡信号慢慢偏离；切 FP16 时某专家累计 token 超过 65504 后计数 buffer 变 inf，router 权重梯度直接 NaN。两种都不会在日志里单独报错，只有 aux loss 曲线或梯度异常可循。"
+      ],
+      [
+        8,
+        9,
+        "表现",
+        "original.behavior",
+        "切 FP16 时某专家累计 token 超过 65504 后计数 buffer 变 inf，router 权重梯度直接 NaN。两种都不会在日志里单独报错，只有 aux loss 曲线或梯度异常可循。"
+      ]
+    ],
+    "limit": "记录针对 Megatron-LM main fd8330e，H200 上 BF16 复现为 260 微批，FP16 为 5×16384 token。BF16 放大发生在步数停滞而专家计数继续累加的条件下，FP16 单专家计数跨 tp_dp_cp_group 与梯度累积统计。未验证其他版本或硬件。编目时 issue 仍 open，未见修复 PR，标记并恢复 FP32 仅为上游建议。"
+  }
+}

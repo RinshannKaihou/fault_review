@@ -1,0 +1,129 @@
+{
+  "id": "INF-2520",
+  "sha256": "6c71baf2c3ab64bb8eeb082ae259fc695df2f60c2c5a5f98d4f723743ecb8b71",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2520",
+    "nodes": [
+      [
+        "load",
+        "Inkling模型以BF16加载"
+      ],
+      [
+        "config",
+        "FP32权重开启BF16 autocast"
+      ],
+      [
+        "load",
+        "校正偏置与全局缩放参数舍入至BF16且事后转型无法恢复"
+      ],
+      [
+        "forward",
+        "路由sigmoid与校正偏置加法在BF16执行"
+      ],
+      [
+        "forward",
+        "不同路由分数被BF16舍入至Top-K前并列"
+      ],
+      [
+        "forward",
+        "同一输入的专家集偏离FP32路由"
+      ],
+      [
+        "forward",
+        "示例中8个分数全为1.0且CPU与CUDA的Top-2专家集不同"
+      ],
+      [
+        "forward",
+        "三层合成模型BF16加载后19/48个token的专家集改变"
+      ],
+      [
+        "metric",
+        "三层合成模型loss仅差约4.8e-7"
+      ],
+      [
+        "runtime",
+        "模型照常运行且无NaN无报错"
+      ],
+      [
+        "reference",
+        "对比FP32路由决策"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "从_pretrained(dtype=bfloat16) 加载时 e_score_correction_bias 与 gate.global_scale 参数被舍入到 BF16（事后 cast 无法恢复）。"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.behavior",
+        "Inkling 模型以 bfloat16 加载",
+        "original.mechanism",
+        "sigmoid 与 correction-bias 加法在模型 dtype（BF16）下执行"
+      ],
+      [
+        1,
+        4,
+        "触发",
+        "original.behavior",
+        "Inkling 模型以 bfloat16 加载（或 FP32 权重开 BF16 autocast）后，MoE router 打分在 Top-K 前被 BF16 舍入成并列值"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "InklingTopkRouter 在 BF16 下做 sigmoid 与 bias 加法（bias/scale 参数加载时也舍入到 BF16），不同分数 Top-K 前并列，专家选择改变，无 NaN。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "MoE router 打分在 Top-K 前被 BF16 舍入成并列值：同一输入选出的专家集合与 FP32 路由不同"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "展示 8 个分数全部变成 1.0，Top-2 选择退化为实现定义的 tie-break（CPU {5,6}、CUDA {0,1}，FP32/FP64 为 {6,7}）。"
+      ],
+      [
+        5,
+        7,
+        "表现",
+        "original.mechanism",
+        "三层 InklingForCausalLM save→load(dtype=bf16) 后 FP32 路由使 19/48 token 专家集改变、loss 差 ~4.8e-7（合成，非全模型质量实测）。"
+      ],
+      [
+        5,
+        8,
+        "表现",
+        "original.mechanism",
+        "三层 InklingForCausalLM save→load(dtype=bf16) 后 FP32 路由使 19/48 token 专家集改变、loss 差 ~4.8e-7（合成，非全模型质量实测）。"
+      ],
+      [
+        5,
+        9,
+        "表现",
+        "original.behavior",
+        "同一输入选出的专家集合与 FP32 路由不同（示例中 8 个分数全为 1.0，CPU 与 CUDA 的并列解序还不一致），模型照常运行、无 NaN 无报错"
+      ],
+      [
+        5,
+        10,
+        "检测",
+        "mitigation.detect",
+        "对比 FP32 路由决策（报告者用精确可表示的 logits 断言排除 GEMM 舍入）。"
+      ]
+    ],
+    "limit": "仅BF16加载路径明确记录了参数不可逆舍入，未单独验证其对分数并列的贡献。FP32权重开启BF16 autocast时未分别确认sigmoid与偏置加法的执行精度。三层合成实验不能外推全模型质量影响。编目记载三步修复方案尚未开PR，回访虽见issue关闭，但修复内容与发布版本未核实。"
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "id": "INF-2532",
+  "sha256": "e68350a81b317b52e6e1e4d15597d9b371448d173604705875d8678cea2d6ecc",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2532",
+    "nodes": [
+      [
+        "config",
+        "SM10x 长文选用 CuTe DSL GDN prefill"
+      ],
+      [
+        "kernel",
+        "MMA 前将 FP32 逆迭代与 -AiM 反复转为 BF16"
+      ],
+      [
+        "kernel",
+        "病态 I+A 下逆误差约按 cond(I+A)×2^-8 放大"
+      ],
+      [
+        "forward",
+        "实测第 18 层 _extend_fn 输出首次出现非有限值"
+      ],
+      [
+        "forward",
+        "非有限值沿后续 GDN chunk 传播"
+      ],
+      [
+        "forward",
+        "最终输出非有限值"
+      ],
+      [
+        "output",
+        "服务无报错却生成乱码或空回复"
+      ],
+      [
+        "metric",
+        "评测分数骤降"
+      ],
+      [
+        "gate",
+        "固定长文请求在 _extend_fn 后检查 NaN 并对拍 Triton"
+      ],
+      [
+        "config",
+        "改用 Triton GDN prefill 后端"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "Qwen3.5 在 NVIDIA Blackwell SM100/SM103 上使用 CuTe DSL GDN prefill 后端时，python/sglang/kernels/ops/attention/linear/gdn_blackwell/kernel_kkt_inv_uw.py 的 Newton–Schulz 迭代近似 M=I+A 的四个 16×16 对角块逆。",
+        "cause.behavior",
+        "CuTe DSL GDN prefill 的 Newton–Schulz 迭代每次 MMA 前把 FP32 逆迭代与 -AiM 转 BF16"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "SGLang Qwen3.5 + CuTe DSL GDN prefill（--linear-attn-prefill-backend cutedsl）、NVIDIA Blackwell SM100/SM103、head_dim 128、长上下文（65536）且命中病态 GDN chunk。",
+        "effect.detail",
+        "Qwen3.5-35B-A3B BF16、SM10x、head_dim=128、65536 token：第 18 层首次出现非有限值并污染后续 chunk；Triton 后端或补偿 BF16 修复保持有限。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "CuTe DSL GDN prefill 的 Newton–Schulz 迭代每次 MMA 前把 FP32 逆迭代与 -AiM 转 BF16；病态 I+A 下逆误差按 cond×2^-8 放大，长上下文多 chunk 传播成非有限值。",
+        "original.mechanism",
+        "病态 I+A 下逆迭代元素变大，BF16 舍入误差约按 cond(I+A)×u_bf16（u_bf16≈2^-8）放大，再由门控循环更新传播"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "病态 I+A 下逆迭代元素变大，BF16 舍入误差约按 cond(I+A)×u_bf16（u_bf16≈2^-8）放大，再由门控循环更新传播；长上下文包含许多 64-token 内部 GDN chunk，增加命中病态 chunk 的机会。",
+        "original.mechanism",
+        "复现：Qwen/Qwen3.5-35B-A3B BF16、单张 SM10x、65536 token 固定请求、--linear-attn-prefill-backend cutedsl、chunked-prefill 16384、关闭 prefill CUDA graph；第 18 层首次出现非有限张量（_extend_fn 输出），后续 chunk 继续传播。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "第 18 层首次出现非有限张量（_extend_fn 输出），后续 chunk 继续传播。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "某些 65536 token 的 prefill 会在中间层（实测第 18 层）产生 NaN/Inf 并沿后续 chunk 传播，最终输出非有限值"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "最终输出非有限值；短上下文或换 Triton 后端正常。服务不报错，表现为生成乱码、空回复或评测分数骤降。"
+      ],
+      [
+        5,
+        7,
+        "表现",
+        "original.behavior",
+        "最终输出非有限值；短上下文或换 Triton 后端正常。服务不报错，表现为生成乱码、空回复或评测分数骤降。"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "用 Qwen3.5-35B-A3B BF16、SM10x、--linear-attn-prefill-backend cutedsl、65536 token 固定请求，在 _extend_fn 后加 NaN 检查；与 Triton GDN prefill 后端对拍。"
+      ],
+      [
+        3,
+        9,
+        "规避",
+        "effect.detail",
+        "Qwen3.5-35B-A3B BF16、SM10x、head_dim=128、65536 token：第 18 层首次出现非有限值并污染后续 chunk；Triton 后端或补偿 BF16 修复保持有限。",
+        "mitigation.fix",
+        "规避=改用 Triton GDN prefill 后端"
+      ]
+    ],
+    "limit": "第 18 层首次异常仅见于所述 Qwen3.5-35B-A3B BF16、单张 SM10x、head_dim=128、65536 token 固定请求、chunked-prefill 16384、关闭 prefill CUDA graph 且命中病态 GDN chunk 的复现。长文仅增加命中机会，短文对照正常。Triton 可规避；compensated-BF16 在对照中保持有限，编目时仍为开放 issue 中的提案，未证实已合入。"
+  }
+}

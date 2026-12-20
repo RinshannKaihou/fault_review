@@ -1,0 +1,89 @@
+{
+  "id": "INF-1437",
+  "sha256": "70ab4cb8a1a77b30b3cebf7d1be1fe61692ebb4397a8158018e4b17f56e641fd",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1437",
+    "nodes": [
+      [
+        "kernel",
+        "FP16 n≥2050、BF16 n≥258或FLOAT n>2^24+1"
+      ],
+      [
+        "kernel",
+        "arch35 Host 仅查最大有限值，漏放精度越界的 n"
+      ],
+      [
+        "kernel",
+        "CopyData 将整数排列逐项 static_cast 到浮点"
+      ],
+      [
+        "kernel",
+        "IEEE 舍入使不同整数映射到同一浮点值"
+      ],
+      [
+        "kernel",
+        "排列输出确定性地出现重复索引且无报错"
+      ],
+      [
+        "batch",
+        "洗牌或抽样的无重复索引前提被破坏"
+      ],
+      [
+        "gate",
+        "对算子输出做 unique 计数并与 n 比较"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "cann/ops-math StatelessRandperm arch35（950）；浮点输出 dtype + n 超出该 dtype 连续整数精确表示范围（FP16≥2050/BF16≥258/FLOAT>2^24+1）",
+        "original.mechanism",
+        "只按 dtype 最大有限值校验（FLOAT16 65504/BF16 INT64_MAX 边界/FLOAT FLT_MAX），没校验 0..n-1 全部整数能否被 dtype 精确表示。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "kernel CopyData 逐项 static_cast<Y> 写输出，Host 只按浮点 dtype 最大有限值校验 n，未校验 0..n-1 连续整数能否被精确表示；舍入使非单射转换产生重复值。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "kernel（stateless_randperm.h:74-85 CopyData）先得到整数索引排列再逐项 static_cast<Y> 写入输出",
+        "original.mechanism",
+        "IEEE 舍入使转换非单射：FLOAT16 n=2051 时 2049→2048（输出 2050 个不同值）、BF16 n=259 时 257→256（258 个）、FLOAT n>2^24+1 同理。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "IEEE 舍入使转换非单射：FLOAT16 n=2051 时 2049→2048（输出 2050 个不同值）、BF16 n=259 时 257→256（258 个）、FLOAT n>2^24+1 同理。与随机种子、排序结果无关，确定性触发。",
+        "original.behavior",
+        "每次都发生、与种子无关，无报错。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "依赖无重复索引的洗牌/抽样调用方拿到重复索引后行为被静默破坏。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "对输出做 unique 计数与 n 对照（2051/259 边界即刻暴露）"
+      ]
+    ],
+    "limit": "限 StatelessRandperm arch35（Ascend 950），须同时满足精度越界、Host 放行及逐项浮点转换。A3 主机仅验证源码判据并模拟 FLOAT16/BF16 转换，未在 950/A5 运行原始 kernel。PR !6411 提议按 n-1 与最大连续精确整数（FP16 2^11、BF16 2^8、FLOAT 2^24）校验，950PR 真机 op_host 6 个边界用例通过；编目时 PR 记录为 open，后续 issue 已关闭，PR 合入状态未确认。"
+  }
+}

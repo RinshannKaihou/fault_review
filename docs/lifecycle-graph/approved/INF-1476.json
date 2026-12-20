@@ -1,0 +1,107 @@
+{
+  "id": "INF-1476",
+  "sha256": "b95a506f3bcf583f45ccf14142ebfc9a2491e1c8be17401b1e8117f914bcd548",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1476",
+    "nodes": [
+      [
+        "config",
+        "图模式限核 16 或 22 核"
+      ],
+      [
+        "kernel",
+        "尾块重切分扩展 baseN 并压缩 L1 A 区"
+      ],
+      [
+        "kernel",
+        "PreloadA 未校验 L1 A 区实际容量"
+      ],
+      [
+        "kernel",
+        "A 预取越界写入 WeightL1_P1"
+      ],
+      [
+        "kernel",
+        "AIC 预取与 AIV 反量化并发互覆"
+      ],
+      [
+        "kernel",
+        "每核首个 main N 块对应列全 M 行错且随时序波动"
+      ],
+      [
+        "metric",
+        "与 eager 的 rel_l2 偏差 0.2~0.6 且重跑不一致"
+      ],
+      [
+        "gate",
+        "限核 16/22 对照 eager 并同进程重跑"
+      ],
+      [
+        "kernel",
+        "PreloadA 与 host SetPreLoad 按同公式封顶预取"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "核数变化触发尾块重切分 baseN 扩展（16 核 352/22 核 384）后 weight 双缓冲占用增大（176/192KB）、A 区被压缩（160/128KB）",
+        "original.trigger_surface",
+        "Ascend950 + WeightQuantBatchMatmulV2（N_FIRST_TAIL_RESPLIT 模板）+ 图模式限核 16/22 核"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "核数变化触发尾块重切分 baseN 扩展（16 核 352/22 核 384）后 weight 双缓冲占用增大（176/192KB）、A 区被压缩（160/128KB），preload（192/140KB）越界（32/12KB）踩进 WeightL1_P1"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "PreloadA 按 host 下发的 aPreloadSize 预载 A 不校验 L1 A 区实际容量；限核 16/22 时尾块重切分致越界踩 WeightL1_P1，与反量化写并发互覆。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "preload（192/140KB）越界（32/12KB）踩进 WeightL1_P1；kernel 启动时 AIC preload（MTE2）与 AIV 反量化写第一块 WeightL1_P1 并发执行互相覆盖"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "AIC preload（MTE2）与 AIV 反量化写第一块 WeightL1_P1 并发执行互相覆盖，每核第一个 main N 块对应输出列区间（[0, cubeN*256)）全 M 行错且随时序波动。"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "effect.detail",
+        "int4+bf16 M=256/K=6144/N=6912 限核 16/22 rel_l2 0.2~0.6 且同进程重跑互不相同；每核首 N 块列区间全 M 行错"
+      ],
+      [
+        6,
+        7,
+        "检测",
+        "mitigation.detect",
+        "限核 16/22 图模式与 eager 对照 rel_l2；同进程重复执行结果不一致是竞态特征"
+      ],
+      [
+        3,
+        8,
+        "修复",
+        "original.mechanism",
+        "修复：PreloadA 钳制到 L1 A 区实际容量 + host SetPreLoad 同公式封顶 + ST 回归。验证：16/22 核各 3 连跑与 eager 逐 bit 一致、同进程 4 连跑逐 bit 一致、8~32 核回归全部逐 bit 一致。"
+      ]
+    ],
+    "limit": "实测为 Ascend950、CANN 9.3.0、WeightQuantBatchMatmulV2 的 N_FIRST_TAIL_RESPLIT 模板，perchannel int4 转置 weight、bf16 非转置 x，M=256/K=6144/N=6912。16/22 核下 A 区压缩与预取未钳制共同造成越界，其余已测核数及不限核正常。逐 bit 一致限于所述验证范围。PR !12304 后续回访索引显示已合入，发布未核实。公共头涉及其他 A-prefetch 模板算子，未列出其单独验证结果。"
+  }
+}

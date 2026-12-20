@@ -1,0 +1,87 @@
+{
+  "id": "INF-2673",
+  "sha256": "b863b46940a247b520ac270e5d29b92b509cf252609ba6d220f97ea65332a606",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2673",
+    "nodes": [
+      [
+        "compiler",
+        "Ascend NPU 上 TE 编译 c10d *_out（rank≥2）"
+      ],
+      [
+        "compiler",
+        "集合通信留在 make_fallback 黑名单且 *_out 被函数化包装"
+      ],
+      [
+        "compiler",
+        "编译图缺少 wait_tensor 同步"
+      ],
+      [
+        "runtime",
+        "异步 HCCL 与下游计算重叠"
+      ],
+      [
+        "runtime",
+        "下游在异步 HCCL 完成前读取输出"
+      ],
+      [
+        "forward",
+        "推理结果间歇性错值且无报错或 NaN"
+      ],
+      [
+        "forward",
+        "2 rank 实测为 2.00390625，正确值为 12.0"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Ascend NPU + torch_npu triton_experimental（torch.compile）后端；使用 _c10d_functional 的 *_out 变体（如 all_gather_into_tensor_out）、分布式 rank≥2",
+        "original.mechanism",
+        "torch_npu 的 triton_experimental（TE）后端把 _c10d_functional collective 留在 lowering 的 make_fallback 黑名单里；*_out 变体（如 all_gather_into_tensor_out）被 AOTAutograd 包成 auto_functionalized_v2 HigherOrderOperator 后"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "cause.behavior",
+        "TE 将 _c10d_functional collective 留在 fallback 黑名单，*_out 被包成 auto_functionalized_v2，下游在 HCCL 完成前读取输出，缺少 wait_tensor。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "下游 compute 在异步 HCCL 尚未完成时就读取输出，图上没有 _c10d_functional.wait_tensor。"
+      ],
+      [
+        3,
+        4,
+        "触发",
+        "original.trigger_surface",
+        "分布式 rank≥2，异步 HCCL 与下游 compute 重叠。",
+        "original.mechanism",
+        "下游 compute 在异步 HCCL 尚未完成时就读取输出，图上没有 _c10d_functional.wait_tensor。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "没有报错或 NaN，但下游算子会在异步 all_gather 完成前读到输出：2 rank 实测 compiled=2.00390625，正确值应为 12.0。错误随执行时序变化，短测或单卡可能完全看不到，推理结果会间歇性错值。"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "effect.detail",
+        "Ascend NPU、TE 后端、2 rank：all_gather_into_tensor_out 编译后下游读到 2.00390625，正确值 12.0；错误依赖时序，无报错。"
+      ]
+    ],
+    "limit": "本条限于 TE 后端 lowering 层，提前读取依赖异步 HCCL 与下游计算重叠的时序。数值实测仅覆盖 Ascend NPU、2 rank 的 all_gather_into_tensor_out，短测或单卡可能看不到异常。编目时 issue open，post-grad pass 解包 auto_functionalized_v2 并在 collective 后插入 wait_tensor 仅为修复方案，合入及效果未核实。"
+  }
+}

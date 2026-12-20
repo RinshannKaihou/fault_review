@@ -1,0 +1,186 @@
+{
+  "id": "INF-2314",
+  "sha256": "e513e56811b01959cd8dd900131df7816852919010053f92c5c46d0ab85f6cef",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2314",
+    "nodes": [
+      [
+        "schedule",
+        "Kimi-K3 高负载下 KV 高占用且大量排队取消"
+      ],
+      [
+        "schedule",
+        "V2 混合步将 decode 与 prefill 送入同一内核"
+      ],
+      [
+        "kernel",
+        "FlashMLA SM90 decode 以 PDL 启动不等前序内核"
+      ],
+      [
+        "kernel",
+        "可能读到未写完的 query buffer"
+      ],
+      [
+        "kernel",
+        "同批某请求出现单步 NaN"
+      ],
+      [
+        "kernel",
+        "FlashKDA prefill 不完整的16行尾块读入下一序列 beta/v"
+      ],
+      [
+        "kernel",
+        "尾块乘零未能消除 NaN"
+      ],
+      [
+        "kernel",
+        "NaN 污染其他请求的内核输出与循环状态并长期滞留"
+      ],
+      [
+        "kernel",
+        "混合步每步最多波及15个 decode 和1个 prefill"
+      ],
+      [
+        "kernel",
+        "原版注入1个 NaN 后其他240个 decode 中96个变坏"
+      ],
+      [
+        "output",
+        "请求成组连续输出 token 0 直至 max_tokens"
+      ],
+      [
+        "output",
+        "开启 logprobs 时可见 logprob=null"
+      ],
+      [
+        "metric",
+        "评测516个输出坏56个且 AIME25 和 GPQA 分数下降"
+      ],
+      [
+        "metric",
+        "监控连续 token 0 或 logprob=null"
+      ],
+      [
+        "gate",
+        "单 GPU 运行 lens=[1,700] 的 KDA 尾块泄漏复现"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        10,
+        "触发",
+        "original.behavior",
+        "高负载（KV 打到 95%+、大量排队/取消）下服务 Kimi-K3：一些请求中途开始整段输出 '!!!!'（token id 0）直到长度上限，开启 logprobs 可见 logprob=null（NaN）；坏请求成组出现（同 scheduler step 进入的 13 个 GPQA 请求一起坏）。"
+      ],
+      [
+        0,
+        12,
+        "表现",
+        "original.mechanism",
+        "评测影响：KV 95-99% 10 分钟后 AIME25 0.883→0.700、GPQA 0.919→0.838，56/516 输出坏"
+      ],
+      [
+        1,
+        8,
+        "触发",
+        "original.mechanism",
+        "V2 混合步把 decode 行与 prefill 一起送该 kernel，一个 NaN 请求每步可波及至多 15 个 decode+1 个 prefill。"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "original.mechanism",
+        "首 NaN 来源（强嫌疑未证实）：FlashMLA SM90 decode kernel 以 PDL 启动不等待前序 kernel，可读到未写完的 query buffer（torch.empty 陈旧字节/NaN）"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.mechanism",
+        "首 NaN 来源（强嫌疑未证实）：FlashMLA SM90 decode kernel 以 PDL 启动不等待前序 kernel，可读到未写完的 query buffer（torch.empty 陈旧字节/NaN），强制竞态 stock 49/50 次 NaN、修复后 0/50"
+      ],
+      [
+        4,
+        6,
+        "触发",
+        "cause.behavior",
+        "最后不完整块把序列结束后的 beta/v 行（属同 batch 下一序列）读入并以乘零消除，0*NaN=NaN 使一个请求的 NaN 进入另一请求的输出与循环状态。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "FlashKDA prefill 以 16 行块处理序列，最后不完整块读入序列结束后的 beta/v 行（属同 batch 下一序列）并以乘零消除，0*NaN=NaN"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "cause.behavior",
+        "0*NaN=NaN 使一个请求的 NaN 进入另一请求的输出与循环状态。",
+        "original.behavior",
+        "实际是 KDA 前处理 kernel 把一个请求的单步 NaN 复制进同 batch 其他请求并在循环状态中长期滞留。"
+      ],
+      [
+        7,
+        8,
+        "表现",
+        "original.mechanism",
+        "V2 混合步把 decode 行与 prefill 一起送该 kernel，一个 NaN 请求每步可波及至多 15 个 decode+1 个 prefill。"
+      ],
+      [
+        7,
+        9,
+        "表现",
+        "original.mechanism",
+        "注入实验：stock 下 1 个 NaN 使 240 个其他 decode 中 96 个变坏，FlashKDA 修复后 0。"
+      ],
+      [
+        7,
+        10,
+        "导致",
+        "original.behavior",
+        "一些请求中途开始整段输出 '!!!!'（token id 0）直到长度上限，开启 logprobs 可见 logprob=null（NaN）；坏请求成组出现（同 scheduler step 进入的 13 个 GPQA 请求一起坏）。",
+        "original.behavior",
+        "请求本身无报错，看起来像模型「卡住复读感叹号」，实际是 KDA 前处理 kernel 把一个请求的单步 NaN 复制进同 batch 其他请求并在循环状态中长期滞留。"
+      ],
+      [
+        7,
+        11,
+        "表现",
+        "original.behavior",
+        "一些请求中途开始整段输出 '!!!!'（token id 0）直到长度上限，开启 logprobs 可见 logprob=null（NaN）",
+        "original.behavior",
+        "实际是 KDA 前处理 kernel 把一个请求的单步 NaN 复制进同 batch 其他请求并在循环状态中长期滞留。"
+      ],
+      [
+        7,
+        14,
+        "检测",
+        "mitigation.detect",
+        "对 KDA prefill kernel 跑 issue 附单 GPU 秒级 NaN 泄漏复现（lens=[1,700] 等）。",
+        "original.signature",
+        "单 GPU repro_flashkda_tail.py lens=[1,700] 泄漏、[1,704] 免疫（16 行块边界）。"
+      ],
+      [
+        10,
+        13,
+        "检测",
+        "mitigation.detect",
+        "监控输出中连续 token 0 / logprob=null"
+      ],
+      [
+        11,
+        13,
+        "检测",
+        "mitigation.detect",
+        "监控输出中连续 token 0 / logprob=null"
+      ]
+    ],
+    "limit": "已证实的扩散需不完整尾块跨序列读到含 NaN 的行，单卡 lens=[1,700] 泄漏、[1,704] 对齐时免疫。FlashMLA PDL 竞态仅为首个 NaN 的嫌疑来源，不能解释部分注意力输出之后才出现的自然事件。评测降分见于 KV 95-99% 持续10分钟后。编目时两个 PR 均 open，未合入未发布，vLLM 仍需更新依赖版本。"
+  }
+}

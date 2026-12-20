@@ -1,0 +1,85 @@
+{
+  "id": "TRN-0890",
+  "sha256": "64f72d430935c2be1389540c734b228bbb9ffe1cdeae7e1acd9f7cafd5b7f59d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0890",
+    "nodes": [
+      [
+        "config",
+        "A5 默认 triton_experimental 全图编译"
+      ],
+      [
+        "forward",
+        "softmax 输入含整行 -inf"
+      ],
+      [
+        "compiler",
+        "safe_softmax 被改为 softmax 并删除守卫"
+      ],
+      [
+        "forward",
+        "全掩码行 softmax 输出 NaN"
+      ],
+      [
+        "forward",
+        "NaN 经 p@v 污染隐状态、LayerNorm 与残差"
+      ],
+      [
+        "loss",
+        "训练 loss 可能变为 NaN"
+      ],
+      [
+        "grad",
+        "训练梯度可能被 NaN 污染"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "Ascend950DT/A5、torch_npu 2.15.0、TORCHINDUCTOR_NPU_BACKEND=triton_experimental（默认）、torch.compile(fullgraph=True) 且图中出现 aten._safe_softmax 或上游 safe_softmax 分解",
+        "cause.behavior",
+        "_override_safe_softmax_decomp 把 aten._safe_softmax 注册为 aten._softmax，删除整行全 -inf 返回 0 的守卫，使全掩码行得到 NaN。"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.mechanism",
+        "_safe_softmax 与 _softmax 的唯一语义差就是整行全 -inf 时返回 0 而不是 NaN；删掉守卫后，任何全掩码行（padding/空 attention 行）都会得到 NaN。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "_override_safe_softmax_decomp 把 aten._safe_softmax 注册为 aten._softmax，删除整行全 -inf 返回 0 的守卫，使全掩码行得到 NaN。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "NaN 会被 p@v 带到整行隐状态，再污染 LayerNorm 和残差，直到 loss 变 NaN 才被发现。"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.mechanism",
+        "训练侧 attention 在 SFT/RL 的 padding 与全 mask 样本上可达，NaN 会沿 p@v 进入后续层，梯度与 loss 随后被污染；本 issue 未单独给出训练步实测。"
+      ],
+      [
+        4,
+        6,
+        "可能",
+        "original.mechanism",
+        "训练侧 attention 在 SFT/RL 的 padding 与全 mask 样本上可达，NaN 会沿 p@v 进入后续层，梯度与 loss 随后被污染；本 issue 未单独给出训练步实测。"
+      ]
+    ],
+    "limit": "该故障需 safe_softmax 覆写与整行 -inf 输入共同成立。实测环境为 A5、CANN 9.2.1、torch 2.15.0+cpu、torch_npu 2.15.0，覆盖 fp32 (2,3)、(2,512) 和 fp16 (2,4)。default/dvm 不注册该覆写，SDPA 的 npu_fusion_attention 路径不受影响。训练步未单独实测，梯度与 loss 污染属机制推断。恢复 where 守卫或改为默认关闭的显式 opt-in 仅为建议，编目时未核实修复已合入。"
+  }
+}

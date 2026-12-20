@@ -1,0 +1,109 @@
+{
+  "id": "INF-2751",
+  "sha256": "acf1b567f74dd4fba62c90ff217566705a269d6bcd8c65c8ad03d7cf36fb739f",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2751",
+    "nodes": [
+      [
+        "compiler",
+        "950PR/pt2.17 编译 FlexAttention decode"
+      ],
+      [
+        "compiler",
+        "非连续 pointwise query 按原 stride 构造 GQA 视图"
+      ],
+      [
+        "kernel",
+        "decode 按错误 stride 读写 query"
+      ],
+      [
+        "config",
+        "用户将 fwd_BLOCK_M 固定为 128/256"
+      ],
+      [
+        "compiler",
+        "覆盖前按默认 64 算出的 SAFE_M_BOUNDARY 仍为真"
+      ],
+      [
+        "metric",
+        "3 个 head 配置均约 93.8% 元素不匹配，maxdiff≈2.81"
+      ],
+      [
+        "kernel",
+        "跳过 Q 边界 mask"
+      ],
+      [
+        "kernel",
+        "多余行越界写入下一 head 或 logsumexp 区"
+      ],
+      [
+        "metric",
+        "18.6% 元素错，maxdiff 2.5"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "torch_npu Inductor FlexAttention decoding + 非连续 pointwise query producer，或 fwd_BLOCK_M>默认 BLOCK_M 的 pinned 配置；Ascend950PR/pt2.17。",
+        "original.mechanism",
+        "代码直接对 ExternKernel.realize_input(query) 的返回值调用 get_stride() 构造 GQA as_strided 视图；realize_input 只保证物化、不保证 contiguous，pointwise producer（如 x.view(...).transpose(1,2)*scale）保留非连续 layout"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "as_strided 把该 layout 固化进 GQA 视图，decode kernel 按错误 stride 读写 query"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.mechanism",
+        "decode kernel 按错误 stride 读写 query，实测 3 个 head 配置均有约 93.8% 元素不匹配、maxdiff≈2.81"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "original.trigger_surface",
+        "torch_npu Inductor FlexAttention decoding + 非连续 pointwise query producer，或 fwd_BLOCK_M>默认 BLOCK_M 的 pinned 配置；Ascend950PR/pt2.17。",
+        "original.mechanism",
+        "SAFE_M_BOUNDARY 先用默认 BLOCK_M 计算（seq_len_q*gqa_shared_heads % BLOCK_M==0），之后才在配置循环里把 fwd_BLOCK_M 覆盖成 BLOCK_M；默认 64、用户 pinned 128/256 时 SAFE_M_BOUNDARY 仍为 True"
+      ],
+      [
+        3,
+        4,
+        "触发",
+        "original.mechanism",
+        "SAFE_M_BOUNDARY 先用默认 BLOCK_M 计算（seq_len_q*gqa_shared_heads % BLOCK_M==0），之后才在配置循环里把 fwd_BLOCK_M 覆盖成 BLOCK_M；默认 64、用户 pinned 128/256 时 SAFE_M_BOUNDARY 仍为 True"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "默认 64、用户 pinned 128/256 时 SAFE_M_BOUNDARY 仍为 True，kernel 跳过 Q 边界 mask"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "kernel 跳过 Q 边界 mask，多出的行越界写入下一个 head/logsumexp 区"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.mechanism",
+        "kernel 跳过 Q 边界 mask，多出的行越界写入下一个 head/logsumexp 区，实测 18.6% 元素错、maxdiff 2.5。"
+      ]
+    ],
+    "limit": "两处缺陷独立，实测限于 Ascend950PR/pt2.17 编译解码。非连续 pointwise query 分支在 q.contiguous() 后与 eager 的 maxdiff=0。边界误判分支的共同前提为该编译路径、默认 BLOCK_M=64 时判定整除且用户固定 128/256 后存在多余行。两处修复仅为 issue 建议，编目时未见修复 PR。"
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "id": "TRN-0328",
+  "sha256": "9e30e2004fab87a4c6f3fc66646f8488336172e9df6d362e6b9e096844aad518",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0328",
+    "nodes": [
+      [
+        "config",
+        "开启 SP 和 bf16，序列长度 4608 不能被 SP 组大小整除"
+      ],
+      [
+        "grad",
+        "尾部残块梯度单独 allreduce 后拼回"
+      ],
+      [
+        "grad",
+        "残块额外一次 bf16 类型转换损失精度"
+      ],
+      [
+        "grad",
+        "边界梯度跨 SP rank 出现量级差异"
+      ],
+      [
+        "optim",
+        "更新后参数沿 SP 维不统一"
+      ],
+      [
+        "metric",
+        "训练 loss 逐步发散"
+      ],
+      [
+        "metric",
+        "无报错或 NaN，日志仅见 loss 缓慢变坏"
+      ],
+      [
+        "gate",
+        "逐 chunk 跨 rank 做 allclose 比较"
+      ],
+      [
+        "gate",
+        "临时改用 fp32 归约复跑同一步对比 loss"
+      ],
+      [
+        "config",
+        "改回能被 SP 组大小整除的序列长度"
+      ],
+      [
+        "config",
+        "关闭 SP"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "当 seq_len 不能整除 SP world_size 时尾部产生 residual chunk，其处理方式是把多余 token 的 grad 单独做一次 allreduce 再拼回。",
+        "original.mechanism",
+        "PP+DP 配通后开启 sequence_parallel，bf16 训练，seq_len 由 4096 扩展到 4608（非 2 的幂、不能被 SP world_size 整除）。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "seq_len 不整除 SP world_size 时尾部 residual chunk 单独 allreduce，bf16 多一次 cast 损失，边界 grad 跨 rank 不齐。",
+        "original.mechanism",
+        "residual chunk 比正常 chunk 小很多（512 vs 2048），bf16 下额外多一次 cast 损失，精度更差。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "bf16 下额外多一次 cast 损失，精度更差。结果同一 param 的 grad 在 SP rank 0 与 rank 1 的边界附近出现量级差异。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "查 grad distribution 发现序号 4096~4608 这段元素的 grad 在不同 SP rank 上不统一，update 之后参数在 SP 维上分叉。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "序号 4096~4608 的 grad 在各 SP rank 间出现量级差异，update 后参数沿 SP 维不统一，loss 逐步发散；"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "没有报错、没有 NaN，日志里只有 loss 缓慢变坏，定位要靠逐 chunk 跨 rank 比对。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 _reduce_scatter_along_first_dim 的输出按 chunk 做跨 rank allclose 比较；",
+        "original.mechanism",
+        "加 torch.allclose 检查，确认差异只出现在边界 chunk"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "或临时改 fp32 归约复跑同一 step 对比 loss。"
+      ],
+      [
+        3,
+        9,
+        "规避",
+        "original.behavior",
+        "把 seq_len 换回能整除 SP world_size 的长度或关掉 SP 即不复现。"
+      ],
+      [
+        3,
+        10,
+        "规避",
+        "original.behavior",
+        "把 seq_len 换回能整除 SP world_size 的长度或关掉 SP 即不复现。"
+      ]
+    ],
+    "limit": "报告中的复现条件为开启 SP、使用 bf16 且序列长度不能被 SP world_size 整除，不能仅凭长度非 2 的幂判定。编目时 issue 已关闭，残块 padding 到 align_size 后 allreduce 再 strip、SP 归约改用 fp32 均为建议，未核实对应 PR 与合入版本。"
+  }
+}

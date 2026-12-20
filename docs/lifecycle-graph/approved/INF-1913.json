@@ -1,0 +1,137 @@
+{
+  "id": "INF-1913",
+  "sha256": "5f412cabb4c5732bf7e49abd4c721e8a641269775950399e093fab6f54294ad3",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1913",
+    "nodes": [
+      [
+        "quant",
+        "DeepSeek V4 w4a8 走融合量化路径"
+      ],
+      [
+        "kernel",
+        "swigluMode == 1 时采用 GPT-OSS 变体"
+      ],
+      [
+        "kernel",
+        "多套 clamp 的截断顺序与 gate/up 布局未经算子级对齐验证"
+      ],
+      [
+        "quant",
+        "量化共享专家漏传 swiglu_limit"
+      ],
+      [
+        "forward",
+        "未量化共享专家走不到上游 SiluAndMulWithClamp"
+      ],
+      [
+        "forward",
+        "MoE 前向偏离 DeepSeek V4 的 SwiGLU 语义"
+      ],
+      [
+        "output",
+        "稳定生成 Foracci 等跨语种碎片且无报错无 NaN"
+      ],
+      [
+        "gate",
+        "以零温短请求比对融合与显式 clamp 路径的输出 token"
+      ],
+      [
+        "reference",
+        "用 PyTorch 参考核对截断顺序与 gate/up 布局"
+      ],
+      [
+        "quant",
+        "跳过融合算子并显式限幅后执行 silu(gate)*up 和动态量化"
+      ],
+      [
+        "quant",
+        "向共享专家回退路径传递 swiglu_limit"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        5,
+        "触发",
+        "original.mechanism",
+        "触发条件明确：模型 config 里 swiglu_limit=10.0 且走融合量化路径。",
+        "original.trigger_surface",
+        "w4a8 量化 + swiglu_limit 有限幅的 DeepSeek V4 模型 + 融合 grouped_matmul_swiglu_quant_v2 路径（含量化共享专家）"
+      ],
+      [
+        1,
+        5,
+        "导致",
+        "original.mechanism",
+        "在 swigluMode == 1 时实现的是 GPT-OSS 变体（gluAlpha=1.702、gluBias=1.0 的 SwiGluGate），语义与 DeepSeek V4 的 silu(gate)*up 不一致；"
+      ],
+      [
+        2,
+        5,
+        "可能",
+        "original.mechanism",
+        "a8w4、a4w4、split-fusion 几套 clamp 实现的截断顺序与 gate/up 布局也没有针对 DeepSeek V4 做过算子级对齐。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "DeepSeek V4 的 SwiGLU 带有限幅：先对 gate/up 做 clamp(±swiglu_limit)，再 silu(gate)*up 并动态量化。",
+        "original.mechanism",
+        "另外量化共享专家分支没有把 swiglu_limit 传下去，未量化的共享专家走不到上游 SiluAndMulWithClamp。"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.mechanism",
+        "未量化的共享专家走不到上游 SiluAndMulWithClamp。",
+        "original.mechanism",
+        "DeepSeek V4 的 SwiGLU 带有限幅：先对 gate/up 做 clamp(±swiglu_limit)，再 silu(gate)*up 并动态量化。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "DeepSeek-V4-Pro-w4a8 在单节点 TP16、开 EP 的服务上，一条完全确定性的短请求（temperature=0）就吐出 Foracci、†source、dátummal、böjnings 这类跨语种碎片，句子结构塌掉；不报错、不 NaN，看起来像模型本身权重坏了。",
+        "original.behavior",
+        "同一权重只要绕开融合 SwiGLU 量化算子（显式 clamp 路径）输出就正常，说明问题在算子语义而不在权重。"
+      ],
+      [
+        6,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 swiglu_limit>0 的 w4a8 模型做 temp=0 短 prompt 冒烟，比对融合路径与 GMM1+显式 clamp 路径的输出 token；"
+      ],
+      [
+        2,
+        8,
+        "检测",
+        "mitigation.detect",
+        "算子级用 PyTorch 参考对齐 clamp 顺序与 gate/up 布局"
+      ],
+      [
+        5,
+        9,
+        "规避",
+        "mitigation.fix",
+        "短期绕过是在 0 < swiglu_limit < 1e6 时跳过融合 grouped_matmul_swiglu_quant_v2，显式 clamp + silu(gate)*up + 动态量化",
+        "original.behavior",
+        "同一权重只要绕开融合 SwiGLU 量化算子（显式 clamp 路径）输出就正常，说明问题在算子语义而不在权重。"
+      ],
+      [
+        3,
+        10,
+        "规避",
+        "mitigation.fix",
+        "并把 swiglu_limit 传给共享专家回退路径"
+      ]
+    ],
+    "limit": "报告在 DeepSeek-V4-Pro-w4a8、swiglu_limit=10.0、单节点 TP16 开 EP 的融合量化路径复现，最短用例为 131 token、temperature=0、top_p=1。各套 clamp 实现是否有误及共享专家分支对异常输出的独立贡献尚未验证。短期绕过适用于 0 < swiglu_limit < 1e6，编目时 issue 开放，无合并 PR。"
+  }
+}

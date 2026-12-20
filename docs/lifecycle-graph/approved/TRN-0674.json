@@ -1,0 +1,100 @@
+{
+  "id": "TRN-0674",
+  "sha256": "e2cc33cae33828fa59e358fe9d4d8b28b2197d2c5d87e179642c59672d4d70fc",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0674",
+    "nodes": [
+      [
+        "compiler",
+        "TE 生成的 Welford 收尾无掩码且块提示非硬约束"
+      ],
+      [
+        "compiler",
+        "自动调参选中 R0_BLOCK 大于内层归约范围（64>8）"
+      ],
+      [
+        "kernel",
+        "收尾读写未屏蔽超出内层范围的通道"
+      ],
+      [
+        "kernel",
+        "64 元素 weight/bias 越界读到偏移 119"
+      ],
+      [
+        "kernel",
+        "tl.store 将 lane 8..63 散写至相邻行"
+      ],
+      [
+        "kernel",
+        "相邻输出行的无关数据被破坏"
+      ],
+      [
+        "kernel",
+        "layer_norm 均值方差静默失配"
+      ],
+      [
+        "gate",
+        "重点检查自动调参选大 R0_BLOCK 的用例并与 eager 对账"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "cause.behavior",
+        "归约循环内 load 带掩码（正确），epilogue 读 weight/bias 与 store 均无掩码；wrapper 的 R0_BLOCK_HINT 被当候选补充而非硬约束",
+        "original.mechanism",
+        "autotuner 选中 R0_BLOCK=64（XBLOCK=128、grid=40）时：归约循环内 tl.load 带掩码（r0_index<8）mean/var 累加正确；epilogue 无掩码——in_ptr1+(r0_2) 对 64 元素 weight/bias 读到偏移 119（越界），tl.store 把 lane 8..63 散写进行首相邻行破坏无关数据。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "Ascend pytorch triton_experimental 后端 torch.compile + Welford/layer_norm epilogue；autotuner 选中 R0_BLOCK>内层归约 extent",
+        "original.mechanism",
+        "autotuner 选中 R0_BLOCK=64（XBLOCK=128、grid=40）时：归约循环内 tl.load 带掩码（r0_index<8）mean/var 累加正确；epilogue 无掩码——in_ptr1+(r0_2) 对 64 元素 weight/bias 读到偏移 119（越界），tl.store 把 lane 8..63 散写进行首相邻行破坏无关数据。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "epilogue 无掩码——in_ptr1+(r0_2) 对 64 元素 weight/bias 读到偏移 119（越界）"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "epilogue 无掩码——in_ptr1+(r0_2) 对 64 元素 weight/bias 读到偏移 119（越界），tl.store 把 lane 8..63 散写进行首相邻行破坏无关数据。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "tl.store 把 lane 8..63 散写进行首相邻行破坏无关数据。"
+      ],
+      [
+        2,
+        6,
+        "表现",
+        "original.behavior",
+        "autotuner 选中大于内层归约 extent 的 R0_BLOCK（如 64>8）时，编译结果 86.5% 元素与 eager 不符、最大绝对差上万，且把越界 lane 散写进相邻输出行破坏无关数据；全程无报错",
+        "effect.detail",
+        "layer_norm mean/var 86.5% 元素失配、最大绝对差 23074，lane 8..63 散写破坏相邻行"
+      ],
+      [
+        6,
+        7,
+        "检测",
+        "mitigation.detect",
+        "TE 后端 layer_norm/归约 epilogue 与 eager 对账；watch autotuner 选大 R0_BLOCK 的用例"
+      ]
+    ],
+    "limit": "限 triton_experimental 后端的 Welford/layer_norm 路径。块提示非硬约束不保证选中超范围块，归约循环内带掩码的累加仍正确。CI 用例失配 86.5%、最大绝对差 23074，最小复现 R0_BLOCK=64 时失配 79.5%、R0_BLOCK=8 时全对，默认后端无此问题。编目时收尾补掩码或将 R0_BLOCK_HINT 设为硬约束均未实施。"
+  }
+}

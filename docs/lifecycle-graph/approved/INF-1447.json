@@ -1,0 +1,124 @@
+{
+  "id": "INF-1447",
+  "sha256": "9cf67b32c493e5438233918d9e5ade6de50df12988099400e001e5255070d620",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1447",
+    "nodes": [
+      [
+        "kv",
+        "QSA 默认选用 BLNHC（token-major）物理布局"
+      ],
+      [
+        "kernel",
+        "nvfp4 写内核按 head-major 推导步幅与 scale 分区"
+      ],
+      [
+        "kv",
+        "BLNHC 下 K/V 数据与 block scale 写入错位"
+      ],
+      [
+        "kv",
+        "标准 reader 按实际 stride 读回损坏的 K/V"
+      ],
+      [
+        "output",
+        "所有上下文长度输出均不连贯且无异常"
+      ],
+      [
+        "gate",
+        "短 prompt 算术与常识检查失败"
+      ],
+      [
+        "metric",
+        "253k token 的 needle 检索零命中"
+      ],
+      [
+        "metric",
+        "BLNHC 往返相对误差 K 1.4644、V 1.2185"
+      ],
+      [
+        "gate",
+        "自建连续或 head-major 缓冲区往返测试漏检"
+      ],
+      [
+        "gate",
+        "复现真实分配器物理布局做生产几何写读往返对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "vLLM v0.30.0 nvfp4 KV 写内核 + QSA 后端默认 BLNHC 布局",
+        "cause.behavior",
+        "QSA 默认 BLNHC 下写读落位不匹配，K/V 落错字节。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "nvfp4 KV 写内核按内部 head-major 公式推导 stride 与 scale 分区，reader 按实际 stride 缩放，仅 head-major 页一致；QSA 默认 BLNHC 下写读落位不匹配，K/V 落错字节。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "每次 K/V 写（含 block scale）落错位，reader 忠实读回垃圾。",
+        "original.mechanism",
+        "标准 reader（vllm/utils/torch_utils.py nvfp4_split_data_scale）按实际张量 stride 缩放 data_dim/full_dim。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "每次 K/V 写（含 block scale）落错位，reader 忠实读回垃圾。",
+        "original.mechanism",
+        "任意上下文长度输出不连贯、静默（无异常/crash/Xid/AER，server 常驻返回貌似合理的 token 流）"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "默认 token-major KV 布局下所有上下文长度的输出都不连贯：短 prompt 也无法通过算术、常识等最简单检查"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.mechanism",
+        "简单算术与 needle 全败（253k token 0/N）。",
+        "original.behavior",
+        "25 万 token 长文 needle 检索 0 命中。"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.mechanism",
+        "生产几何 B=2,N=5568,H=2,D=256 往返：token-major K relerr 1.4644/V 1.2185（corrupt），head-major 0.0895/0.0895（纯 nvfp4 舍入）。"
+      ],
+      [
+        2,
+        8,
+        "表现",
+        "original.mechanism",
+        "自建连续/head-major buffer 的往返测试自洽通过（结构性失明：token-major 页只由真实分配器产生）。"
+      ],
+      [
+        2,
+        9,
+        "检测",
+        "mitigation.detect",
+        "生产几何 writer→reader 往返对照（连续/head-major buffer 测试结构性失明，必须复现真实分配器物理布局）"
+      ]
+    ],
+    "limit": "实测环境为 vLLM v0.30.0、QSA、--kv-cache-dtype nvfp4、SM120 TP2+EP。错位由写内核公式与默认 BLNHC 布局共同触发。往返误差仅对应 B=2,N=5568,H=2,D=256，head-major 对照 K/V 均为 0.0895，属正常量化误差。已排除 QSA 读内核。编目时 issue 仍开放，未见上游修复，规避未核实。"
+  }
+}

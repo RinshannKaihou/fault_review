@@ -1,0 +1,103 @@
+{
+  "id": "TRN-0550",
+  "sha256": "98c8867950d7d5192ea27f90e60410555b7624ecc9c6ff9f362afc0f5f334a0f",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0550",
+    "nodes": [
+      [
+        "loss",
+        "output_reduction=mean 时将 tiled 输出与其他项相加"
+      ],
+      [
+        "grad",
+        "复合 loss 两分支共享同一入梯度张量"
+      ],
+      [
+        "grad",
+        "SequenceTiledCompute 反向原地除入梯度以 shards"
+      ],
+      [
+        "grad",
+        "另一项梯度被静默除以 shards"
+      ],
+      [
+        "grad",
+        "复合 loss 的梯度权重失衡"
+      ],
+      [
+        "runtime",
+        "训练仍正常运行且无报错"
+      ],
+      [
+        "gate",
+        "将复合 loss 梯度与单卡参考对拍"
+      ],
+      [
+        "gate",
+        "检查 autograd 入梯度是否被原地修改"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "DeepSpeed sequence_tiled_compute（Ulysses ALST 序列切分）+ output_reduction=mean + 复合 loss 相加",
+        "original.mechanism",
+        "对 tiled + other 复合 loss，两个分支收到同一张量，另一项的梯度也被除以 shards。"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "sequence_tiled_compute(..., output_reduction=\"mean\") 会重缩放加到同一 loss 的其他项梯度。原因：SequenceTiledCompute.backward 对 autograd 传入的 incoming_grad 执行 incoming_grad /= shards（原地除）；"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "SequenceTiledCompute.backward 对 autograd 传入的 incoming_grad 执行 incoming_grad /= shards（原地除）；对 tiled + other 复合 loss，两个分支收到同一张量，另一项的梯度也被除以 shards。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "SequenceTiledCompute.backward 对 autograd 传入的 incoming_grad 执行 incoming_grad /= shards（原地除）；对 tiled + other 复合 loss，两个分支收到同一张量，另一项的梯度也被除以 shards。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "另一项的梯度被静默除以 shards（序列切分数），复合 loss 的梯度权重失衡，训练仍正常运行、无报错，"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "另一项的梯度被静默除以 shards（序列切分数），复合 loss 的梯度权重失衡，训练仍正常运行、无报错，"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "original.behavior",
+        "复合 loss 的梯度权重失衡，训练仍正常运行、无报错，与单卡参考对拍梯度才能发现（实测偏差 0.75 量级）。"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 tiled+other 复合 loss 与单卡参考对拍梯度；检查 autograd 传入梯度是否被原地修改"
+      ]
+    ],
+    "limit": "共享入梯度与反向原地除法共同导致另一项梯度被缩放。TiledMLP 和 TiledFusedLogitsLoss 无此缺陷。编目时 PR #8960 提议改用非原地除法，尚未合入。CPU（Apple M2 Pro，torch 2.11.0）测试覆盖 tiled 结果与 x.sum() 两种相加顺序，改动前 max diff 0.75、测试失败，改动后 26 项通过；未覆盖 GPU、DistributedTest、ZeRO 与多 rank 序列并行。"
+  }
+}

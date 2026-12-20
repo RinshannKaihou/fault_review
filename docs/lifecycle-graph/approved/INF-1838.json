@@ -1,0 +1,131 @@
+{
+  "id": "INF-1838",
+  "sha256": "6af7623d75c1d8c0ab51c4dfbbeb61d12767aafd116797fc1de8c8bf52a4731a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1838",
+    "nodes": [
+      [
+        "config",
+        "config.json 含 sliding_window"
+      ],
+      [
+        "kernel",
+        "纯 decode 步走无因果掩码的 BSH FIA"
+      ],
+      [
+        "kernel",
+        "混部步走带因果掩码的 TND FIA（sparse_mode=3）"
+      ],
+      [
+        "kernel",
+        "两种 FIA 每次调用相差约 1 个 bf16 ulp"
+      ],
+      [
+        "forward",
+        "位差经残差流逐层放大至层 61 的 4.0"
+      ],
+      [
+        "decode",
+        "top-2 logprob 平局时翻转 argmax"
+      ],
+      [
+        "output",
+        "temperature=0 同 prompt 并发输出分叉"
+      ],
+      [
+        "gate",
+        "并发 8 或 16 条零温同 prompt 请求比对输出"
+      ],
+      [
+        "gate",
+        "比对两种 FIA 下同一 token 的注意力输出"
+      ],
+      [
+        "config",
+        "从 config.json 去掉 sliding_window"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "当 checkpoint 的 config.json 带 sliding_window 字段时，模型的 decode 路径按该步的 batch 状态分裂成两种 FIA 调用形态：DecodeOnly 步的 62 层全部走 _forward_fia_slidingwindow（BSH 布局 (N,1,1536)、不传 causal mask、pre_tokens=sliding_window），"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "cause.behavior",
+        "带 sliding_window 时同一模型按 batch 状态走两种 FIA 调用（BSH 无 mask vs TND causal sparse_mode=3），数学等价但非位对齐。",
+        "original.mechanism",
+        "而混部 prefill+decode 的 ChunkedPrefill 步全部走通用 TND 的 npu_fused_infer_attention_score（packed 布局、causal 2048 triu mask、sparse_mode=3）。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "带 sliding_window 时同一模型按 batch 状态走两种 FIA 调用（BSH 无 mask vs TND causal sparse_mode=3），数学等价但非位对齐。",
+        "original.mechanism",
+        "报告明确指出两者都算得数学正确（窗口从未真正截断），但互不位对齐：每次调用约 1 个 bf16 ulp，"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "带 sliding_window 时同一模型按 batch 状态走两种 FIA 调用（BSH 无 mask vs TND causal sparse_mode=3），数学等价但非位对齐。",
+        "original.mechanism",
+        "报告明确指出两者都算得数学正确（窗口从未真正截断），但互不位对齐：每次调用约 1 个 bf16 ulp，"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "每次调用约 1 个 bf16 ulp，rank-1 层 23 的注意力输出实测差 0.000244 = 2^-12，经残差流逐层放大到层 61 的 4.0。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "每次调用约 1 个 bf16 ulp（层 23 实测 2^-12）的差异经残差流放大（层 61 达 4.0），在 top-2 logprob 恰好相等的 tie 点翻转 argmax，"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "ulp 级差异在 top-2 logprob 恰好相等（≤1 ulp）的 tie 点翻转 argmax，表现为 temperature=0 的相同请求并发时输出不同。",
+        "original.behavior",
+        "temperature=0、同一个 prompt 并发发 8 或 16 条，多轮下来输出并不完全一致，出现分叉；"
+      ],
+      [
+        6,
+        7,
+        "检测",
+        "mitigation.detect",
+        "同 prompt 并发 8/16 条 temperature=0 请求比对输出；"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "比对两种 FIA 调用形态下同 token 的注意力输出。"
+      ],
+      [
+        0,
+        9,
+        "规避",
+        "mitigation.fix",
+        "已验证规避：从 config.json 去掉 sliding_window（窗口实际从未截断）；"
+      ]
+    ],
+    "limit": "复现条件为 bf16 下纯 decode 步与混部 prefill+decode 步交替出现，路径取决于该步的 batch 状态。两种 FIA 数学等价，窗口实际从未截断。去掉 sliding_window 仅为已验证规避，编目记录中 issue 于 2026-09-16 为 open，根因修复待定。"
+  }
+}

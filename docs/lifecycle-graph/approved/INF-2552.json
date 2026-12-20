@@ -1,0 +1,124 @@
+{
+  "id": "INF-2552",
+  "sha256": "1cba27371f847bed4a9a2205de74c23872798c1c9c8f225d1481436cf50a4cb0",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2552",
+    "nodes": [
+      [
+        "decode",
+        "ragged MTP 验证时接受数大于当前 query 长度"
+      ],
+      [
+        "kernel",
+        "保留 guard 时旧算子误判合法输入并直接返回"
+      ],
+      [
+        "kernel",
+        "未完成 state 和输出更新"
+      ],
+      [
+        "kernel",
+        "仅去掉 guard 后按当前 query 长度压平 state 表"
+      ],
+      [
+        "kernel",
+        "压平索引表丢弃历史槽"
+      ],
+      [
+        "kernel",
+        "后续 token 误读其他请求或更早轮次的历史 state"
+      ],
+      [
+        "kv",
+        "错误写回导致状态池被写乱"
+      ],
+      [
+        "output",
+        "生成内容静默偏离且无告警"
+      ],
+      [
+        "gate",
+        "用 FP32 CPU recurrence 逐元素对照输出和整个状态池"
+      ],
+      [
+        "gate",
+        "毒化输出缓冲检查未写值"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "已接受 token 数（accepted_prev）可能大于当前 query 长度。旧 kernel 把这种情况当非法直接 return，未完成 state/output 更新；",
+        "original.behavior",
+        "如果一次 verify 接受的 token 数超过当前 query 长度（ragged 合法 batch），旧算子要么直接报错不更新"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "旧 kernel 把这种情况当非法直接 return，未完成 state/output 更新；"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.behavior",
+        "310P 上开启 GDN 线性注意力与 MTP 投机解码时，如果一次 verify 接受的 token 数超过当前 query 长度（ragged 合法 batch），旧算子要么直接报错不更新，要么在去掉 guard 后按当前长度压平 state 表"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "按当前 query 长度压平 [B,W] state 索引表会丢弃历史槽；"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.mechanism",
+        "按当前 query 长度压平 state 表会丢弃历史槽，并可能选中另一个请求的 state。",
+        "original.behavior",
+        "在去掉 guard 后按当前长度压平 state 表：后续 token 读到别的请求或更早轮次的历史 state"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "cause.behavior",
+        "accepted_prev 大于 current_len 时读 row_start+accepted_prev-1 落到其它请求的 state，写回也错。",
+        "original.behavior",
+        "后续 token 读到别的请求或更早轮次的历史 state，生成内容静默偏离，state pool 被写乱且无告警。"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.behavior",
+        "后续 token 读到别的请求或更早轮次的历史 state，生成内容静默偏离，state pool 被写乱且无告警。"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "构造 accepted_prev>current_len 的 ragged MTP batch，混排不同请求、打乱物理 state 槽，与 FP32 CPU recurrence 逐元素比较输出和整个 state pool。"
+      ],
+      [
+        2,
+        9,
+        "检测",
+        "original.mechanism",
+        "旧 kernel 把这种情况当非法直接 return，未完成 state/output 更新；",
+        "original.mechanism",
+        "并用 graph replay 改设备侧长度/接受数/state 索引、毒化输出缓冲暴露未写值。"
+      ]
+    ],
+    "limit": "仅限 Ascend 310P 独立 GDN 算子的 ragged MTP 验证且 accepted_prev > current_len。普通等长 batch 或未开启 MTP 时不触发。保留 guard 时直接拒绝合法输入，仅去掉 guard 后才出现压平误读路径。编目时 PR #21864 仍为 open，保留完整 [B,W] 索引表并传递行 stride 的修复建议未核实合入与发布。"
+  }
+}

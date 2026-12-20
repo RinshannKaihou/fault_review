@@ -150,9 +150,14 @@ def check(page, dist):
     assert stats["graphs"] == stats["detailed"] + stats["basic"]
     assert 0 <= stats["stale"] <= stats["basic"] + stats["partial"]
     assert all(d["lifecycle_state"] in STATES for d in examples)
+    note = page.locator(".browse-prompt .small-note")
+    expect(note).to_contain_text(f'图谱收录 {stats["cases"]:,} 条活跃故障')
     for field, label in STATES.values():
-        expect(page.locator(".browse-prompt .small-note")).to_contain_text(
-            f'{stats[field]:,} 条字段不齐' if field == "partial" else f'{label} {stats[field]:,} 条')
+        text = f'{stats[field]:,} 条字段不齐' if field == "partial" else f'{label} {stats[field]:,} 条'
+        if stats[field]:
+            expect(note).to_contain_text(text)
+        else:
+            expect(note).not_to_contain_text(text)
     first, other = examples[0]["id"], examples[-1]["id"]
     results = page.locator("#results")
     chip = page.locator("#map-filter")

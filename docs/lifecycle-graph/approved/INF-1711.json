@@ -1,0 +1,107 @@
+{
+  "id": "INF-1711",
+  "sha256": "af4845ee7f1104f1b1df4d7091d27164f5103989cd621edbd5d6b3f80b00e1c2",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1711",
+    "nodes": [
+      [
+        "kernel",
+        "Ascend 融合注意力的 bool 或 0/1 掩码含全零行"
+      ],
+      [
+        "kernel",
+        "掩码转为 dtype 最小值后该行 logits 全部相等"
+      ],
+      [
+        "kernel",
+        "softmax 退化为 1/n 均匀分布"
+      ],
+      [
+        "kernel",
+        "该行前向输出为所有被屏蔽 key 的平均值"
+      ],
+      [
+        "grad",
+        "反向梯度错误"
+      ],
+      [
+        "forward",
+        "训练时个别 token 的注意力异常"
+      ],
+      [
+        "metric",
+        "前向输出与反向梯度均与 PTA 不一致"
+      ],
+      [
+        "gate",
+        "构造全 False 行并与 PTA 对照输出和梯度"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "ops.speed_fusion_attention / ops.flash_attention_score + bool 或 0/1 mask，mask 中存在整行全 0；Ascend 融合注意力路径",
+        "cause.behavior",
+        "把 bool/0 掩码转成对应 dtype 的最小值参与 softmax，却没有处理整行都被屏蔽的行；该行 logits 全部相等"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "attention_mask 在计算前被转成该 dtype 的最小值（如 fp32 的 -3.4e38）再加到 logits 上。若某一行 mask 全为 0，转换后整行取值相同，softmax 各项相同，输出变成 1/n 的均匀加权"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "若某一行 mask 全为 0，转换后整行取值相同，softmax 各项相同，输出变成 1/n 的均匀加权",
+        "original.behavior",
+        "该行输出不是 0 而是所有被屏蔽 key 的平均值"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "该行输出不是 0 而是所有被屏蔽 key 的平均值，梯度也跟着错。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "该行输出不是 0 而是所有被屏蔽 key 的平均值，梯度也跟着错。数值上没有 NaN、没有报错，只有和 PTA 对比才看得出来，训练里表现为个别 token 的注意力异常。"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "effect.detail",
+        "attention_mask 某行全 0 时，speed_fusion_attention 与 flash_attention_score 的前向输出变成对被屏蔽 key 的均匀加权，反向结果同样错；与 PTA 同输入对不上，无任何报错。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "该行输出不是 0 而是所有被屏蔽 key 的平均值，梯度也跟着错。数值上没有 NaN、没有报错，只有和 PTA 对比才看得出来",
+        "original.mechanism",
+        "mindspore.ops.speed_fusion_attention 和 mindspore.ops.flash_attention_score 的前向与反向都与 PTA 不一致。"
+      ],
+      [
+        6,
+        7,
+        "检测",
+        "mitigation.detect",
+        "构造 attention_mask 中至少一行全 False（与 tril 取与后仍全 0）的 q/k/v，对比 ops.speed_fusion_attention 与 PTA 同输入的输出与梯度"
+      ]
+    ],
+    "limit": "原文在 Ascend 融合注意力路径上用 (2,8,256,32) 的随机 q/k/v 与 bool mask（再与 tril 取与）复现，无 NaN、无报错。编目时 issue open，无修复 PR，整行被屏蔽时显式输出 0 仅为未经验证的修复方向。"
+  }
+}

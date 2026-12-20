@@ -1,0 +1,85 @@
+{
+  "id": "TRN-0557",
+  "sha256": "ea1d2f64cd9fbe05ebecaa1ebb3eeb7808c3a12a0eddc89ed34cb57d239e5944",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0557",
+    "nodes": [
+      [
+        "quant",
+        "SwiGluQuantV2 用 rank1 [G] smooth 动态量化"
+      ],
+      [
+        "kernel",
+        "疑似按 H 元素向量乘时越界读 smooth 后做 rowmax"
+      ],
+      [
+        "kernel",
+        "接口成功返回但 yOut 几乎全零且 scaleOut 异常"
+      ],
+      [
+        "kernel",
+        "x全1时仅y第4项非零，scale=20.62（预期约86.86）"
+      ],
+      [
+        "gate",
+        "rank1 smooth 动态量化与 CPU 标杆全量对拍"
+      ],
+      [
+        "quant",
+        "同 x 改用 rank2 [1,32] 后与 CPU 标杆 64/64 一致"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "可能",
+        "original.mechanism",
+        "疑似机理（issue 自述未改码验证）：动态 kernel 用 Mul(tempFp32, tempFp32, smoothLocal, basicColLen) 按 H 元素做向量乘，rank1 smooth 只有 G 个 float，越界读未初始化/相邻内存后做 rowmax。"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "aclnnSwiGluQuantV2 在 smoothScalesOptional=rank1 [G]（per_tensor）+ quantMode=dynamic 时量化输出错误：GetWorkspaceSize/Execute 均返回 0，yOut 只有一个元素 ±127、其余 0，scaleOut 与资料公式不符。"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "疑似机理（issue 自述未改码验证）：动态 kernel 用 Mul(tempFp32, tempFp32, smoothLocal, basicColLen) 按 H 元素做向量乘，rank1 smooth 只有 G 个 float，越界读未初始化/相邻内存后做 rowmax。",
+        "original.mechanism",
+        "实测 scale=20.62（对应 amax≈6.16，与 smooth 行内除第 1 元素外取野值一致）、y 仅第 4 元素非 0。"
+      ],
+      [
+        0,
+        3,
+        "表现",
+        "original.trigger_surface",
+        "CANN aclnnSwiGluQuantV2 + smoothScalesOptional=[G] + quantMode=dynamic；910B3/CANN 9.2.0",
+        "original.mechanism",
+        "预期 x 全 1 时 scale=127/1.4621≈86.86、整行 127；实测 scale=20.62（对应 amax≈6.16，与 smooth 行内除第 1 元素外取野值一致）、y 仅第 4 元素非 0。"
+      ],
+      [
+        2,
+        4,
+        "检测",
+        "mitigation.detect",
+        "rank1 smooth + dynamic 组合与 CPU 标杆全量对拍"
+      ],
+      [
+        2,
+        5,
+        "规避",
+        "original.behavior",
+        "接口成功返回但量化输出几乎全 0（仅个别元素 ±127）、scale 与公式不符——量化激活整片报废，无报错，同数据改 [G,N] 二维就正确，对拍才能发现。",
+        "original.mechanism",
+        "同 x 改 rank2 [1,32] 后设备与 CPU 标杆 64/64 一致。"
+      ]
+    ],
+    "limit": "实测环境为 Atlas A2 910B3、CANN 9.2.0。越界读机理未经改码验证，rank2 对照仅证实同一输入下的结果。编目时 issue 开放，修复待定，无已合入证据。若 rank1 仅允许静态量化，建议在 GetWorkspaceSize 拒绝该动态组合；若支持动态量化，建议按标量乘。V1 与 V2 共用内核头文件，修复需一并覆盖。"
+  }
+}

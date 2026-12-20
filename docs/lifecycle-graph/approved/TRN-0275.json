@@ -1,0 +1,142 @@
+{
+  "id": "TRN-0275",
+  "sha256": "45c98baafcc969519d24a9a022cafec157b30a0a28d7460ddd5f74d372e500e9",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0275",
+    "nodes": [
+      [
+        "kernel",
+        "aclnn输入为空且出参非空"
+      ],
+      [
+        "kernel",
+        "CheckShape未绑定出参空性随输入联动"
+      ],
+      [
+        "kernel",
+        "空输入早退且不写出参"
+      ],
+      [
+        "kernel",
+        "接口返回成功但出参残留脏数据"
+      ],
+      [
+        "kernel",
+        "pad反向及UnfoldGrad的gradInput残留调用方内存"
+      ],
+      [
+        "grad",
+        "pad反向获得未初始化梯度"
+      ],
+      [
+        "kernel",
+        "Multinomial在replacement=true时out残留哨兵"
+      ],
+      [
+        "kernel",
+        "MedianDim归约维为0时两项输出残留0x7F"
+      ],
+      [
+        "kernel",
+        "DynamicQuant在x=[M,0]时scaleOut残留NaN"
+      ],
+      [
+        "kernel",
+        "后续反量化结果被污染"
+      ],
+      [
+        "gate",
+        "出参预填哨兵做round-trip校验"
+      ],
+      [
+        "gate",
+        "对照PyTorch空梯度输入回全零语义"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "CANN aclnn 两段式接口的「空输入早退」分支在输入为空而出参非空时不写出参即返回 ACLNN_SUCCESS"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "共同根因：CheckShape 未绑定「出参空性随输入联动」，早退条件覆盖了输入空×出参非空的组合。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "接口返回成功、无报错，出参保持未初始化内存（脏数据/NaN/哨兵残留）",
+        "original.mechanism",
+        "「空输入早退」分支在输入为空而出参非空时不写出参即返回 ACLNN_SUCCESS：pad 系反向（aclnn_pad2d_backward.cpp:227-249 OR 早退，同类 circular_pad2d/3d、pad3d、unfold_grad 共 5 文件）gradOutput 前导维为 0 而 gradInput 非空时直接 SUCCESS+workspaceSize=0，gradInput 残留调用方内存"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "pad 系反向（aclnn_pad2d_backward.cpp:227-249 OR 早退，同类 circular_pad2d/3d、pad3d、unfold_grad 共 5 文件）gradOutput 前导维为 0 而 gradInput 非空时直接 SUCCESS+workspaceSize=0，gradInput 残留调用方内存"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "出参保持未初始化内存（脏数据/NaN/哨兵残留），随显存复用不可复现；训练反向路径（pad 反向梯度）拿到未初始化梯度。"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.mechanism",
+        "aclnnMultinomial（aclnn_multinomial.cpp:463-467，Tensor 变体 569-573 同型）self=[0]/[N,0] 且 replacement=true 时 out 非空但保持 INT64 哨兵 999999（ctypes 直调 libopapi_math.so 实测）"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.mechanism",
+        "aclnnMedianDim（aclnn_median.cpp:136）归约维为 0、输出 [3,1] 非空时 values/indices 残留 0x7F 污染 pattern"
+      ],
+      [
+        3,
+        8,
+        "表现",
+        "original.mechanism",
+        "aclnnDynamicQuant（aclnn_dynamic_quant.cpp:354-358）x=[M,0] 时非空 scaleOut 残留 NaN"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "x=[M,0] 时非空 scaleOut 残留 NaN（GM 污染复现法，后续反量化被污染）"
+      ],
+      [
+        3,
+        10,
+        "检测",
+        "mitigation.detect",
+        "出参预填哨兵值做 round-trip 校验"
+      ],
+      [
+        4,
+        11,
+        "检测",
+        "mitigation.detect",
+        "PyTorch 参考语义为空 grad_output 回全零，可对账。",
+        "original.mechanism",
+        "gradInput 残留调用方内存（910B2 + CANN 9.2.0-beta.2 实测预填 1234.0 一个字节未写；PyTorch 参考语义为回全零）"
+      ]
+    ],
+    "limit": "仅限所列 NPU aclnn 算子的空输入且出参非空组合。pad 系反向及 UnfoldGrad 要求 gradOutput 前导维为 0，Multinomial 要求 self=[0]/[N,0] 且 replacement=true，MedianDim 实测非空输出为 [3,1]。脏数据复现受显存复用影响。编目回访记录 Multinomial 修复 MR 已合入，其余实例的修复合入状态未逐一核实。"
+  }
+}

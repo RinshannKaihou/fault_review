@@ -1,0 +1,144 @@
+{
+  "id": "TRN-0457",
+  "sha256": "d4f4c235daf8d40da7625b44383920707307ebad7d35609ead383b70048c2ccc",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0457",
+    "nodes": [
+      [
+        "config",
+        "host tiling 预载 A 未扣 WeightL1 与 bias"
+      ],
+      [
+        "config",
+        "host tiling 扩展检查无符号下溢"
+      ],
+      [
+        "config",
+        "host tiling 低估 A 全载占用并放行"
+      ],
+      [
+        "kernel",
+        "A 预载越界踩踏 WeightL1_P1 与反量化写入竞态"
+      ],
+      [
+        "config",
+        "baseN 扩展 256→288 误放行"
+      ],
+      [
+        "kernel",
+        "AL1 与 WeightL1 总占用 548KB 超出 512KB"
+      ],
+      [
+        "kernel",
+        "算子同输入多次执行出现非确定性错值"
+      ],
+      [
+        "metric",
+        "图模式限核 16/22 核 rel_l2 在 0.2~0.6 漂移"
+      ],
+      [
+        "metric",
+        "eager 原生配置 rel_l2 在 0.95~1.4 漂移"
+      ],
+      [
+        "loss",
+        "同一 batch 反复前向 loss 抖动"
+      ],
+      [
+        "gate",
+        "同输入重复比对并限核 16/22 跑 rel_l2 回归"
+      ],
+      [
+        "kernel",
+        "修复后两组用例均逐 bit 确定"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "SetPreLoad 判断 A 预载只用粗估 256KB，未扣 L1 A 区实际被 WeightL1（baseN×baseK×stepKb 双缓冲）与 bias（4KB 双缓冲）占用，kernel 按 host 下发 aPreloadSize（≈M×K/核数）预载时越界踩踏 WeightL1_P1，与 AIV 反量化写 Weight 竞态"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.mechanism",
+        "CheckL1SizeAfterExtending 用无符号减法，al1Size=260KB>aL1MaxSize=256KB 时左侧下溢为巨大正数，baseN 扩展 256→288 误放行"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.mechanism",
+        "OptimizeMatmulTiling 按 baseM×CeilAlign(K,32)×2B 估 255KB 放行，kernel 按 baseK 粒度实分（K=1632→1664 实 260KB）且未扣 WeightL1(288KB)，AL1+WeightL1=548KB>512KB。"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "original.mechanism",
+        "预载时越界踩踏 WeightL1_P1，与 AIV 反量化写 Weight 竞态（16 核 baseN=352 溢出 32KB、22 核 baseN=384 溢出 12KB 实测）",
+        "original.behavior",
+        "特定形状（如 M=80,K=1632,N=9216 eager；或图模式限核 16/22 核）下输出明显错误且每次执行结果都不一样"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "cause.behavior",
+        "tiling 三处 L1 预算校验缺陷：A 预载未扣 WeightL1/bias 占用（预载越界踩 WeightL1 与 AIV 反量化竞态）；baseN 扩展检查无符号下溢误放行；A 全载准入低估占用。",
+        "effect.detail",
+        "Ascend950 perchannel int4 转置权重 + bf16 输入下多组形状输出非确定性错误"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "kernel 按 baseK 粒度实分（K=1632→1664 实 260KB）且未扣 WeightL1(288KB)，AL1+WeightL1=548KB>512KB。",
+        "effect.detail",
+        "Ascend950 perchannel int4 转置权重 + bf16 输入下多组形状输出非确定性错误"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.mechanism",
+        "用例1 M=256,K=6144,N=6912 图模式限核 16/22 核 rel_l2 0.2~0.6 非确定"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.mechanism",
+        "用例2 M=80,K=1632,N=9216 eager 原生配置 rel_l2 0.95~1.4 非确定"
+      ],
+      [
+        6,
+        9,
+        "表现",
+        "original.behavior",
+        "输出明显错误且每次执行结果都不一样（rel_l2 在 0.2~1.4 漂移，正常应 <3.9e-3），表现为同一 batch 反复前向 loss 抖动、无法用固定种子复现"
+      ],
+      [
+        6,
+        10,
+        "检测",
+        "mitigation.detect",
+        "同输入多次执行比对（非确定性特征）；限核 16/22 配置跑 rel_l2 回归"
+      ],
+      [
+        6,
+        11,
+        "修复",
+        "original.mechanism",
+        "用例1 M=256,K=6144,N=6912 图模式限核 16/22 核 rel_l2 0.2~0.6 非确定；用例2 M=80,K=1632,N=9216 eager 原生配置 rel_l2 0.95~1.4 非确定；修复后分别 2.82e-03/2.80e-03 且逐 bit 确定。修复 PR !12304。"
+      ]
+    ],
+    "limit": "报告范围为 Ascend950/DAV3510、CANN 9.2.0 的 WeightQuantBatchMatmulV2 adaptive split tiling 路径，perchannel int4 转置权重、bf16 非转置输入，rel_l2 正常应 <3.9e-3。缺陷位于 host 侧预算校验，kernel 本体无问题。仅 A 预载分支明确证实写入竞态，未证实另外两处分支存在相同竞态或各自独立触发全部用例。编目回访记录 MR !12304 已合入、issue 已关闭。"
+  }
+}

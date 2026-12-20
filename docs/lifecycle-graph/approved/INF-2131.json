@@ -1,0 +1,126 @@
+{
+  "id": "INF-2131",
+  "sha256": "05bafc1961889bcdcc7517106e5aa80f8c687cd3ecbda6245b16083b2c185588",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2131",
+    "nodes": [
+      [
+        "kernel",
+        "ttnn 一元算子接收 INT8 TILE 输入"
+      ],
+      [
+        "kernel",
+        "is_integer_dtype 未包含 INT8"
+      ],
+      [
+        "kernel",
+        "整数输入门控提前返回，静默放行 INT8"
+      ],
+      [
+        "kernel",
+        "ABS/RELU 整数特例未覆盖 INT8"
+      ],
+      [
+        "kernel",
+        "ABS/RELU 浮点内核按 fp16 解释整数字节"
+      ],
+      [
+        "kernel",
+        "abs 将非零值算成 0，relu 原样返回负值"
+      ],
+      [
+        "kernel",
+        "neg、sqrt、floor、eqz 实测返回 0"
+      ],
+      [
+        "kernel",
+        "sign 对非零值均返回 -1"
+      ],
+      [
+        "kernel",
+        "sigmoid、exp、bitwise_not 实测返回 -1"
+      ],
+      [
+        "gate",
+        "对照 torch int8 语义及兄弟类型拒绝行为"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.behavior",
+        "对 INT8 TILE 张量调用 ttnn.abs/neg/sign/relu 等一元算子不报错但返回错误值",
+        "original.mechanism",
+        "添加的整数输入门控经 validate_integer_input_dtype 在 !is_integer_dtype 时 early-return"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "is_integer_dtype() 不含 INT8，#56980 门控 early-return 跳过；"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "门控从不执行。unary_op_utils.cpp 中 ABS（L826-832）/RELU（L766-776）对 UINT32/16/8 走空拷贝、INT32 走整数 LLK，INT8 落入 float abs_tile/relu_tile；INT8 的 DFB 是 DataFormat::UInt8（tensor_types.cpp L108），float kernel 把小整数当 fp16 denormal/NaN 解释。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "ABS/RELU 的 UINT/INT32 特例不含 INT8，落入 float SFPU kernel 解释原始整数字节"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "INT8 落入 float abs_tile/relu_tile；INT8 的 DFB 是 DataFormat::UInt8（tensor_types.cpp L108），float kernel 把小整数当 fp16 denormal/NaN 解释。实测（确定性、跨运行一致）：abs 全 0（每非零值）、neg 全 0、sign 对含正数的每个非零 -1、relu 原样拷贝（-56 不钳 0）"
+      ],
+      [
+        2,
+        6,
+        "表现",
+        "original.mechanism",
+        "一元算子静默接受 ttnn.int8 TILE 张量并返回确定性垃圾",
+        "original.mechanism",
+        "实测（确定性、跨运行一致）：abs 全 0（每非零值）、neg 全 0、sign 对含正数的每个非零 -1、relu 原样拷贝（-56 不钳 0）、sqrt 0、sigmoid/exp -1、floor/eqz 0、bitwise_not -1"
+      ],
+      [
+        2,
+        7,
+        "表现",
+        "original.behavior",
+        "对 INT8 TILE 张量调用 ttnn.abs/neg/sign/relu 等一元算子不报错但返回错误值：abs 把所有非零值算成 0、sign 把正数也判为 -1",
+        "original.mechanism",
+        "实测（确定性、跨运行一致）：abs 全 0（每非零值）、neg 全 0、sign 对含正数的每个非零 -1"
+      ],
+      [
+        2,
+        8,
+        "表现",
+        "original.mechanism",
+        "一元算子静默接受 ttnn.int8 TILE 张量并返回确定性垃圾",
+        "original.mechanism",
+        "实测（确定性、跨运行一致）：abs 全 0（每非零值）、neg 全 0、sign 对含正数的每个非零 -1、relu 原样拷贝（-56 不钳 0）、sqrt 0、sigmoid/exp -1、floor/eqz 0、bitwise_not -1"
+      ],
+      [
+        2,
+        9,
+        "检测",
+        "mitigation.detect",
+        "与 torch int8 语义对照（报告者表）；同 rig 上 uint8/int32 的对照 TT_FATAL 可作判别",
+        "original.behavior",
+        "同一算子对 uint8/int32/uint32 输入会正确拒绝（TT_FATAL），仅 INT8 静默放行。"
+      ]
+    ],
+    "limit": "复现于 tt-metal main 84ddc0ae9b、ttsim v1.13.0 Blackhole 的 INT8 TILE 输入，错误值跨运行一致。ABS/RELU 浮点路径需门控跳过且整数特例未覆盖 INT8；硅上语义错误成立，精确错误字节可能不同。sign 返回 -1 的微架构机制仍是假设。typecast 链及融合激活绕过属不同缺陷。建议将 DataType::INT8 纳入 is_integer_dtype 以统一拒绝并补充拒绝测试，编目时 PR 尚未提交。"
+  }
+}

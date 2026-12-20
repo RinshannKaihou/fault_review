@@ -1,0 +1,173 @@
+{
+  "id": "INF-1547",
+  "sha256": "bae738ded62d9101d776c865939d019a5d7fba27bc5627c68505799d34aa97cd",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1547",
+    "nodes": [
+      [
+        "schedule",
+        "P/D 分离异步调度下 decode 侧消费 KV 并长输出"
+      ],
+      [
+        "kv",
+        "滑窗配置 sliding_window=128、block_size=32"
+      ],
+      [
+        "schedule",
+        "设备输出处理前推进 num_computed_tokens"
+      ],
+      [
+        "kv",
+        "按乐观计数提前将出窗整块还池"
+      ],
+      [
+        "schedule",
+        "Ascend 在 KV 加载失败或请求结束时提前退出"
+      ],
+      [
+        "schedule",
+        "提前退出路径未结算在飞 token"
+      ],
+      [
+        "kv",
+        "connector handoff 路径用裸计数裁剪"
+      ],
+      [
+        "kv",
+        "在飞设备步可能读到被复用或覆盖的数据"
+      ],
+      [
+        "output",
+        "reasoning 中途偶发插入异常文本"
+      ],
+      [
+        "metric",
+        "17 条异常回复的首个异常位置均满足 E%32==31"
+      ],
+      [
+        "metric",
+        "GPQA 三次约为 85、85、88.89，预期 89 以上"
+      ],
+      [
+        "metric",
+        "按 token 相位统计首个异常位置"
+      ],
+      [
+        "gate",
+        "关闭异步调度做对照"
+      ],
+      [
+        "gate",
+        "单测检查读取步处理前出窗块不还池"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "P/D 分离 + async scheduling + sliding-window KV（sliding_window=128、block_size=32）+ 长输出；decode 侧作为 KV consumer",
+        "original.mechanism",
+        "v0.23 的 recompute_scheduler 在 schedule 之后调用继承来的 _update_after_schedule()，后者在对应设备输出被处理之前就推进 request.num_computed_tokens"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "sliding-window KV（sliding_window=128、block_size=32）",
+        "original.mechanism",
+        "上游 KV 分配路径用这个乐观计数把出窗的整块立刻还给池子（sliding-window manager 按 num_skipped_blocks = floor((num_computed_tokens - sliding_window + 1) / block_size) 计算）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "后者在对应设备输出被处理之前就推进 request.num_computed_tokens；上游 KV 分配路径用这个乐观计数把出窗的整块立刻还给池子"
+      ],
+      [
+        0,
+        4,
+        "表现",
+        "original.mechanism",
+        "Ascend 侧覆写的 update_from_output() 在 KV 加载失败或请求结束时提前退出，这些路径没有在飞 token 结算"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "Ascend 侧覆写的 update_from_output() 在 KV 加载失败或请求结束时提前退出，这些路径没有在飞 token 结算"
+      ],
+      [
+        0,
+        6,
+        "表现",
+        "original.mechanism",
+        "Ascend 侧覆写的 update_from_output() 在 KV 加载失败或请求结束时提前退出，这些路径没有在飞 token 结算；connector handoff 路径同样用裸计数裁剪。"
+      ],
+      [
+        3,
+        7,
+        "可能",
+        "original.mechanism",
+        "上游 KV 分配路径用这个乐观计数把出窗的整块立刻还给池子（sliding-window manager 按 num_skipped_blocks = floor((num_computed_tokens - sliding_window + 1) / block_size) 计算），于是已经派发、仍在读该块的设备步可能读到被复用/覆盖的数据。"
+      ],
+      [
+        0,
+        8,
+        "表现",
+        "original.behavior",
+        "长输出（reasoning 很长）的 decode 在 P/D 分离 + async scheduling 下偶尔会插入一段莫名其妙的内容（中文碎片、无关短语）"
+      ],
+      [
+        7,
+        8,
+        "可能",
+        "original.mechanism",
+        "于是已经派发、仍在读该块的设备步可能读到被复用/覆盖的数据。",
+        "original.mechanism",
+        "PD 分离 + async scheduling 的 DeepSeek-V4-Pro W4A8 部署下，模型偶尔在 reasoning 中间插入异常文本（包括中文片段）"
+      ],
+      [
+        8,
+        9,
+        "表现",
+        "original.mechanism",
+        "17 条异常回复的首个异常位置全部满足 E%32==31，15/17 的首个异常 token 正好落在 phase 31，这正是 num_computed_tokens 每到 32k+31 就多释放一块的相位。"
+      ],
+      [
+        0,
+        10,
+        "表现",
+        "original.mechanism",
+        "PD 分离 + async scheduling 的 DeepSeek-V4-Pro W4A8 部署下，模型偶尔在 reasoning 中间插入异常文本（包括中文片段），最终答案往往仍然成型，但 GPQA 掉分：三次独立跑分约 85、85、88.89，而预期在 89 以上。"
+      ],
+      [
+        8,
+        11,
+        "检测",
+        "mitigation.detect",
+        "按 token 相位统计首个异常位置（E = prompt_tokens + 已正常输出长度），检查是否集中在 num_computed_tokens=32k+31 处"
+      ],
+      [
+        8,
+        12,
+        "检测",
+        "mitigation.detect",
+        "关掉 async scheduling 做对照"
+      ],
+      [
+        3,
+        13,
+        "检测",
+        "mitigation.detect",
+        "加单测证明出窗块在读取步被处理前不还池"
+      ]
+    ],
+    "limit": "限于所报 DeepSeek-V4-Pro W4A8 的 P/D 分离、异步调度、decode 侧消费 KV 长输出场景，窗口 128、块大小 32。E 为 prompt_tokens 加已正常输出长度，另有 15/17 的首个异常 token 落在 phase 31。相位吻合未证实覆盖读取或各并列路径造成异常及 GPQA 回退。关闭异步调度似有减少，因发生率低不足定论。编目时 issue 仍开放，释放前结算在飞 token、提前退出路径补对称计数仅为建议，补丁尚未证明能消除目标部署的 GPQA 回退。"
+  }
+}

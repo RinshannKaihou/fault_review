@@ -1,0 +1,94 @@
+{
+  "id": "INF-1714",
+  "sha256": "4c0d399ac87330dd700c28508a3afea59c9819224cb9dc3621708d180102aa07",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1714",
+    "nodes": [
+      [
+        "kernel",
+        "空 batch 在 skip 检查前自增 multiCoreInnerIdx"
+      ],
+      [
+        "kernel",
+        "三槽 softmax 缓冲索引与实际写入次数错位"
+      ],
+      [
+        "kernel",
+        "PRELOAD_N=1 时前一非空批末个 s2 的 bmm2 延至后一非空批"
+      ],
+      [
+        "kernel",
+        "中间累计 skip 次数为 3 的倍数时 vec1 覆写 vec2 未读状态"
+      ],
+      [
+        "kernel",
+        "attention_out 逐元素偏差而同调用 LSE 正常"
+      ],
+      [
+        "gate",
+        "构造中间空批并对照两种 PRELOAD_N 的 attention_out"
+      ],
+      [
+        "config",
+        "将 PRELOAD_N 改为 0 后结果对得上"
+      ],
+      [
+        "kernel",
+        "将 multiCoreInnerIdx++ 移至 skip 检查之后"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "multiCoreInnerIdx 在那里自增（位于 skip 检查之前），而它用于索引 softmaxSumBuf/softmaxMaxBuf 的 3 槽位环形缓冲，应只在真正执行 task 时递增；空 batch 也占用槽位编号后，槽位索引与实际写入次数错位。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "空 batch 也占用槽位编号后，槽位索引与实际写入次数错位。PRELOAD_N=1 时前一个非空 batch 最后一个 s2 的 bmm2 被推迟到后一个非空 batch 执行，若中间 skip 次数%3==0 就发生槽位碰撞，vec1 覆写 vec2 还没读的 softmax 状态。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "PRELOAD_N=1 时前一个非空 batch 最后一个 s2 的 bmm2 被推迟到后一个非空 batch 执行，若中间 skip 次数%3==0 就发生槽位碰撞，vec1 覆写 vec2 还没读的 softmax 状态。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "attention_out 出现逐元素偏差，而同一调用的 LSE 输出正常，所以只看 LSE 会以为结果没错；把 PRELOAD_N 改成 0 结果又对得上，说明是共享 softmax 缓冲被跨 batch 覆写。"
+      ],
+      [
+        4,
+        5,
+        "检测",
+        "mitigation.detect",
+        "构造 KV 长度为 0 的空 batch 并置于核分配序列中间，比较 PRELOAD_N=1 与 PRELOAD_N=0 的 attention_out"
+      ],
+      [
+        4,
+        6,
+        "规避",
+        "original.behavior",
+        "把 PRELOAD_N 改成 0 结果又对得上，说明是共享 softmax 缓冲被跨 batch 覆写。"
+      ],
+      [
+        0,
+        7,
+        "修复",
+        "original.mechanism",
+        "修复把 multiCoreInnerIdx++ 移到 skip 检查之后，关联 PR master #8319、9.1.0 #8320。"
+      ]
+    ],
+    "limit": "仅记录 ascend950 arch35 的 MLA noquant 多 batch 推理场景。KV 长度为 0 或 mask 窗口使无有效 KV 的空 batch 位于核分配序列中间，PRELOAD_N=1 且中间累计 skip 次数为 3 的倍数时，槽位错位与 bmm2 延迟共同造成覆写。原文记载修复动作和关联 PR，未明确两个 PR 的合入状态。"
+  }
+}

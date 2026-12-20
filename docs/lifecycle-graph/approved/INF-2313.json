@@ -1,0 +1,109 @@
+{
+  "id": "INF-2313",
+  "sha256": "f7cc001c81206cc9aa37d56440154e61e1b474aa3815ae449e248bd79eb2c296",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2313",
+    "nodes": [
+      [
+        "kernel",
+        "LSE/out 第 0 维 N>UINT32_MAX"
+      ],
+      [
+        "kernel",
+        "CheckShape 未拒绝超限 N"
+      ],
+      [
+        "kernel",
+        "Host Tiling 无检查将 64 位 N 截断为 uint32_t"
+      ],
+      [
+        "kernel",
+        "分核计算与 TilingData 写入使用截断值"
+      ],
+      [
+        "kernel",
+        "调度参数与真实输入形状不符"
+      ],
+      [
+        "kernel",
+        "Host 模型中 N=2^32 时 blockDims=0"
+      ],
+      [
+        "kernel",
+        "Host 模型中 N=2^32+1 时 blockDims=1"
+      ],
+      [
+        "kernel",
+        "后续计算可能静默出错"
+      ],
+      [
+        "gate",
+        "Host 边界用例检查超限 N 被拒绝或截断"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "cann/ops-transformer attention_update；A2/A3 legacy tiling；LSE/out 第 0 维 N>UINT32_MAX（需超大内存，实际可达性低）；静态定位未实机复现。",
+        "original.mechanism",
+        "CheckShape 只比较各 Tensor 的 N 是否相等，无 N<=UINT32_MAX 检查"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "API 侧 op_api/aclnn_attention_update.cpp:153 CheckShape 只比较各 Tensor 的 N 是否相等，无 N<=UINT32_MAX 检查；kernel 注释声称 Tiling 保证范围但无对应校验。",
+        "original.mechanism",
+        "cann/ops-transformer attention_update A2/A3 使用的 legacy Tiling 在无范围检查下将输入 LSE 第 0 维 N 从 64 位 shape 窄化为 uint32_t"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "`const uint32_t totalLength = lseShape.GetDim(LSE_TOTAL_LENGTH_DIM)`，第 92 行用该值计算 blockDims、第 106 行写入 TilingData"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "decode_update_tiling.cpp:85 把 64 位 N 窄化为 uint32_t 且无范围检查，N>UINT32_MAX 后分核与 TilingData 用截断值，与实际形状不符。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.mechanism",
+        "报告者以 Python ctypes 最小模型验证 Host 整数逻辑：N=2^32→窄化 0→blockDims=0；N=2^32+1→窄化 1→blockDims=1（40 核模型）。"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.mechanism",
+        "报告者以 Python ctypes 最小模型验证 Host 整数逻辑：N=2^32→窄化 0→blockDims=0；N=2^32+1→窄化 1→blockDims=1（40 核模型）。"
+      ],
+      [
+        4,
+        7,
+        "可能",
+        "original.behavior",
+        "接口不报错，生成与真实形状不符的调度参数，后续计算静默错乱。注意这是源码审查+Host 整数模型验证的结论，报告者未在 NPU 上实际分配这么大内存复现"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "Host 边界用例（不分配大内存，仅验证 tiling 入口对 N>UINT32_MAX 的拒绝或截断）。"
+      ]
+    ],
+    "limit": "仅涉及 attention_update 的 A2/A3 legacy tiling 路径，各 Tensor 的 N 相等且 N>UINT32_MAX。证据为源码静态分析和 Python ctypes Host 整数模型（40 核），未在 NPU 实机验证后续计算错误。N=2^32+1 时单份 localOut 超 64GiB，实际可达性低。编目时未见修复 MR，字段升为 64 位或 API 拒绝超限输入并文档化均为建议。"
+  }
+}

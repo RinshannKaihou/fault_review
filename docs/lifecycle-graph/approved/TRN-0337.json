@@ -1,0 +1,114 @@
+{
+  "id": "TRN-0337",
+  "sha256": "4e547ef3780c5afb3854e7af8efe88a7cf33d51f28a3ef8285129661cb0f9861",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0337",
+    "nodes": [
+      [
+        "config",
+        "fsdp 用 AdamWSwap，关 shuffle、开确定性计算"
+      ],
+      [
+        "optim",
+        "调用 _fused_adamw_ 更新参数后立即发起卸载"
+      ],
+      [
+        "runtime",
+        "计算流与 D2H 通信流之间无同步或等待"
+      ],
+      [
+        "runtime",
+        "D2H 可能在计算完成前将未更新的一二阶动量搬到 CPU"
+      ],
+      [
+        "metric",
+        "同一输入多次运行精度不一致且与 adamw 有差异"
+      ],
+      [
+        "gate",
+        "同配置重复运行比对最终 loss/权重，或关闭 swap 与 adamw 对照"
+      ],
+      [
+        "runtime",
+        "两流间加同步或给计算流加 wait"
+      ],
+      [
+        "optim",
+        "将 AdamWSwap 换回 adamw"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "fsdp + AdamWSwap（--swap-optimizer 路径的 CPU offload）+ 确定性计算",
+        "cause.behavior",
+        "swap_optimizer 在用 _fused_adamw_ 更新参数后立刻 swap_tensors_to_host"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "fsdp + AdamWSwap（--swap-optimizer 路径的 CPU offload）+ 确定性计算",
+        "cause.behavior",
+        "swap_optimizer 在用 _fused_adamw_ 更新参数后立刻 swap_tensors_to_host，计算流与 D2H 通信流之间没有同步或 wait"
+      ],
+      [
+        0,
+        4,
+        "表现",
+        "original.behavior",
+        "fsdp 后端用 AdamWSwap 优化器训练 qwen3.5，关 shuffle、开确定性计算这种本该可复现的配置下：同一份输入多次运行得到不同的精度结果，和 adamw 优化器的结果也对不上。"
+      ],
+      [
+        1,
+        3,
+        "可能",
+        "cause.behavior",
+        "swap_optimizer 在用 _fused_adamw_ 更新参数后立刻 swap_tensors_to_host，计算流与 D2H 通信流之间没有同步或 wait，通信流可能在计算完成前就把未更新的一二阶动量搬到 CPU。"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "original.mechanism",
+        "计算流和 D2H 通信流之间没有等待操作，通信流可能在计算流完成之前就发起数据交换，把未更新的一二阶动量同步到 CPU，导致精度误差。"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.mechanism",
+        "计算流和 D2H 通信流之间没有等待操作，通信流可能在计算流完成之前就发起数据交换，把未更新的一二阶动量同步到 CPU，导致精度误差。",
+        "original.behavior",
+        "同一份输入多次运行得到不同的精度结果，和 adamw 优化器的结果也对不上。"
+      ],
+      [
+        4,
+        5,
+        "检测",
+        "mitigation.detect",
+        "关 shuffle + 确定性计算下同一配置重复运行，比对最终 loss/权重；或把 swap 关掉与 adamw 对照。"
+      ],
+      [
+        4,
+        6,
+        "规避",
+        "original.mechanism",
+        "在两条流之间加 torch.accelerator.synchronize()（或给计算流加 wait）后，多次运行结果以及与 adamw 的对比精度均完全一致。"
+      ],
+      [
+        4,
+        7,
+        "规避",
+        "original.behavior",
+        "没有任何报错或 NaN，只是数值不可复现、精度偏离；把 swap 换回 adamw 或补上流同步就恢复正常。"
+      ]
+    ],
+    "limit": "报告场景为 qwen3.5，未出现报错或 NaN。立即卸载与两流无等待共同构成竞态条件，实际提前搬运未更新动量及其致误机制尚未证实。报告者验证加同步或 wait 后精度完全一致。编目时 issue 已关闭，正文未给出合入 PR，修复合入状态未核实。"
+  }
+}

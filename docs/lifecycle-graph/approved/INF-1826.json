@@ -1,0 +1,126 @@
+{
+  "id": "INF-1826",
+  "sha256": "ea07d5f2be4bcbd8177409d3be3f2b888ca1373805935f656857f52e5dd9718b",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1826",
+    "nodes": [
+      [
+        "schedule",
+        "高并发下请求长时间排队"
+      ],
+      [
+        "kv",
+        "D 端未在超时窗口内拉取 KV"
+      ],
+      [
+        "kv",
+        "P 端超时将延迟释放的物理块强制还池"
+      ],
+      [
+        "kv",
+        "其他请求在 D 端拉取前复用并覆写物理块"
+      ],
+      [
+        "kv",
+        "D 端仍按原请求描述拉取并读到他人的 KV"
+      ],
+      [
+        "output",
+        "部分请求正常返回但回答乱码"
+      ],
+      [
+        "metric",
+        "D 端日志显示 KV 传输成功且仅耗时几十毫秒"
+      ],
+      [
+        "kv",
+        "P 端收到拉取完成通知时请求已不在 reqs 中"
+      ],
+      [
+        "metric",
+        "P 端告警 finish req not in reqs to process"
+      ],
+      [
+        "metric",
+        "同一请求的 P 端强释放与 D 端传输完成间隔超阈值则疑似"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "1P1D PD 分离 + MooncakeConnectorV1 + KV 超时阈值小 + 高并发长排队",
+        "original.mechanism",
+        "对该请求施加足够压力使 D 端在有效期内未拉取"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "对该请求施加足够压力使 D 端在有效期内未拉取，P 端随即在 mooncake_connector.py:233 打印 Force freed expired request",
+        "cause.behavior",
+        "P 端延迟释放 block 后超时把该物理块强制还池，未等 D 端拉取完成"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "P 端延迟释放 block 后超时把该物理块强制还池，未等 D 端拉取完成；块随即被别的请求复用写入",
+        "original.mechanism",
+        "复现条件是给两端足够压力、让 P 端在 D 端拉取前把已标记释放的物理内存覆盖掉。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "块随即被别的请求复用写入，D 端仍按原请求描述拉取，读到他人的 KV"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "cause.behavior",
+        "D 端仍按原请求描述拉取，读到他人的 KV",
+        "effect.detail",
+        "高并发下 D 端在超时窗口内没来得及拉取时出现：请求仍正常返回，但生成内容乱码"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "cause.behavior",
+        "D 端仍按原请求描述拉取，读到他人的 KV",
+        "original.behavior",
+        "D 端日志里 KV cache transfer 全部成功、耗时几十毫秒，看起来传输正常；"
+      ],
+      [
+        2,
+        7,
+        "导致",
+        "original.mechanism",
+        "把这些物理块还回池子。49 秒后 D 端才完成拉取（mooncake_connector.py:973 KV cache transfer 耗时 35.34~53.54 ms），P 端收到拉取完成通知时该请求已不在 reqs 中"
+      ],
+      [
+        7,
+        8,
+        "表现",
+        "original.mechanism",
+        "P 端收到拉取完成通知时该请求已不在 reqs 中，只打印 WARNING finish req not in reqs to process。"
+      ],
+      [
+        5,
+        9,
+        "检测",
+        "mitigation.detect",
+        "对照 P 端 Force freed expired request 日志与 D 端 KV cache transfer 完成时间；同一 request_id 两事件间隔超过超时阈值即为疑似"
+      ]
+    ],
+    "limit": "复现环境为 A2 上的 1P1D PD 分离，仅用 MooncakeConnectorV1，不用 MultiConnector，超时阈值调至 10 秒。需在 D 端拉取前发生物理块覆写。D 端传输成功不能证明 KV 归属正确，跨端事件间隔超阈值仅为疑似。编目时修复待定。"
+  }
+}

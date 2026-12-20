@@ -1,0 +1,129 @@
+{
+  "id": "INF-1763",
+  "sha256": "59f7335ee47a8557bd3a33066d0d9ade9ff91d880f0aaf2ab0cea28dc5c66281",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1763",
+    "nodes": [
+      [
+        "kernel",
+        "gfx950 上启用 ROCM_AITER_UNIFIED_ATTN"
+      ],
+      [
+        "kv",
+        "每层 KV 池处于 2–4GiB 区间"
+      ],
+      [
+        "kv",
+        "K/V 视图元素数减半但字节跨度覆盖整池"
+      ],
+      [
+        "kernel",
+        "按 K 视图元素字节数误选 32 位加载"
+      ],
+      [
+        "kernel",
+        "2GiB 之后的块偏移溢出"
+      ],
+      [
+        "kernel",
+        "attention 输出静默错误"
+      ],
+      [
+        "metric",
+        "每层约 2.5GiB 时对 fp32 参考最大误差 0.49"
+      ],
+      [
+        "metric",
+        "EAGLE3 接受长度下降"
+      ],
+      [
+        "output",
+        "端到端输出质量变差"
+      ],
+      [
+        "gate",
+        "与其他后端比对内核输出或 EAGLE 接受长度"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "gfx950 + ROCM_AITER_UNIFIED_ATTN + 每层 KV 2–4GiB（视图元素数过检但字节跨度超 2GiB）",
+        "original.mechanism",
+        "gfx950 上 aiter unified_attention 走 _unified_attention_gfx950，该 kernel 在 k.nelement()*k.element_size()<=2**31-1 时使用 32 位 buffer load。"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "cause.behavior",
+        "kernel 以 k.nelement()*element_size()<=2^31-1 判断可用 32 位加载，但 vLLM 传的是整池 K/V 视图：视图元素数减半而字节跨度覆盖整个池，2–4GiB 池通过检查后 2GiB 后块偏移溢出"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "该 kernel 在 k.nelement()*k.element_size()<=2**31-1 时使用 32 位 buffer load。vLLM 把 K/V 作为同一 packed cache 的 strided 视图传入：每个视图元素数是池的一半但字节跨度覆盖整个池。于是 2–4GiB 池通过检查，2GiB 之后块的偏移溢出。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "kernel 以 k.nelement()*element_size()<=2^31-1 判断可用 32 位加载，但 vLLM 传的是整池 K/V 视图：视图元素数减半而字节跨度覆盖整个池，2–4GiB 池通过检查后 2GiB 后块偏移溢出"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "于是 2–4GiB 池通过检查，2GiB 之后块的偏移溢出。",
+        "original.behavior",
+        "在 gfx950 上用 ROCM_AITER_UNIFIED_ATTN 服务且某层 KV cache 落在 2–4GiB 区间时，attention 输出静默错误"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "Qwen3-32B+EAGLE3（池 657472 token，每层约 2.5GiB）实测：kernel 对 fp32 参考 max error 0.49（TRITON_ATTN 0.009）"
+      ],
+      [
+        5,
+        7,
+        "表现",
+        "original.behavior",
+        "attention 输出静默错误：单独 kernel 对比误差 0.49（其他后端 0.009），投机解码接受长度明显下降，端到端输出质量变差",
+        "original.mechanism",
+        "端到端 EAGLE3 接受长度：1k 输入并发 64 从 2.30 降到 1.64–1.72，8k 并发 16 从 2.10/2.11 降到 1.66–1.71。"
+      ],
+      [
+        5,
+        8,
+        "表现",
+        "original.behavior",
+        "attention 输出静默错误：单独 kernel 对比误差 0.49（其他后端 0.009），投机解码接受长度明显下降，端到端输出质量变差"
+      ],
+      [
+        5,
+        9,
+        "检测",
+        "mitigation.detect",
+        "与 TRITON_ATTN/ROCM_ATTN 比对 kernel 输出或 EAGLE 接受长度可发现"
+      ],
+      [
+        7,
+        9,
+        "检测",
+        "mitigation.detect",
+        "与 TRITON_ATTN/ROCM_ATTN 比对 kernel 输出或 EAGLE 接受长度可发现"
+      ]
+    ],
+    "limit": "上述硬件、后端、视图布局与池大小为共同条件，是否命中取决于模型、TP 与 gpu-memory-utilization。Qwen3-32B（8 KV 头、head size 128、bf16、block 16）下溢出对应块 id≥32768。1.6M-token 池（6.2GiB/层）同批通过，其他 attention 后端同负载正常。编目时 aiter#6661 拟按 k/v 字节跨度门控，仍为 open，未发布，需 aiter 发版并升级 vLLM 的 pin 后才生效。"
+  }
+}

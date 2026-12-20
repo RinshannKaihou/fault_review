@@ -1,0 +1,107 @@
+{
+  "id": "INF-2600",
+  "sha256": "53126a702bd99f1db538b535a8a0bfdfc4d4be42a569da961c97c649264a791e",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2600",
+    "nodes": [
+      [
+        "config",
+        "V2 Runner 启用 Ascend KV 池"
+      ],
+      [
+        "runtime",
+        "非阻塞 H2D 后立即启动写内核，同流顺序无保证"
+      ],
+      [
+        "kernel",
+        "写内核可能读取上一轮元数据"
+      ],
+      [
+        "forward",
+        "命中后首步前向可能读取上一轮或未初始化的元数据"
+      ],
+      [
+        "forward",
+        "位置或块表计算错误"
+      ],
+      [
+        "output",
+        "后续缓存命中请求间歇答错"
+      ],
+      [
+        "forward",
+        "下一步元数据重写后恢复正常"
+      ],
+      [
+        "metric",
+        "对比池命中请求与本地前缀缓存输出"
+      ],
+      [
+        "runtime",
+        "改用阻塞 H2D 拷贝"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        5,
+        "触发",
+        "original.behavior",
+        "启用 Ascend KV 池/前缀缓存后，同一 prompt 的后续命中请求会间歇性输出错误答案",
+        "original.trigger_surface",
+        "vLLM Model Runner V2（VLLM_USE_V2_MODEL_RUNNER=1）+ Ascend A3 + AscendStoreConnector/memcache KV 池"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "cause.behavior",
+        "apply_write 以 non_blocking H2D 拷贝请求元数据后启动 apply-write kernel，但 Ascend 不保证同 stream 保序；kernel 可能读到上一轮的元数据。"
+      ],
+      [
+        1,
+        3,
+        "可能",
+        "original.mechanism",
+        "紧接着启动 `_apply_write_kernel`，隐含依赖非阻塞 H2D 与后续 kernel 在同一 stream 上保序。Ascend 上该顺序不被保证：请求命中 KV 池/前缀缓存时，首步 forward 可能读到上一轮或未初始化的 `num_computed_tokens`、`all_token_ids`、block table 行"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.mechanism",
+        "首步 forward 可能读到上一轮或未初始化的 `num_computed_tokens`、`all_token_ids`、block table 行，位置/块表计算错误"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.mechanism",
+        "位置/块表计算错误，输出错误答案；下一步元数据被重写后又恢复正常，因此表现为间歇性错误。"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "冷启动请求正确，后续命中请求才出错，且下一步元数据重写后恢复正常，表现为难以复现的间歇错误"
+      ],
+      [
+        5,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对比池命中请求与本地 prefix cache 输出"
+      ],
+      [
+        5,
+        8,
+        "规避",
+        "original.mechanism",
+        "同一序列连续 9 次独立 engine 运行 9/9 至少一次命中请求答错；把该 H2D 改为阻塞拷贝后 5/5 次运行全部正确。"
+      ]
+    ],
+    "limit": "复现限于所述 DeepSeek-V4-Flash-DSpark（W4A8，DP2×TP2，DSpark 投机解码）及 Ascend A3 V2 配置，启用异步调度和 FULL_DECODE_ONLY。9/9 次独立 engine 运行均至少一次命中答错，外部命中数正常（每副本 16384 token），仅用本地前缀缓存未复现。写内核及首步前向读取异常元数据的机制未经直接验证。阻塞拷贝 5/5 次运行正确仅为止血对照，编目回访时 issue 已关闭，无修复 PR 或发布证据。"
+  }
+}

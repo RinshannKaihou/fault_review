@@ -1,0 +1,133 @@
+{
+  "id": "INF-1621",
+  "sha256": "28262d02b0cd4f644ee7c99527a3c6c44762a499aef78093f61bf8af497f6d43",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1621",
+    "nodes": [
+      [
+        "config",
+        "设置 no_load_optim=False"
+      ],
+      [
+        "optim",
+        "模型加载前按随机初始化参数创建 FP32 主权重"
+      ],
+      [
+        "resume",
+        "从 HF 恢复模型参数但未加载优化器状态"
+      ],
+      [
+        "resume",
+        "跳过从模型参数刷新主权重"
+      ],
+      [
+        "forward",
+        "首次前向使用正确的 HF 权重"
+      ],
+      [
+        "loss",
+        "首步 loss 与对照组一致"
+      ],
+      [
+        "optim",
+        "首次更新使用旧 FP32 主权重并回写模型参数"
+      ],
+      [
+        "loss",
+        "第二步起 loss 高于 no_load_optim=True 对照组"
+      ],
+      [
+        "runtime",
+        "大规模训练中出现 OOM"
+      ],
+      [
+        "gate",
+        "同种子同数据做两步 A/B 并比较首次更新前后的模型与主权重"
+      ],
+      [
+        "resume",
+        "改用 no_load_optim=True 起训"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "当 no_load_optim=False 时现有逻辑认为不需要从模型参数刷新 master weights"
+      ],
+      [
+        1,
+        6,
+        "导致",
+        "cause.behavior",
+        "fp32 master weights 已在加载前按随机初始化建好；no_load_optim=False 时判定无需刷新，首次 optimizer.step() 用旧主权重覆盖已加载参数"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "PyNative 训练从 Hugging Face checkpoint 加载模型参数，checkpoint 不含优化器状态",
+        "original.mechanism",
+        "但 HF loader 实际不加载任何优化器状态：第一次 forward/backward 用正确的 HF 权重，所以 step1 loss 正常"
+      ],
+      [
+        2,
+        6,
+        "导致",
+        "original.mechanism",
+        "但 HF loader 实际不加载任何优化器状态：第一次 forward/backward 用正确的 HF 权重，所以 step1 loss 正常；第一次 optimizer.step() 用加载前的旧 FP32 master weights，并把更新后的 master weights 回写模型参数"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "cause.behavior",
+        "no_load_optim=False 时判定无需刷新，首次 optimizer.step() 用旧主权重覆盖已加载参数"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "第一次 forward/backward 用正确的 HF 权重，所以 step1 loss 正常",
+        "original.behavior",
+        "从 HF safetensors 权重起训，第一步 loss 与控制变量完全一致"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "第一次 optimizer.step() 用加载前的旧 FP32 master weights，并把更新后的 master weights 回写模型参数；从 step2 起与 no_load_optim=True 分叉",
+        "original.behavior",
+        "第二步开始就偏高：11.811662 对 11.710443，一路偏下去"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.mechanism",
+        "第一次 optimizer.step() 用加载前的旧 FP32 master weights，并把更新后的 master weights 回写模型参数；从 step2 起与 no_load_optim=True 分叉，大规模训练中进一步表现为 OOM。"
+      ],
+      [
+        7,
+        9,
+        "检测",
+        "mitigation.detect",
+        "同种子同数据跑 no_load_optim=True/False 两步 A/B，比较第一次 optimizer update 前后的 model/master weights"
+      ],
+      [
+        7,
+        10,
+        "规避",
+        "original.behavior",
+        "第二步开始就偏高：11.811662 对 11.710443，一路偏下去，看起来像学习率或数据顺序问题；把 no_load_optim 改成 True 反而正常。"
+      ]
+    ],
+    "limit": "适用于 PyNative Trainer 使用带 FP32 主权重的 AdamW/Muon 从 HF safetensors 起训。首次误回写的共同前提是主权重按随机参数预建、HF 不含且未加载优化器状态、False 配置跳过刷新。单机 8 卡 910B2 使用部分 HF 权重做 A/B，原场景为 256 卡完整 HF 权重，未说明 OOM 的中间机制。native 完整续训未出现该问题，native 优化器状态缺失或不完整不在方案范围内。分支 fix/hf-checkpoint-master-weight-sync 建议由 loader 返回是否实际加载优化器状态，全部本地 chunk 加载完后仅在未加载优化器状态时刷新一次 FP32 主权重，编目时未核实合入。"
+  }
+}

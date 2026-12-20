@@ -1,0 +1,107 @@
+{
+  "id": "INF-1905",
+  "sha256": "0c6df1c5b6ccc16cbe74900785d2d06aff4c82742eaaaf4d603e54c829c83fde",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1905",
+    "nodes": [
+      [
+        "config",
+        "PyNative 静态 batch 且 accum>1"
+      ],
+      [
+        "batch",
+        "推导 epoch 数时混用步数单位且漏乘 accum"
+      ],
+      [
+        "batch",
+        "迭代器容量仅为实际所需的 1/accum"
+      ],
+      [
+        "resume",
+        "续训 reset_step ≥ 迭代器容量时快进被拒"
+      ],
+      [
+        "batch",
+        "不续训长跑时迭代器提前耗尽并重建"
+      ],
+      [
+        "batch",
+        "fresh 与 resumed 训练的数据位置不一致"
+      ],
+      [
+        "metric",
+        "两种训练的 loss 曲线分叉"
+      ],
+      [
+        "gate",
+        "核对 num_epochs ≥ steps×accum/epoch_step"
+      ],
+      [
+        "gate",
+        "比对报错 step 与 dataset_size*num_epochs"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "PyNative + 静态 batch + num_accumulation_steps>1",
+        "cause.behavior",
+        "静态 batch 分支用 training.steps // train_epoch_step 相除，前者是 optimizer step、后者是 micro-batch，漏乘 num_accumulation_steps"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "两者直接相除等价于假设 1 step == 1 micro-batch，容量比实际需要小 accum 倍。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "从 global_step=153792 恢复时 _load_checkpoint 算出 skip_micros=307584，而 train_num_epochs=300000//59616=5、容量 59616×5=298080，add_skip_pass 校验 reset_step < dataset_size*num_epochs 失败并抛 RuntimeError"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "即使不续训，迭代器容量只有实际所需的 1/accum，跑到约 dataset_size×num_epochs/accum 步就提前耗尽并触发重建，"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "数据流重启使 fresh 与 resumed 训练的数据位置不一致（数据位置由 trainer 的 consumed_samples 驱动，不是迭代器内部偏移）。"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "不续训的长跑训练则会在中途悄悄重建数据迭代器，数据和恢复训练时的位置对不上，两边 loss 曲线会分叉。"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "accum>1 时核对 create_dict_iterator 的 num_epochs 是否 ≥ steps×accum/epoch_step"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "续训失败时比对 add_skip_pass 报的 step 与 dataset_size*num_epochs"
+      ]
+    ],
+    "limit": "续训拒绝条件为 reset_step ≥ dataset_size*num_epochs。动态 batch 分支已乘 max_accum 并额外留一个 epoch。issue 建议静态分支按 num_accumulation_steps 倍数计算 micro-batch 容量并额外留一个 epoch；编目时 issue 已关闭，未见关联 PR，未核实修复是否合入。"
+  }
+}

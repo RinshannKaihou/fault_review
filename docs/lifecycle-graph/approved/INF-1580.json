@@ -1,0 +1,111 @@
+{
+  "id": "INF-1580",
+  "sha256": "299773e6c0f5667629c40ac0c397da363d39e712d322f5a6158fff273bdcceb0",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1580",
+    "nodes": [
+      [
+        "kernel",
+        "K>1024 触发 S2 分块合并"
+      ],
+      [
+        "kernel",
+        "D=64/N=16/M=128、scale=1.0、|输入|≥5"
+      ],
+      [
+        "kernel",
+        "块间行内 max 差作为 exp 参数易超约 88.7"
+      ],
+      [
+        "kernel",
+        "重缩放因子溢出为 +Inf"
+      ],
+      [
+        "kernel",
+        "P 受污染并经 bmm2 和延迟除法传至 attentionOut"
+      ],
+      [
+        "metric",
+        "4 例 NPU 对 golden 最大相对误差 132890~673722"
+      ],
+      [
+        "gate",
+        "双标杆误差比例超阈几十到几万倍"
+      ],
+      [
+        "gate",
+        "max/sum 通过，单看统计量漏检"
+      ],
+      [
+        "gate",
+        "dump 块间 max 差与重缩放因子并检查 exp 参数"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "cause.behavior",
+        "K>1024 分块重缩放中，D=64/N=16/M=128、scale=1.0、|输入|≥5 且 fp16/bf16 时，两块行内 max 差极易超 ln(FLT_MAX)≈88.7",
+        "original.mechanism",
+        "后续块以更新模式调 SoftmaxFlashV2 做块间合并，用 exp(max_old-max_new) 重缩放已累计概率与 sum"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "cause.behavior",
+        "K>1024 分块重缩放中，D=64/N=16/M=128、scale=1.0、|输入|≥5 且 fp16/bf16 时，两块行内 max 差极易超 ln(FLT_MAX)≈88.7"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "两块行内 max 之差极易超过 ln(FLT_MAX)≈88.7，重缩放因子溢出为 +Inf"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "重缩放因子溢出为 +Inf，污染 P 并经 bmm2 与延迟除法 Bmm2ResultDiv 传到 attentionOut"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "污染 P 并经 bmm2 与延迟除法 Bmm2ResultDiv 传到 attentionOut",
+        "effect.detail",
+        "K=2048/D=64/N=16/M=128/scale=1.0、|输入|≥5 的 4 例 fp16/bf16 attentionOut NPU 对 golden 最大相对误差 132890~673722"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "attention 输出数值严重偏离：与朴素 softmax 标杆的相对误差在 1e5 量级，双标杆误差比例超阈值几十到几万倍，fp16 与 bf16 都一样错。"
+      ],
+      [
+        4,
+        7,
+        "表现",
+        "original.mechanism",
+        "失败全部在主输出 attentionOut，softmaxMax/softmaxSum 通过（误差比例 3.3e-5~1.3e-3）。",
+        "original.behavior",
+        "softmax 的 max/sum 统计量却是对的，所以只看统计量发现不了"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "K∈(1024,2048]、D=64、N=16、M=128、scale=1.0、|输入|≥5 的网格用例；dump 块间 max 差与重缩放因子，确认 exp 参数是否超 88.7"
+      ]
+    ],
+    "limit": "分块与所列形状、缩放、输入幅度及 fp16/bf16 为共同触发条件。实测失败仅 K=2048、B=H=1、bool 全 0 mask 的 4 例，fp16 与 bf16 各两例；分别改为 D=32、M=256、N=32 或 K≤1024 的对照通过。编目时 issue 已关闭，正文未附修复 PR，修复状态待定；对块间 exp(max_old-max_new) 做 clamp 或改 log-domain 合并仅为未验证建议。"
+  }
+}

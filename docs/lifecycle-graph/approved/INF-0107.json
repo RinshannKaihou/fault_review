@@ -1,0 +1,67 @@
+{
+  "id": "INF-0107",
+  "sha256": "f491bdfe94f43274977cc3d1d07d1c2d77fc093dcf7b9299ff710f5050040098",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0107",
+    "nodes": [
+      [
+        "kernel",
+        "N300/P300 上 pow_bw 接收负底数与非零偶数指数"
+      ],
+      [
+        "kernel",
+        "pow_bw 反向采用复合 log 且未特判负底数"
+      ],
+      [
+        "kernel",
+        "负底数 log(a) 产生 NaN"
+      ],
+      [
+        "grad",
+        "NaN 经 bf16 打包使梯度静默变为 +inf"
+      ],
+      [
+        "grad",
+        "依赖异常梯度的下游量被污染"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "Tenstorrent N300/P300；`ttnn.pow_bw` + 任意负底数 + 非零偶数 exponent（纯软件 API 层可触发）",
+        "original.mechanism",
+        "负底数 `log(a)` 产生 NaN"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "pow_bw 的 backward 以 exp(exponent·log(a)) 类复合公式实现，未特判负底数：负底数 log(a) 产生 NaN"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "负底数 `log(a)` 产生 NaN，随后在 bf16 打包中坍缩为 `+inf`（位型 0x7F80）",
+        "original.behavior",
+        "无 crash、无 NaN 上抛——梯度张量中所有负底数位置静默变为 +inf"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "梯度张量中所有负底数位置静默变为 +inf，下游任何依赖该梯度的量被污染（训练/微调发散或被裁剪出系统性偏差）",
+        "effect.detail",
+        "exponent=2.0 时全部 32,639 个负有限 bf16 底数的梯度返回 +inf（正确值 2a 有限），与幅值无关；正底数精确，N300/P300 逐位一致；下游依赖该梯度的训练被污染。"
+      ]
+    ],
+    "limit": "负底数输入与复合公式是共同前提；全扫仅覆盖 exponent=2.0 和 N300/P300，其他非零偶数指数及训练发散或裁剪偏差未独立复现，未定位到具体优化器更新环节，检测与修复仍待定。"
+  }
+}

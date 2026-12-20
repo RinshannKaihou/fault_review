@@ -1,0 +1,89 @@
+{
+  "id": "INF-2367",
+  "sha256": "620b9bcd0be32105411f94f098d16bf5a20813d971c810322279bd9ab06e957f",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2367",
+    "nodes": [
+      [
+        "config",
+        "混合GDN（align）+MTP非零偏移+异步调度+消费端连接器且KV承压"
+      ],
+      [
+        "schedule",
+        "请求暂停未被抢占，移出InputBatch时删除prev映射"
+      ],
+      [
+        "kv",
+        "仅按批次行号暂存的accepted计数在请求恢复时缺省发布为1"
+      ],
+      [
+        "forward",
+        "下次前向读取槽0的过期状态并污染递推"
+      ],
+      [
+        "output",
+        "生成静默污染成复读环或乱码"
+      ],
+      [
+        "metric",
+        "受影响配置下GPQA-diamond准确率从83–88降至64–72"
+      ],
+      [
+        "metric",
+        "同步记录核对计数误发，内核探针验证状态对输出的影响"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "四条件缺一即不触发：hybrid GDN（mamba align）、MTP（accepted 产生非零偏移）、async 调度（武装 defer_block_free）、consumer connector + KV 压力（请求被暂停而非抢占）",
+        "original.mechanism",
+        "KV 池压力下分配失败且抢占 victim 在飞时，defer_block_free guard（任何 is_kv_consumer 角色 connector 都武装，零 I/O connector 即可复现）让 scheduler 直接退出调度而不抢占；未调度请求保持 RUNNING 但被移出常驻 InputBatch，InputBatch.remove_request 同时删掉 prev_req_id_to_index 条目。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "accepted 计数只存在按 batch 行号索引的临时量里，被暂停的请求移出 InputBatch 时删掉 prev 映射，回来时缺省发布为 1",
+        "original.mechanism",
+        "未调度请求保持 RUNNING 但被移出常驻 InputBatch，InputBatch.remove_request 同时删掉 prev_req_id_to_index 条目。请求回来落新行→计数发布为 1"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "请求回来落新行→计数发布为 1；而它的 mamba 块和 mamba_state_idx 活过暂停→真状态仍在槽 k−1→下次 forward 读槽 0（缺至多 num_spec 个已接受 token 的旧状态），错误状态进入递推并被下一次 precopy 归并洗白成基线"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "混合 GDN + MTP + async 调度下被暂停请求的 recurrent 状态地址（accepted-1）丢失，下次 forward 读过期状态槽，生成被静默污染成复读环/乱码"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "下次 forward 读过期状态槽，生成被静默污染成复读环/乱码；GPQA 从 83-88 掉到 64-72",
+        "original.behavior",
+        "受影响配置 GPQA-diamond 准确率从干净区间 83–88 掉到 64–72。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "报告者有同步现场记录（defer=true、sched_seq>processed_seq、pending D2H 值 2/4 被发布成 1）与真实 FLA GDN 内核因果探针（计数 3→输出 0.375、计数 1→0.125、拷回正确状态恢复 0.375）"
+      ]
+    ],
+    "limit": "结论限于文中四项条件共同成立的 vllm-ascend 0.30.0 复现场景。MTP 接受率不是可靠检测信号。按请求 ID 保存计数的修复建议及 A/B 改善仅为报告者自述，编目时尚未提 PR，未证实已合入。"
+  }
+}

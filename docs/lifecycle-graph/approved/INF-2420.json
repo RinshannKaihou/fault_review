@@ -1,0 +1,131 @@
+{
+  "id": "INF-2420",
+  "sha256": "07c5648259f5fbf1af1c406fecc7e898d64c22d47ab307123a0b0e81d6cc4e37",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2420",
+    "nodes": [
+      [
+        "kernel",
+        "torch.histc 在 min==max 时自推范围"
+      ],
+      [
+        "kernel",
+        "适配层 aminmax 后按 double 裸 ±1 展开"
+      ],
+      [
+        "kernel",
+        "fp32 |m|≥2^24 时展开端点舍入坍缩"
+      ],
+      [
+        "kernel",
+        "m=2^24 时范围宽度缩为 1，越界索引被截到末箱"
+      ],
+      [
+        "kernel",
+        "bins=4、min=max=0 时 5 个 2^24 全落 bin3"
+      ],
+      [
+        "kernel",
+        "|m|≥2^25 时两端均坍缩"
+      ],
+      [
+        "kernel",
+        "旧内核计算 0/0 后错分到 bin0"
+      ],
+      [
+        "kernel",
+        "适配层将标量统一转 double payload 回传"
+      ],
+      [
+        "kernel",
+        "int64 输入遇 >2^53 的 Python int 标量丢精度"
+      ],
+      [
+        "kernel",
+        "2^53+1 坍缩为 2^53，直方图全 0"
+      ],
+      [
+        "gate",
+        "构造 min==max 大值输入与 CPU histc 对拍"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "histc_check_and_get_min_max 在 min==max 时自行 aminmax 后按 double 裸 ±1 展开再调 aclnnHistc"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "(1) 展开结果经 x dtype tensor 舍入时坍缩：fp32 |m|≥2^24 时 [m-1,m+1] 舍入为 [m-1,m]（width=1）不等宽 range"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "fp32 |m|≥2^24 时 [m-1,m+1] 舍入为 [m-1,m]（width=1）不等宽 range，kernel idx 越界 clamp 到末 bin——torch.histc(full((5,),2.0**24),bins=4,min=0,max=0) 输出 [0,0,0,5]"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "kernel idx 越界 clamp 到末 bin——torch.histc(full((5,),2.0**24),bins=4,min=0,max=0) 输出 [0,0,0,5]，CPU 正确 [0,5,0,0]"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.mechanism",
+        "|m|≥2^25 时两端均坍缩，旧 kernel 0/0→bin0 静默错分。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "|m|≥2^25 时两端均坍缩，旧 kernel 0/0→bin0 静默错分。"
+      ],
+      [
+        0,
+        7,
+        "触发",
+        "cause.behavior",
+        "标量一律转 double payload 回传，int64 遇 >2^53 丢精度",
+        "original.trigger_surface",
+        "torch_npu 2.13.0.rc1 / op-plugin；torch.histc min==max；fp32 |m|≥2^24 或 int64 标量 >2^53"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "标量一律转 double payload 回传：int64 输入遇 >2^53 的 Python int 标量丢精度"
+      ],
+      [
+        8,
+        9,
+        "表现",
+        "original.mechanism",
+        "int64 输入遇 >2^53 的 Python int 标量丢精度（2^53+1 坍缩 2^53，输出全 0）"
+      ],
+      [
+        4,
+        10,
+        "检测",
+        "mitigation.detect",
+        "与 CPU histc 对拍（min==max+大值构造一查即中）",
+        "original.mechanism",
+        "torch.histc(full((5,),2.0**24),bins=4,min=0,max=0) 输出 [0,0,0,5]，CPU 正确 [0,5,0,0]"
+      ]
+    ],
+    "limit": "实测环境为 Ascend950PR、torch 2.13.0+cpu、torch_npu 2.13.0.rc1、CANN 9.3.0 weekly。bin3 仅对应上述四分箱实验，CPU 与直调 aclnnHistc 均正确落入 bin1。编目时 MR !6182 仍 open，配套 CANN 侧 ops-math#1916 状态未核实，不能视为已修复。"
+  }
+}

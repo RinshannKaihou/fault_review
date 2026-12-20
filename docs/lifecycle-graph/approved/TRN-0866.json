@@ -1,0 +1,74 @@
+{
+  "id": "TRN-0866",
+  "sha256": "b5a6ef41ced7c073e7a21300132851a239e44b5a44d05c968bc616e5bf4c32a3",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "TRN-0866",
+    "nodes": [
+      [
+        "config",
+        "同进程多引擎且一个 autocast fp16"
+      ],
+      [
+        "runtime",
+        "autocast 状态写入进程级全局"
+      ],
+      [
+        "optim",
+        "后续 ZeRO 引擎误挂 65536 GradScaler"
+      ],
+      [
+        "loss",
+        "backward 损失被静默乘 65536"
+      ],
+      [
+        "grad",
+        "fp32/bf16 梯度裁剪按缩放后范数"
+      ],
+      [
+        "runtime",
+        "反向创建时通信 dtype 动态翻转"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "进程级全局存状态；一个引擎以torch_autocast enabled、dtype=float16初始化后，后续同进程ZeRO-1/2/3引擎无条件实例化torch.amp.GradScaler(init_scale=65536.0)。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "进程级全局存状态；一个引擎以torch_autocast enabled、dtype=float16初始化后，后续同进程ZeRO-1/2/3引擎无条件实例化torch.amp.GradScaler(init_scale=65536.0)。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "后面每个 ZeRO-1/2/3 引擎都会悄悄带上 65536 的 GradScaler：loss 在 backward 被放大、梯度裁剪按缩放后的范数走"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "也实例化 torch_autocast_gradscaler = torch.amp.GradScaler(init_scale=65536.0)，needs_scaler() 返回 True；这些引擎的 loss 在 backward 被静默乘 65536，绕过原生 fp16 的 self.loss_scaler，并让 fp32/bf16 的梯度裁剪按缩放后范数执行"
+      ],
+      [
+        0,
+        5,
+        "触发",
+        "original.mechanism",
+        "反向顺序（先建非 autocast 引擎、后建 autocast 引擎）时，base_optimizer.get_param_comm_dtype(param) 会从 self.communication_data_type 动态翻转为 param.dtype。",
+        "original.trigger_surface",
+        "DeepSpeed master f9c9418ed；同一进程内多引擎，其中一个 torch_autocast.enabled=true、dtype=float16，其余 ZeRO-1/2/3 引擎 fp32/bf16/原生 fp16"
+      ]
+    ],
+    "limit": "仅在所述 master、torch 与 CPU/Gloo 复现上有记录；报告者称仍在复现且未见 PR，不能视为已修复，反向顺序的 dtype 翻转未证明进一步训练后果。"
+  }
+}

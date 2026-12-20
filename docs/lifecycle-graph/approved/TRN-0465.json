@@ -1,0 +1,98 @@
+{
+  "id": "TRN-0465",
+  "sha256": "34a1c246d48341580e933af16f37bcd4e06c278b3e2796eedaf2c4ff9681d522",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0465",
+    "nodes": [
+      [
+        "policy",
+        "num_iterations>1 复用生成序列与旧 logprob"
+      ],
+      [
+        "loss",
+        "正优势长序列 log-ratio 增量和超过约 88 nats"
+      ],
+      [
+        "loss",
+        "RLOO 序列 log-ratio 求和后先 exp 再 clamp"
+      ],
+      [
+        "loss",
+        "FP32 exp 溢出为 inf 后才裁剪"
+      ],
+      [
+        "grad",
+        "loss 有限但反传产生 NaN 梯度"
+      ],
+      [
+        "optim",
+        "NaN 梯度污染整批更新"
+      ],
+      [
+        "gate",
+        "裁剪前检查序列 log-ratio 是否超过约 88 nats"
+      ],
+      [
+        "gate",
+        "检查反传梯度是否为 NaN"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "RLOOTrainer 在 num_iterations>1（completion 与旧 logprob 复用）时，正 advantage completion 的求和 log-prob 增量若超出 FP32 指数域，损失先对序列 log-ratio 求和取 exp 再 clamp（rloo_trainer.py:1867-1879 求和→指数→裁剪），exp 溢出为 inf，裁剪在 inf 之后执行"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.mechanism",
+        "正 advantage completion 的求和 log-prob 增量若超出 FP32 指数域，损失先对序列 log-ratio 求和取 exp 再 clamp（rloo_trainer.py:1867-1879 求和→指数→裁剪），exp 溢出为 inf，裁剪在 inf 之后执行",
+        "original.behavior",
+        "若某条正 advantage 的长 completion 在两次迭代间整体 log-prob 提升过大（序列和超过 ~88 nats）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "损失先对序列 log-ratio 求和取 exp 再 clamp（rloo_trainer.py:1867-1879 求和→指数→裁剪），exp 溢出为 inf，裁剪在 inf 之后执行"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "exp 溢出为 inf，裁剪在 inf 之后执行，反传产生 NaN 梯度，而该 completion 本已越过上裁剪界、正确梯度贡献应为零",
+        "original.mechanism",
+        "首步梯度有限且 LM-head 梯度非零，第二步（复用后）loss 有限但梯度 NaN。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "该步 loss 数值看起来完全正常，但 backward 出来的梯度是 NaN 并污染整批更新"
+      ],
+      [
+        1,
+        6,
+        "检测",
+        "mitigation.detect",
+        "clip 前检查序列 log-ratio 上界（>~88 for fp32 exp）"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "original.behavior",
+        "但 backward 出来的梯度是 NaN 并污染整批更新；不崩、无报错，只有检查梯度才会发现。"
+      ]
+    ],
+    "limit": "本条故障的共同条件为跨迭代复用 completion 与旧 logprob、正优势长序列增量和超出 FP32 指数域及先 exp 后 clamp。真实 tiny Llama 在每 token logprob 增量约 0.02 nats 时第二步复现。默认 num_iterations=1 不触发，无 8192 特殊边界。编目时 issue 仍开放，先 clamp log-ratio 再 exp 仅为建议，未证实合入。"
+  }
+}

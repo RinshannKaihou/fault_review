@@ -1,0 +1,85 @@
+{
+  "id": "INF-0903",
+  "sha256": "d965767df671f18deb53ff3f16bab7a2e3a5bb6fba48d2db447b8cb15aa699f6",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0903",
+    "nodes": [
+      [
+        "config",
+        "B200 上 high 精度、batch>1 且上下文超过 2048 token"
+      ],
+      [
+        "kernel",
+        "RoPE 角度 fp32 matmul 走 TF32 路径"
+      ],
+      [
+        "kernel",
+        "TF32 的 10 位尾数将位置 2049 截为 2048"
+      ],
+      [
+        "forward",
+        "RoPE 角度误差随位置放大"
+      ],
+      [
+        "output",
+        "长上下文输出静默退化"
+      ],
+      [
+        "config",
+        "局部禁用 RoPE 角度计算的 TF32"
+      ],
+      [
+        "forward",
+        "RoPE 角度计算改用逐元素乘法"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "transformers（4.5x）+ Blackwell（B200/sm_100 已证，其它 arch 可能）+ `set_float32_matmul_precision(\"high\")`（或等效 allow_tf32）+ batch>1 + 上下文 > 2048 token（Llama/Qwen/Mistral 全家共用代码路径）",
+        "original.behavior",
+        "且具 arch 依赖性（B200 触发、A100 不触发）与 batch 依赖性（batch>1 才走 TF32 路径）"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "RoPE 角度用 fp32 matmul（inv_freq @ position_ids），禁用 autocast 不阻止 TF32；精度为 high 时 TF32 的 10 位尾数把大于 2048 的整数位置截断（2049→2048）。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "TF32 截断对连续值是精度损失，对整数 >2048 是**离散跳变**（2049→2048），角度误差随位置放大。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "B200（sm_100）上 set_float32_matmul_precision(\"high\")、batch>1 且上下文超过 2048 token 时 RoPE 角度大错，长上下文输出静默退化；"
+      ],
+      [
+        1,
+        5,
+        "修复",
+        "original.mechanism",
+        "修复二选一：局部 `torch.backends.cuda.matmul.allow_tf32_ctx(False)` 包住角度计算"
+      ],
+      [
+        1,
+        6,
+        "修复",
+        "original.mechanism",
+        "修复二选一：局部 `torch.backends.cuda.matmul.allow_tf32_ctx(False)` 包住角度计算，或改逐元素乘法（`position_ids.T * inv_freq.T`）从根上避开 matmul。"
+      ]
+    ],
+    "limit": "B200（sm_100）已复现，A100 或 batch=1 不触发，其他架构仅属可能。两种替代修复均有验证记录，编目时未记录合入版本。"
+  }
+}

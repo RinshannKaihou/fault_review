@@ -1,0 +1,135 @@
+{
+  "id": "INF-2613",
+  "sha256": "728c6a9a5f88faeef7e024a32244956749bc88b2651326a4e745cb4ce6eef615",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2613",
+    "nodes": [
+      [
+        "kernel",
+        "min_p=0 时 pivot=0，零概率槽被标为合法"
+      ],
+      [
+        "kernel",
+        "curand_uniform() 返回 1.0（u==q）"
+      ],
+      [
+        "kernel",
+        "q 比 S 大几个 FP32 ULP 且 u 落在 (S,q]"
+      ],
+      [
+        "kernel",
+        "逆 CDF 空选后回退到 last_valid_id=d-1"
+      ],
+      [
+        "decode",
+        "采样返回概率严格为零的 id"
+      ],
+      [
+        "decode",
+        "有 padding 时返回越域的词表末尾槽"
+      ],
+      [
+        "decode",
+        "无 padding 时静默返回被 top-k/top-p 排除的 token"
+      ],
+      [
+        "runtime",
+        "启用域校验时拒绝越域 padding 槽并终止服务"
+      ],
+      [
+        "output",
+        "无域校验时继续生成，输出跑偏"
+      ],
+      [
+        "kernel",
+        "4×4096 全零分布返回 [4095×4] 且 valid 全 True"
+      ],
+      [
+        "kernel",
+        "检查零概率槽命中和 valid 并与 min_p>0 对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "默认 min_p=0 时 pivot=0，于是所有零概率槽（被 top-k/top-p 清零的、以及 padded vocab 的槽）都被当作合法候选；逆 CDF 循环在没有任何槽被选中时回退到 last_valid_id，落到 d-1。"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.mechanism",
+        "逆 CDF 循环在没有任何槽被选中时回退到 last_valid_id，落到 d-1。触发条件是 curand_uniform() 恰好返回 1.0（u==q），或第一遍总和 q 比 tile 总和 S 大几个 FP32 ULP 且 u 落在 (S,q]。"
+      ],
+      [
+        2,
+        3,
+        "触发",
+        "original.mechanism",
+        "逆 CDF 循环在没有任何槽被选中时回退到 last_valid_id，落到 d-1。触发条件是 curand_uniform() 恰好返回 1.0（u==q），或第一遍总和 q 比 tile 总和 S 大几个 FP32 ULP 且 u 落在 (S,q]。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "逆 CDF 循环在没有任何槽被选中时回退到 last_valid_id，落到 d-1。",
+        "original.behavior",
+        "在用 min_p 采样（尤其是默认 min_p=0）时，极少数 token 会返回一个概率严格为 0 的 id：有 padded vocab 时是 vocab 末尾的 padding 槽（例如 201023），没有 padding 时是被 top-k/top-p 排除掉的 token。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "极少数 token 会返回一个概率严格为 0 的 id：有 padded vocab 时是 vocab 末尾的 padding 槽（例如 201023），没有 padding 时是被 top-k/top-p 排除掉的 token。",
+        "original.mechanism",
+        "生产环境 unpadded_vocab=200058、padded_vocab=201024，约 537k 生成 token 后返回 201023（padded_vocab-1），被服务运行时的域检查拒绝并终止服务；"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.mechanism",
+        "不 padding 时同一路径静默返回一个被 top-k/top-p 排除的 token。",
+        "original.behavior",
+        "极少数 token 会返回一个概率严格为 0 的 id：有 padded vocab 时是 vocab 末尾的 padding 槽（例如 201023），没有 padding 时是被 top-k/top-p 排除掉的 token。"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.mechanism",
+        "生产环境 unpadded_vocab=200058、padded_vocab=201024，约 537k 生成 token 后返回 201023（padded_vocab-1），被服务运行时的域检查拒绝并终止服务；"
+      ],
+      [
+        4,
+        8,
+        "导致",
+        "original.behavior",
+        "服务端如果做了 token 域校验会突然报错并终止；不做校验则静默采样到非法 token 并继续生成，输出从此跑偏。"
+      ],
+      [
+        3,
+        9,
+        "表现",
+        "original.mechanism",
+        "逆 CDF 循环在没有任何槽被选中时回退到 last_valid_id，落到 d-1。",
+        "original.mechanism",
+        "最小复现：4×4096 全零 probs、min_p=0，修复前返回 [4095,4095,4095,4095] 且 valid 全 True，修复后返回 [0,0,0,0] 且 valid 全 False。"
+      ],
+      [
+        4,
+        10,
+        "检测",
+        "mitigation.detect",
+        "用全零概率分布或 top-k 后仅剩少量候选的分布跑 min_p_sampling_from_probs(min_p=0)，检查返回值是否落在零概率/padded 槽、valid 是否为 True；再与 min_p>0 的正常路径对照。"
+      ]
+    ],
+    "limit": "生产路径需末槽概率为零却被标为合法，并命中两种空选条件之一。无 padding 时被排除的 token 未必越域。记录环境为 nightly-v0.6.18（560d7e296）、CUDA 13.5、RTX 3090/SM86，极小 min_p 的范围未量化，约 537k 生成 token 仅为生产个案。issue 展示全零复现修后返回 [0,0,0,0] 且 valid 全 False，截至 2026-11-26 未核实 PR 合并状态。"
+  }
+}

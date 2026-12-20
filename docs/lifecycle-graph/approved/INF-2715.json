@@ -1,0 +1,85 @@
+{
+  "id": "INF-2715",
+  "sha256": "30ce42ca23989d28b673afd54e7466b0899aa60b843f852fc28d0018f759f88d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2715",
+    "nodes": [
+      [
+        "kv",
+        "最后一块KV未写尾部含NaN或Inf"
+      ],
+      [
+        "kernel",
+        "无效槽分数置-inf仍对整个V块计算p@v"
+      ],
+      [
+        "kv",
+        "block list按16-query组归并"
+      ],
+      [
+        "kernel",
+        "0×NaN使尾部非有限值进入p@v结果"
+      ],
+      [
+        "kernel",
+        "本请求FLEX_ATTENTION输出非有限"
+      ],
+      [
+        "kernel",
+        "同组其他请求的注意力输出可能被污染"
+      ],
+      [
+        "gate",
+        "末块尾部填NaN并对照后端输出是否有限"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "cause.behavior",
+        "flex_attention 的 mask 把 seq_len 之后的 slot 分数置 -inf，但 p@v 仍遍历整个 V block；0×NaN=NaN，最后一块未写槽位里的 NaN/Inf 进入输出。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "mask 把 seq_len 之后的 slot 分数置 -inf，但 p@v 仍遍历整个 V block；0×NaN=NaN，最后一块未写槽位里的 NaN/Inf 进入输出。"
+      ],
+      [
+        2,
+        5,
+        "可能",
+        "original.behavior",
+        "同一个 batch 里其他请求也可能被带崩，因为 block list 按 16 个 query 一组归并，会顺带读它们的尾部。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "用 vLLM 的 FLEX_ATTENTION 后端做推理时，只要有 NaN/Inf 字节落在某个请求最后一块 KV 的未写尾部（复用块残留上一个请求的数据、或别的路径往块里写过非有限值），该请求的输出就会变成 NaN 或 Inf",
+        "original.mechanism",
+        "但它仍对整个 V block 计算 p@v（:135-137），而 0×NaN=NaN，因此尾部 NaN/Inf 字节进入输出。"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.mechanism",
+        "但它仍对整个 V block 计算 p@v（:135-137），而 0×NaN=NaN，因此尾部 NaN/Inf 字节进入输出。block list 又按 16-query 组归并（:780-789），一个 query 会读同组其他请求的尾部，所以连 seq_len 无未写槽的请求也会被污染。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "复用 vLLM _test_backend_correctness，向每请求最后 KV 块的 seq_len 之后填 NaN，分别跑 FLEX_ATTENTION 与 TRITON_ATTN/FLASH_ATTN 对照，检查输出是否 finite。"
+      ]
+    ],
+    "limit": "扩散需未写尾部含NaN/Inf且整个V块参与p@v。跨请求污染还需16-query归并后读到其他请求的异常尾部，自身对齐块边界也可能受影响。记录环境为vLLM main 800c5749fe（main 9bf39207未变）、B200、torch 2.14.0+cu130、Triton 3.8.0。Qwen3-0.6B shape尾部注入NaN时，FLEX_ATTENTION在block 128与16下small_decode/small_prefill/mixed_small均3/3非有限，TRITON_ATTN与FLASH_ATTN仅在block 16下对照为0/6。未验证在线回复阶段。2026-12-04编目时issue仍开放，清零新块或按seq_len裁剪V加载仅为候选方案。"
+  }
+}

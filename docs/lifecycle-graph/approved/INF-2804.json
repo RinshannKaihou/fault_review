@@ -1,0 +1,108 @@
+{
+  "id": "INF-2804",
+  "sha256": "41199b0617ff830aeee4930839d99541df74dbd37ad39443ada3da7acfc36b85",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2804",
+    "nodes": [
+      [
+        "kernel",
+        "310P INT8列切分尾块不足32列"
+      ],
+      [
+        "kernel",
+        "逐行负偏移读UB并泄露内容"
+      ],
+      [
+        "kernel",
+        "尾部打包写入32字节队列致UB越界"
+      ],
+      [
+        "kernel",
+        "输出写目标越过本核切片边界"
+      ],
+      [
+        "kernel",
+        "相邻核列区被覆盖且部分行尾列未写"
+      ],
+      [
+        "kernel",
+        "[33,4994]接口成功但输出损坏566字节"
+      ],
+      [
+        "hardware",
+        "[33,14978]设备侧fault 507035"
+      ],
+      [
+        "kernel",
+        "尾迭代前移补齐32列并重算借用列"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Ascend310P（DAV_M200）+ dst_type=INT8 + 列切分且尾块列数 <32；910B 等其他 SoC 不触发",
+        "original.mechanism",
+        "列切分（blockAxis!=0）且尾块列数不足 32 时，逐行 staging 在 yLen<32 时以负偏移读 outQueueY_ 之前的 UB 内存（内容写入 y，形成信息泄露）"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "Ascend310P（DAV_M200）+ dst_type=INT8 + 列切分且尾块列数 <32；910B 等其他 SoC 不触发",
+        "original.mechanism",
+        "按 dim1 行距的尾部打包循环向仅 32 字节的 outTempQueue_ 写入 totalDim1*dim1 字节，造成 UB 大面积越界写"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "Ascend310P（DAV_M200）+ dst_type=INT8 + 列切分且尾块列数 <32；910B 等其他 SoC 不触发",
+        "original.mechanism",
+        "写目标越过本核切片边界，覆盖相邻核已写入的输出，且尾部多行输出缺失。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "写目标越过本核切片边界，覆盖相邻核已写入的输出，且尾部多行输出缺失。",
+        "original.behavior",
+        "某些行尾列未写、保留哨兵，相邻核负责的列区被别的 UB 内容覆盖"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "使用者在 310P 上跑列切分的 INT8 量化（如 [33,4994] 这类尾列不足 32 的形状）时，接口返回成功，但输出有几十到几百字节损坏",
+        "original.mechanism",
+        "作者实测：910B 嫁接 __DAV_M200__ 编译，[33,4994] 输出损坏 566 字节（首错 row0 col866、30 字节哨兵未写、相邻核列区被 UB 内容覆盖）"
+      ],
+      [
+        2,
+        6,
+        "可能",
+        "original.mechanism",
+        "造成 UB 大面积越界写，可越过 UB 末端引发设备侧 fault",
+        "effect.detail",
+        "[33,14978] 设备侧 fault 507035；910B 路径不受影响"
+      ],
+      [
+        2,
+        7,
+        "修复",
+        "mitigation.fix",
+        "MR https://gitcode.com/cann/ops-nn/merge_requests/15904 （merged）：尾迭代列范围前移补齐 32 列并重算借用列，910B 编译产物不变",
+        "original.mechanism",
+        "修复新增 AscendQuantV2Base::GetTailBorrowLen，尾迭代列范围前移补齐到 32 列，借用列由尾核用与所有权核相同的向量指令重算（逐位一致），形成同值重叠写。"
+      ]
+    ],
+    "limit": "编目记录 MR 已合入。两种形状的实测均为 910B 嫁接 __DAV_M200__ 编译，未说明真实 310P 复现，原生 910B 路径不受影响。未证明 UB 越界写导致跨核输出覆盖，泄露内容的可利用范围也未验证。"
+  }
+}

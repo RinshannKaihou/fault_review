@@ -1,0 +1,87 @@
+{
+  "id": "INF-2148",
+  "sha256": "9476ea67455362a1f9f0a643c32af9fb2b2036eff023c45a236c6055a19168b7",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2148",
+    "nodes": [
+      [
+        "kernel",
+        "fp8 输入、fp32 acc 用 acc += tl.dot(a,b)"
+      ],
+      [
+        "compiler",
+        "sm_89 上将加法折叠为 tl.dot(a,b,acc)"
+      ],
+      [
+        "kernel",
+        "运行和进入 fp8 mma.sync 低精度累加器"
+      ],
+      [
+        "kernel",
+        "长 K 维 GEMM 结果静默偏低"
+      ],
+      [
+        "compiler",
+        "TTIR 中 arith.addf 被移除"
+      ],
+      [
+        "compiler",
+        "检查 TTIR 中 arith.addf 是否被折叠"
+      ],
+      [
+        "compiler",
+        "设 max_num_imprecise_acc=32 阻止折叠"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "Triton 在 sm_89 上把 fp8 输入、fp32 acc 的 acc += tl.dot(a, b) 静默重写为 tl.dot(a, b, acc)"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "sm_89 上 acc += tl.dot(a,b) 被静默重写为 tl.dot(a,b,acc)，运行和放进 fp8 mma.sync 内部低精度累加，而不是保留显式 fp32 add"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "运行和被放进 fp8 mma.sync 的内部累加器，按低精度累加而非用户要求的显式 fp32 加法。",
+        "original.behavior",
+        "在 sm_89（L40S/4090 等）上用 Triton 写 fp8 GEMM 且用 acc += tl.dot(a,b) 累加时，长 K 维结果静默偏低：全 1 输入 K=20000 得 16384（差 18%），随机数据 K=8192 偏差最高 15%。"
+      ],
+      [
+        1,
+        4,
+        "表现",
+        "effect.detail",
+        "TTIR 中 arith.addf 被移除",
+        "original.mechanism",
+        "TTIR 里 arith.addf 的有无可直接观察重写是否发生。"
+      ],
+      [
+        1,
+        5,
+        "检测",
+        "original.mechanism",
+        "TTIR 里 arith.addf 的有无可直接观察重写是否发生。"
+      ],
+      [
+        1,
+        6,
+        "规避",
+        "original.mechanism",
+        "控制组 max_num_imprecise_acc=32 阻止折叠后结果正确"
+      ]
+    ],
+    "limit": "L40S、Triton main 6fe3348e6 实测：fp8 全 1 输入 K=20000（625 个 32 积 tile）期望 20000 实得 16384；[0.5,1.5) 随机数 K=8192 偏差最高 15%。K 越长偏差越大，未证明长 K 是重写的必要条件。Inductor use_fast_accum=False 路径生成同一累加形式。编目时 issue 已关闭，修复状态未核实。"
+  }
+}

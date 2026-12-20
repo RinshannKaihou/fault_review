@@ -1,0 +1,113 @@
+{
+  "id": "INF-1998",
+  "sha256": "ac23d7b0eb8a3d26e24d26945a2437caa7002e42b8f3da1c9e2fbc5b940b53cd",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1998",
+    "nodes": [
+      [
+        "kernel",
+        "910B非regbase下，32B上对齐长度整除tileLength"
+      ],
+      [
+        "kernel",
+        "末块 CopyOut 仍按 tileLength 写出"
+      ],
+      [
+        "kernel",
+        "写出越过本通道 calcLength"
+      ],
+      [
+        "kernel",
+        "多通道时覆盖下一通道开头"
+      ],
+      [
+        "kernel",
+        "写至张量尾后时输出与 mask 哨兵被清零"
+      ],
+      [
+        "quant",
+        "污染尾部随量化参数和 mask 判定传至下游"
+      ],
+      [
+        "runtime",
+        "接口返回 SUCCESS 且无告警"
+      ],
+      [
+        "gate",
+        "单点比对和常规精度测试漏检"
+      ],
+      [
+        "gate",
+        "预填并检查输出与 mask 尾部哨兵"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "op_host tiling 先按 32B 上对齐得到 totalLengthAligned，kernel 的全 tile 循环统一用 CopyOut(..., tileLength)；当 totalLengthAligned 恰好整除 tileLength 时最后一块仍按 tileLength 写出",
+        "original.trigger_surface",
+        "aclnnFakeQuantPerChannelAffineCachemask + 910B 非 regbase + numel 32B 对齐且整除 tileLength"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "当 totalLengthAligned 恰好整除 tileLength 时最后一块仍按 tileLength 写出，越过本通道 calcLength，落到下一通道或张量尾后 pad。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "多通道输入下上一通道会覆盖下一通道开头",
+        "original.mechanism",
+        "越过本通道 calcLength，落到下一通道或张量尾后 pad。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "越过本通道 calcLength，落到下一通道或张量尾后 pad。",
+        "effect.detail",
+        "out[0]=7.0 正确，但尾后 canary 由 123456 变 0.0、mask 由 0xAB 变 0"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.behavior",
+        "输出张量与 mask 的尾部几个元素被写成 0，多通道输入下上一通道会覆盖下一通道开头；单点比对和常规精度跑都看不出来，接口返回 SUCCESS 无告警，被污染的尾部随量化参数、mask 判定继续往下游传。"
+      ],
+      [
+        2,
+        6,
+        "表现",
+        "effect.detail",
+        "尾后 canary 由 123456 变 0.0、mask 由 0xAB 变 0；多通道时污染下一通道，接口仍返回 SUCCESS",
+        "original.behavior",
+        "接口返回 SUCCESS 无告警"
+      ],
+      [
+        2,
+        7,
+        "表现",
+        "original.behavior",
+        "输出张量与 mask 的尾部几个元素被写成 0，多通道输入下上一通道会覆盖下一通道开头；单点比对和常规精度跑都看不出来"
+      ],
+      [
+        2,
+        8,
+        "检测",
+        "mitigation.detect",
+        "输出与 mask 尾部预填 canary（123456 / 0xAB），numel 取 32B 对齐且整除 tileLength 的长度跑 aclnnFakeQuantPerChannelAffineCachemask"
+      ]
+    ],
+    "limit": "复现环境为 Ascend910B3 + CANN 9.1.0-beta.3、ops-nn HEAD e16ef626bb3a 的非 regbase 路径。首元素正确不能排除越界，哨兵检查不能验证下游传播。编目时 issue 已关闭，未见 MR，按剩余长度裁剪 CopyOut 和逐通道封口仅为修复建议。"
+  }
+}

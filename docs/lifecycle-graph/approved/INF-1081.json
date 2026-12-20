@@ -1,0 +1,113 @@
+{
+  "id": "INF-1081",
+  "sha256": "5a68cf0d7d5b8029201f08c536ddcce313f51a462b9c23da37d684f7b1a0e8b6",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1081",
+    "nodes": [
+      [
+        "config",
+        "CPU 推测解码恢复采样开启 --use-fp64-gumbel"
+      ],
+      [
+        "decode",
+        "以 fp64 构造 inv_q 并传递精度开关"
+      ],
+      [
+        "decode",
+        "CPU shim 在 argmax 前将 inv_q 降为 float32"
+      ],
+      [
+        "metric",
+        "开关两侧采样结果逐位相同且无警告"
+      ],
+      [
+        "metric",
+        "近乎平局且差值低于 fp32 eps 时结果发散"
+      ],
+      [
+        "decode",
+        "q≈1e-40 时 inv_q 降转溢出为 inf"
+      ],
+      [
+        "decode",
+        "微概率 token 窃取 argmax"
+      ],
+      [
+        "metric",
+        "CPU 与 GPU Triton 同 draw 采样结果发散"
+      ],
+      [
+        "decode",
+        "CPU 采样分布尾部被截断"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM CPU 后端 + spec decode recovery 采样 + `--use-fp64-gumbel`（config 即触发；秒级无模型复现）",
+        "original.mechanism",
+        "`sample_recovered_tokens` 以 fp64 构造 `inv_q = q.reciprocal()`（`rejection_sampler.py:681-694`）并 thread `USE_FP64_GUMBEL`"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "`sample_recovered_tokens` 以 fp64 构造 `inv_q = q.reciprocal()`（`rejection_sampler.py:681-694`）并 thread `USE_FP64_GUMBEL`；GPU 路径 `tl.constexpr` 选择 fp64 累加器并按原生 dtype 加载，CPU fallback shim 却显式降转。",
+        "cause.behavior",
+        "CPU fallback shim 接受 USE_FP64_GUMBEL 后在 argmax 前把 inv_q 降转为 float32，flag 不生效"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "effect.detail",
+        "CPU 后端 + spec decode recovery 采样 + --use-fp64-gumbel：flag 开关输出逐位相同、无警告；"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.mechanism",
+        "CPU fallback shim 却显式降转。复现无需模型/GPU/服务器（直接调 shim，秒级）：(b1) near-tie below fp32 eps DIVERGES"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "effect.detail",
+        "q≈1e-40 时 inv_q 降转溢出为 inf，微概率 token 窃取 argmax"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "q≈1e-40 时 inv_q 降转溢出为 inf，微概率 token 窃取 argmax",
+        "original.mechanism",
+        "(b2) lower-tail overflow steals argmax DIVERGES"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "effect.detail",
+        "微概率 token 窃取 argmax，与 GPU Triton 内核同 draw 发散"
+      ],
+      [
+        2,
+        8,
+        "导致",
+        "cause.behavior",
+        "CPU fallback shim 接受 USE_FP64_GUMBEL 后在 argmax 前把 inv_q 降转为 float32，flag 不生效",
+        "original.behavior",
+        "无 crash、无警告——**精度保证 flag 是 no-op**：低概率事件采样在 CPU 上系统性缺失（分布尾被截断）"
+      ]
+    ],
+    "limit": "直接调用 CPU shim 即可复现，无需模型、GPU 或服务器。NaN 探针未见异常，关闭开关时与 fp32 参考一致。注释声称按原 dtype 读取，与代码相反。编目时未记录修复。"
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "id": "INF-1375",
+  "sha256": "a6f81c5dd263742d85b6298f83499bc2777dfc60c193c4391e8619cb6ced59d5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1375",
+    "nodes": [
+      [
+        "compiler",
+        "torch_npu 将 r0_numel 注入为编译期常量"
+      ],
+      [
+        "compiler",
+        "融合 softmax 行最大值归约误编译"
+      ],
+      [
+        "forward",
+        "带 attn_mask 的 fp16 SDPA 约97%元素静默出错"
+      ],
+      [
+        "compiler",
+        "移除常量注入并改用运行时 i32 传参"
+      ],
+      [
+        "gate",
+        "逐元素比对编译与 eager 结果"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "torch_npu _inductor/triton_experimental/codegen/triton.py 把归约轴长度 r0_numel 注入为 ASTSource 级编译期常量（本意是 R0_BLOCK==r0_numel 时让编译器证明 r0_mask 恒真、消掉 ttadapter 边界检查），triton-ascend 在该特化下对 fused softmax 的行 max 归约产生错误代码。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.behavior",
+        "torch.compile 下带 attn_mask 的 fp16 SDPA（fused softmax 内核 triton_red_fused__safe_softmax__…）约 97% 元素错、maxdiff 0.0908，确定性复现无报错；eager 正确。",
+        "cause.behavior",
+        "r0_numel 作为 ASTSource 编译期常量烧入时，triton-ascend 对 fused softmax 行 max 归约生成错误代码；同内核同配置仅该常量化差异即数值翻转（常量 96→97% 错，运行时 i32→正确）。"
+      ],
+      [
+        1,
+        3,
+        "规避",
+        "mitigation.fix",
+        "临时规避：torch_npu 侧去掉静态 r-tree numel 常量注入（令 r0_numel 回运行时 i32 传参；实验补丁实测 causal 11919/12288→0、alibi→1/12288，未回写安装树）"
+      ],
+      [
+        2,
+        4,
+        "检测",
+        "mitigation.detect",
+        "torch.compile(fn) vs eager 逐元素比对（报告含 6 行最小复现）"
+      ]
+    ],
+    "limit": "已证实入口为 triton_experimental 后端 torch.compile 下带 attn_mask 的 fp16 SDPA，触发条件为静态 r-numel 特化且 R0_BLOCK==rnumel 的线性化归约。rsplit partial 组合核仅疑似有同型风险。临时补丁未回写安装树，alibi 仍有 1/12288 元素不匹配。编目时编译器侧修复仍 open，尚未定位到具体 pass。"
+  }
+}

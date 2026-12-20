@@ -1,0 +1,102 @@
+{
+  "id": "INF-1613",
+  "sha256": "a702efaefda8ccdbcf440f848f6e0eac63deeeadacc0772808e1e372f935996c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1613",
+    "nodes": [
+      [
+        "kernel",
+        "等长调用（cu_seqlens=None 且 B>1）"
+      ],
+      [
+        "kernel",
+        "i_bh // H 使 batch 下标恒为 0"
+      ],
+      [
+        "kernel",
+        "beta/g_cumsum 转为 [B,H,T] 后偏移少乘 H"
+      ],
+      [
+        "kernel",
+        "多个 batch 写入 batch 0 并互相覆盖"
+      ],
+      [
+        "kernel",
+        "beta/g_cumsum 读到其他 head 的行"
+      ],
+      [
+        "kernel",
+        "返回的 w/u 与参考不符且无报错、无 NaN"
+      ],
+      [
+        "gate",
+        "等长输入与 CUDA/eager 参考逐元素对比"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "sgl-kernel-npu fla wy_fast recompute_w_u 等长分支（cu_seqlens=None）+ B>1；910C 实测",
+        "original.mechanism",
+        "等长分支写成 for i_bh in range(H): i_b, i_h = i_bh // H, i_bh % H，而 i_bh 取值只有 [0,H)，故 i_b 恒为 0"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "sgl-kernel-npu fla wy_fast recompute_w_u 等长分支（cu_seqlens=None）+ B>1；910C 实测",
+        "cause.behavior",
+        "beta/g_cumsum 已是 [B,H,T]，偏移仍按 [B,T,H] 加 bos=i_b*T，少乘 H。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "i_bh 取值只有 [0,H)，故 i_b 恒为 0；kernel 的 launch grid 是 (NT,B)，真正的 batch 下标在 tl.program_id(1)。",
+        "original.behavior",
+        "多个 batch 的结果写到 batch 0 的位置并互相覆盖"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "同函数 recompute_w_u_fwd_npu 在调用前把 beta、g_cumsum 转置成 [B,H,T]（transpose(1,2).contiguous()），但 kernel 内偏移仍是 g + bos + i_h*T_max + global_offs_t 且 bos=i_b*T，按 [B,T,H] 语义算，缺 i_b*H*T_max 这一项。",
+        "original.behavior",
+        "beta/g_cumsum 读到别的 head 的行。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "返回的 w/u 与参考不符但没有任何报错：多个 batch 的结果写到 batch 0 的位置并互相覆盖",
+        "effect.detail",
+        "不报错、无 NaN，只有与参考逐元素比对才可见"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "返回的 w/u 与参考不符但没有任何报错：多个 batch 的结果写到 batch 0 的位置并互相覆盖，beta/g_cumsum 读到别的 head 的行。",
+        "effect.detail",
+        "不报错、无 NaN，只有与参考逐元素比对才可见"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "对 B>1 的等长输入单独跑一份与 CUDA/eager 参考的逐元素对比；varlen 用例覆盖不到这条分支"
+      ]
+    ],
+    "limit": "Ascend 910C 实测。SGLang 服务总传 cu_seqlens，走 packed varlen，不触发该等长分支。编目时 issue 仍 open，补丁未发布，建议改为 i_b=tl.program_id(1)、bos_bh=i_b*H*T_max，并合并 #690 的 i_t=i_t_o 修改，无已合入证据。"
+  }
+}

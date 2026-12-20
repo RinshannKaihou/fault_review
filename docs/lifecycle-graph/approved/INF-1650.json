@@ -1,0 +1,109 @@
+{
+  "id": "INF-1650",
+  "sha256": "ae587539f1aede8006efeaac08c82be8a3d5c6870d6b9cfc51d85f71ad041842",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1650",
+    "nodes": [
+      [
+        "compiler",
+        "GRAPH_MODE 下 softmax 输入为闭包常量"
+      ],
+      [
+        "compiler",
+        "常量折叠用朴素 np.exp 且未减行最大值"
+      ],
+      [
+        "compiler",
+        "大幅值常量使编译期 exp 溢出"
+      ],
+      [
+        "compiler",
+        "Graph(Const) 的 softmax 输出全 NaN"
+      ],
+      [
+        "metric",
+        "仅报溢出和无效除法告警，进程不中断"
+      ],
+      [
+        "metric",
+        "PyNative 与 Graph 传参对照均正确"
+      ],
+      [
+        "forward",
+        "NaN 若继续传播则污染下游计算"
+      ],
+      [
+        "gate",
+        "对比传参与捕获闭包常量的无参 @jit"
+      ],
+      [
+        "compiler",
+        "将闭包常量改为函数入参"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "GRAPH_MODE 下 softmax 的输入是闭包常量（触发 Graph Const 常量折叠）",
+        "cause.behavior",
+        "前端常量折叠对 ops.softmax 用朴素 np.exp 实现且不先减行最大值"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "前端常量折叠对 ops.softmax 用朴素 np.exp 实现且不先减行最大值，大幅值常量输入在编译期 exp 溢出"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "x=[[1000.0,1000.0],[1200.0,1200.0]] float32 时 exp 直接溢出，无参 @ms.jit（输入是闭包常量、走 Graph Const 常量折叠）输出 [[nan,nan],[nan,nan]]"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.mechanism",
+        "同时抛 RuntimeWarning: overflow encountered in exp 与 invalid value encountered in divide",
+        "original.behavior",
+        "日志里只有 numpy 的 overflow/invalid 告警，进程不中断"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "常量 [[1000,1000],[1200,1200]] 上 Graph(Const) 的 softmax 输出全 nan 并报 overflow encountered in exp，PyNative 与 Graph(Arg) 都得 [[0.5,0.5],[0.5,0.5]]。"
+      ],
+      [
+        3,
+        6,
+        "可能",
+        "original.behavior",
+        "定长常量（固定 mask、位置相关权重）参与 softmax 的图会静默算出 nan，再往下传就污染整条链路。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "同一 softmax 表达式分别用入参和无参 @jit（捕获闭包常量）执行并比较；Graph(Const) 出现 nan 或 exp 溢出告警即命中"
+      ],
+      [
+        3,
+        8,
+        "规避",
+        "original.behavior",
+        "输入写成闭包常量而不是函数入参，编译后输出整片变 nan，日志里只有 numpy 的 overflow/invalid 告警，进程不中断；改回传参立刻恢复正常。"
+      ]
+    ],
+    "limit": "复现环境为 CPU、Python 3.12、MindSpore 2.9/2.10，闭包常量为幅值足以使 exp 溢出的 float32 输入。未给出 token 级影响。编目时 issue open，无修复 PR，常量折叠改用先减行最大值的稳定 softmax 仅为建议方向。"
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "id": "INF-1074",
+  "sha256": "89c4f73dd0ece708464496c40bf767ab9344e32a7a24464d0189cee314d66dff",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1074",
+    "nodes": [
+      [
+        "config",
+        "vLLM 分段图推测解码请求 prompt_logprobs"
+      ],
+      [
+        "runtime",
+        "prompt 长度≤capture 限长时走 PIECEWISE"
+      ],
+      [
+        "runtime",
+        "padded GPU drafter 在记账前覆写 target 隐藏态缓冲"
+      ],
+      [
+        "decode",
+        "记账时从被覆写的隐藏态计算 prompt logits"
+      ],
+      [
+        "decode",
+        "prompt_logprobs 误从 draft 模型输出计算"
+      ],
+      [
+        "output",
+        "API 静默返回错误的提示词对数概率"
+      ],
+      [
+        "metric",
+        "隐藏态监控看不见采样后读回损坏"
+      ],
+      [
+        "reference",
+        "对拍 target 独立评分"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + spec decode（padded GPU drafter：MTP/EAGLE 族）+ piecewise CUDA graph + `prompt_logprobs` 请求",
+        "original.mechanism",
+        "≤capture 限长的 prompt（PIECEWISE）损坏，紧邻其上（cudagraph_mode NONE、eager 输出）正确"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "target forward（hidden_states 落在可复用 CUDA graph 输出 buffer）→ sample → padded drafter forward（复用/覆写该 graph 输出 buffer）→ bookkeeping",
+        "cause.behavior",
+        "drafter 在 _bookkeeping_sync() 前运行，复用共享 CUDA graph 内存池，覆写 target hidden_states 所在 buffer，prompt logits 再从中计算"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "padded drafter forward（复用/覆写该 graph 输出 buffer）→ bookkeeping（_get_prompt_logprobs_dict 从已被覆写的 hidden_states 计算 prompt logits）"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "bookkeeping（_get_prompt_logprobs_dict 从已被覆写的 hidden_states 计算 prompt logits）`。全部 CUDA graph 共享一个全局内存池，drafter forward 可回收 target graph 输出背后的内存——prompt logprobs 实际从 **draft 模型输出**算出。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "**无 crash、无 NaN、无日志**——`prompt_logprobs` 数值静默损坏（服务端 API 的对数概率消费方拿到 draft 模型的 logprobs 而非 target 的）"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.behavior",
+        "损坏发生在「采样后读回」路径，隐藏态监控原理上看不见，只有对拍 target 独立评分才能发现。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "original.behavior",
+        "损坏发生在「采样后读回」路径，隐藏态监控原理上看不见，只有对拍 target 独立评分才能发现。"
+      ]
+    ],
+    "limit": "适用于 V1 的 MTP/EAGLE 式 padded GPU drafter。超过 capture 限长时走 eager（cudagraph_mode NONE），提示词对数概率正确。采样在 drafter 之前已消费 logits，故 generation 不受影响。GB10 与 RTX 5880 Ada 均有复现记录。编目时 PR #53520 仍为 open，提议将 bookkeeping 调至 drafter 之前，未确认合入或发布版本。"
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "id": "INF-2747",
+  "sha256": "49647954d8150c57b754ab6137c8ef68a1ffff70c820e6559d27e84c985f3e76",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2747",
+    "nodes": [
+      [
+        "load",
+        "NPU 未量化 bf16 MoE 初始权重转 NZ"
+      ],
+      [
+        "sync",
+        "RL 原地重载写入 ND 字节且保留 NZ 标记"
+      ],
+      [
+        "kernel",
+        "MoE 内核按 NZ 解释 ND 字节"
+      ],
+      [
+        "kernel",
+        "所有专家权重语义错乱"
+      ],
+      [
+        "output",
+        "下一轮 rollout 起输出乱码且无报错"
+      ],
+      [
+        "kernel",
+        "事后重跑格式转换因 NZ 标记早退"
+      ],
+      [
+        "gate",
+        "逐轮核对格式标记与实际字节布局"
+      ],
+      [
+        "gate",
+        "逐轮对照更新前后的生成结果"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "SGLang NPU 后端 + 未量化（quant_method=NONE）bf16 MoE。NPUUnquantMoEMethod.process_weights_after_loading 在初始加载时用 npu_format_cast 把融合专家权重 w13/w2 从 ND 打成硬件 FRACTAL_NZ 布局",
+        "original.behavior",
+        "每轮 rollout 前调用 update_weights_from_tensor 把新权重原地写进已有 storage，但 storage 仍标着 FRACTAL_NZ，kernel 把 ND 字节当 NZ 用"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "重载路径把 checkpoint/HF 的 ND 线性字节直接写进现有 storage，而 storage 的 format 标记仍是 FRACTAL_NZ，MoE kernel 于是按 NZ 解释 ND 字节"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "kernel 把 ND 字节当 NZ 用，所有专家权重语义错乱"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "所有专家权重语义变成垃圾，下一次 rollout 起模型输出乱码。",
+        "original.behavior",
+        "整个过程没有报错，只有逐轮生成质量突然崩掉。"
+      ],
+      [
+        1,
+        5,
+        "导致",
+        "original.mechanism",
+        "事后重跑 process_weights_after_loading 也无效，因为 npu_format_cast 在 format 已是 FRACTAL_NZ 时直接早退（实测 data_ptr 不变）",
+        "cause.behavior",
+        "RL 原地重载按 ND 连续字节覆盖同一 storage，format 标记仍是 NZ，npu_format_cast 同格式早退不回写。"
+      ],
+      [
+        1,
+        6,
+        "检测",
+        "mitigation.detect",
+        "每轮更新后检查权重 format 标记与实际字节布局，或直接跑生成与更新前对照"
+      ],
+      [
+        1,
+        7,
+        "检测",
+        "mitigation.detect",
+        "每轮更新后检查权重 format 标记与实际字节布局，或直接跑生成与更新前对照"
+      ]
+    ],
+    "limit": "初始 NZ 布局与后续 ND 原地覆盖且保留 NZ 标记是共同前提。静态加载、量化 MoE 和 dense 层不受影响。两种逐轮检测方法任选其一。在 8×Ascend NPU + GLM-4.7-Flash 的 slime RL 复现环境中，重载前恢复 ND 标记、更新后重新打包已有验证，原文报告修复后 4 次独立运行 19 个连续 rollout 无损坏。编目时 PR #56550 未核实合入。"
+  }
+}

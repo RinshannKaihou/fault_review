@@ -1,0 +1,107 @@
+{
+  "id": "INF-2125",
+  "sha256": "34ed6b0dd0c8edc514e4306e7e895acf1acd1a5f3d125b34c0e1d83302425705",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2125",
+    "nodes": [
+      [
+        "kernel",
+        "非全零块满足 SFScaleVal*vecMax/6 <= 2^-10"
+      ],
+      [
+        "kernel",
+        "五处量化核守卫检查舍入前的 vecMax"
+      ],
+      [
+        "kernel",
+        "e4m3 舍入使 SFValue 为零"
+      ],
+      [
+        "kernel",
+        "守卫通过并使用舍入后的零值 SFValue 缩放"
+      ],
+      [
+        "kernel",
+        "零值 SFValue 的倒数为 inf"
+      ],
+      [
+        "kernel",
+        "块内零元素乘以 inf 得到 NaN"
+      ],
+      [
+        "kernel",
+        "块内非零元素量化结果为 inf"
+      ],
+      [
+        "kernel",
+        "下游 GEMM 或 norm 传播 NaN"
+      ],
+      [
+        "kernel",
+        "扫描量化输出中的 NaN"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "e4m3 最小正值为 2^-9，块缩放最大值 <= 2^-10 时 SFValue 舍入为精确 0 而守卫（vecMax!=0）通过",
+        "original.mechanism",
+        "核内触发条件 SFScaleVal*vecMax/6 <= 2^-10；"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "5 处块缩放量化站点守卫舍入前 vecMax 却用 fp8 舍入后 SFValue：SFScaleVal*vecMax/6<=2^-10 时 SF 舍为 0 而守卫通过"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "块 SF 先经 fp8 转换舍入，再分支于舍入前的 vecMax 而用舍入后的 SFValue 缩放。e4m3 最小正值为 2^-9，块缩放最大值 <= 2^-10 时 SFValue 舍入为精确 0 而守卫（vecMax!=0）通过"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "SFValue 舍入为精确 0 而守卫（vecMax!=0）通过：reciprocal_approximate_ftz(0)=inf"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "reciprocal_approximate_ftz(0)=inf，块内零元素 0*inf=NaN、非零元素 inf。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "reciprocal_approximate_ftz(0)=inf，块内零元素 0*inf=NaN、非零元素 inf。"
+      ],
+      [
+        5,
+        7,
+        "表现",
+        "original.behavior",
+        "该块输出 NaN（零元素）与 inf（非零元素）；这是标准全局 scale 放置下稀疏/局部激活的正常形态，用户看到的是下游 GEMM/norm 产出 NaN 传播。"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "输出 NaN 扫描（触发窗口确定性）"
+      ]
+    ],
+    "limit": "flashinfer 6a2f2661d 的 nvfp4 平滑量化、DiT LayerNorm nvfp4 量化和 FP4 KV 量化共涉及五处站点。上述阈值适用于 e4m3，全局 scale 将张量最大值顶格放置时，块最大值约为张量最大值的 1/460000。全零块走守卫分支返回 0，不受影响。证据为设备码审查及 CPU torch.float8_e4m3fn 同舍入链复现。建议五处对齐仓内已有的 SFValue!=0 守卫，编目时修复未提交。"
+  }
+}

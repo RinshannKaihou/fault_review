@@ -1,0 +1,105 @@
+{
+  "id": "TRN-0336",
+  "sha256": "817d8ce4bcb4b48dad351d10adc23bfc8714b75dc73eb6a2f118b38c54f92421",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0336",
+    "nodes": [
+      [
+        "config",
+        "开启共享专家 overlap 后将 parallel_mode 置为 None"
+      ],
+      [
+        "runtime",
+        "TERowParallelLinear 忽略 parallel_mode"
+      ],
+      [
+        "runtime",
+        "非序列并行时仍调用 matmul_all_reduce"
+      ],
+      [
+        "runtime",
+        "序列并行时仍调用 matmul_reduce_scatter"
+      ],
+      [
+        "runtime",
+        "与 post_forward_comm 重复归约共享专家输出"
+      ],
+      [
+        "forward",
+        "共享专家输出错误且无报错、无 NaN"
+      ],
+      [
+        "metric",
+        "loss 曲线与基准配置不一致"
+      ],
+      [
+        "gate",
+        "比对开关 overlap 的通信次数及 TP=1 与 TP>1 的共享专家输出"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "按 mcore 约定，shared_experts.py 在 --moe-shared-expert-overlap 时把 linear_fc1/linear_fc2 的 parallel_mode 置为 None（配合 ub_overlap_* 置 False）",
+        "original.mechanism",
+        "但 MindSpeed 的 TERowParallelLinear.forward() 不看 parallel_mode"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "TERowParallelLinear.forward() 不看 parallel_mode：非序列并行场景仍调用 matmul_all_reduce"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "TERowParallelLinear.forward() 不看 parallel_mode：非序列并行场景仍调用 matmul_all_reduce，序列并行场景仍调用 matmul_reduce_scatter"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "非序列并行场景仍调用 matmul_all_reduce，序列并行场景仍调用 matmul_reduce_scatter，于是该层在已经由 post_forward_comm 做通信的前提下又做了一遍 TP 通信，结果被重复归约。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "序列并行场景仍调用 matmul_reduce_scatter，于是该层在已经由 post_forward_comm 做通信的前提下又做了一遍 TP 通信，结果被重复归约。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "实际仍重复 all-reduce/reduce-scatter，共享专家输出被多归约一次导致结果错，无报错。",
+        "original.behavior",
+        "不报错、不 NaN，但共享专家支路的输出与关闭 overlap 的等价配置不一致"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "共享专家支路的输出与关闭 overlap 的等价配置不一致：linear 层在被要求不做 TP 通信（parallel_mode=None）时仍然执行了 all-reduce / reduce-scatter，等于同一份结果被多归约一次。表现为 loss 曲线与基准配置对不上，且只有打开 shared expert overlap 才出现。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "开 moe_shared_expert_overlap 后比对该层的通信次数与关闭 overlap 的等价配置；对比 TP=1 与 TP>1 的共享专家输出。"
+      ]
+    ],
+    "limit": "本条记录限于 core_r0.16.0 上开启共享专家 overlap 的 MoE 训练。parallel_mode=None 时预期仅执行本地矩阵乘法。issue 建议在 forward() 中判断 None 并切换至无 TP 通信路径。编目时 issue 已关闭，正文未给出合入 PR，修复合入情况未核实。"
+  }
+}

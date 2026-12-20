@@ -1,0 +1,83 @@
+{
+  "id": "INF-2864",
+  "sha256": "44d348164f8e7c9d06e9520b7bb19782a3ea6990c6de3393c13f4377d1ba0029",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2864",
+    "nodes": [
+      [
+        "kernel",
+        "交错DRAM权重与L1按宽分片偏置，每核多块"
+      ],
+      [
+        "kernel",
+        "校验放行该多块组合"
+      ],
+      [
+        "kernel",
+        "偏置缓冲区推进后回卷至分片首瓦片"
+      ],
+      [
+        "kernel",
+        "第二输出块误用首块偏置"
+      ],
+      [
+        "kernel",
+        "线性层输出静默偏离"
+      ],
+      [
+        "forward",
+        "多层叠加后模型输出质量下降"
+      ],
+      [
+        "metric",
+        "对照单块并与Torch比对数值"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "在 ttnn.linear 使用 interleaved DRAM 权重 + L1 WIDTH_SHARDED bias 且 per_core_N>out_block_w（每 worker 多输出块）时，validate_mcast_in0_one_output_block_per_worker 只拒绝 in1 L1-sharded 多块不拒绝该对称组合，校验通过后到设备"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "interleaved DRAM 权重 + L1 WIDTH_SHARDED bias 且 per_core_N>out_block_w 时校验缺口放行；BIAS_DFB 每内块推进后回卷，后续输出块套用首块 bias。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "DFB 在 out_block_w 块后回卷到 shard 首 tile，导致 [out_block_w,2*out_block_w) 块套用 [0,out_block_w) 的 bias。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "线性层输出会套错 bias：后面的输出块重复使用前一个块的 bias 片段。数值只是轻微偏离（PCC 0.998、max_diff 3），不报错、不崩溃"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "数值只是轻微偏离（PCC 0.998、max_diff 3），不报错、不崩溃，多层叠加后模型输出质量明显变差"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "用 interleaved DRAM 权重 + L1 WIDTH_SHARDED bias 构造 ttnn.linear，令 per_core_N/out_block_w>1，和 torch matmul+bias 对比 PCC/max_diff；同时覆盖单 block/worker 对照。"
+      ]
+    ],
+    "limit": "限于 mcast_in0=True 的上述组合。单块对照的逐位一致描述与实测 max_diff 0.25 存在差异。记录时 PR 仅提交回归测试，扩展校验拒绝该组合仍为建议。"
+  }
+}

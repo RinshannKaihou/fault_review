@@ -1,0 +1,118 @@
+{
+  "id": "INF-1551",
+  "sha256": "31273529be306c54d340567683ce4bb6050d2bda49c68100b76660d2da3ed1dd",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1551",
+    "nodes": [
+      [
+        "kernel",
+        "bf16 全 RoPE 融合算子的 num_tokens 超过头形状相关阈值"
+      ],
+      [
+        "kernel",
+        "UB tile 逐轮重载且 MTE 传输与标量读取无排序"
+      ],
+      [
+        "kernel",
+        "第二次外层迭代起可能读到上一轮位置"
+      ],
+      [
+        "kernel",
+        "整行各 Q/K 头按错误角度旋转而 V 正常"
+      ],
+      [
+        "metric",
+        "对照 fp32 参考的最大绝对误差达 9.4"
+      ],
+      [
+        "kernel",
+        "同输入六次算子调用的输出互不相同"
+      ],
+      [
+        "output",
+        "长提示词推理出现乱答、重复且同一请求重跑结果不同"
+      ],
+      [
+        "gate",
+        "仅比对 V 或仅检查异常均漏检"
+      ],
+      [
+        "gate",
+        "同输入调用六次比对逐位一致性并检查相对参考的最大绝对误差"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "可能",
+        "original.trigger_surface",
+        "split_qkv_rmsnorm_rope / vllm::qkv_rmsnorm_rope 融合算子 + bf16 + 全 RoPE；num_tokens 超过随 (num_q_heads,num_kv_heads) 变化的阈值即触发",
+        "original.mechanism",
+        "从第二个外层迭代起可能读到上一轮的位置，导致整行 token 的每个 Q/K head 按错误角度旋转；V 不做 RoPE 因此不受影响。竞态需要 iter_num_per_vec>1，而每轮行数由 UB 预算决定，所以形状越大触发阈值越低。"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "x 每个外层迭代重新 load，但标量单元与该次 MTE 传输之间没有排序，从第二个外层迭代起可能读到上一轮的位置"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "从第二个外层迭代起可能读到上一轮的位置，导致整行 token 的每个 Q/K head 按错误角度旋转；V 不做 RoPE 因此不受影响。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "effect.detail",
+        "num_tokens 超过形状相关阈值后 Q/K 每行按错误位置旋转，max|err| 达 9.4（算子自测容差 5e-2），6 次调用结果互不相同；V 不走 RoPE 所以正确。",
+        "original.mechanism",
+        "报告在 bf16、head_dim=128、全 RoPE 下与 fp32 参考对比：num_tokens=257 时 max|err| 8.03/6.84，1024 时 9.36/6.46，容差 5e-2，6/6 次失败且逐次输出不同；num_tokens=1、16 通过。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "Q/K 每行按错误位置旋转，max|err| 达 9.4（算子自测容差 5e-2），6 次调用结果互不相同；V 不走 RoPE 所以正确。"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.behavior",
+        "在同一 serve 里跑 bf16 长 prompt 推理时，输出会随机变味：不是报错，也不是 NaN，而是文本质量下降、乱答、重复，且同一请求重跑结果不同。",
+        "original.behavior",
+        "长 prompt 或高并发打包后才开始出错；因为只有 Q/K 被按错位置旋转，V 正常，所以任何只比对 V 或只看是否有异常的检查都发现不了。"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.behavior",
+        "因为只有 Q/K 被按错位置旋转，V 正常，所以任何只比对 V 或只看是否有异常的检查都发现不了。"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "同输入重复调用 6 次，比对输出是否逐位一致，并与 fp32 RMSNorm+RoPE 参考比 max|err|；(12,1) 形状从 num_tokens=1024 起、(64,4) 从 257 起观察"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "同输入重复调用 6 次，比对输出是否逐位一致，并与 fp32 RMSNorm+RoPE 参考比 max|err|；(12,1) 形状从 num_tokens=1024 起、(64,4) 从 257 起观察"
+      ]
+    ],
+    "limit": "竞态需 iter_num_per_vec>1，且 UB 逐轮重载时 MTE 传输与标量读取无排序。报告在 bf16、head_dim=128、全 RoPE 下观察到 (12,1) 从 num_tokens=1024 起、(64,4) 从 257 起出错，不能推为统一阈值。编目记录显示 main@10b4fb2a9 仍有该缺陷，当时 issue open，未见合并 PR。直接从 global memory 读取 position 标量仅为待验证的修复建议。"
+  }
+}

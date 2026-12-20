@@ -1,0 +1,157 @@
+{
+  "id": "TRN-0939",
+  "sha256": "2b5ec6ce01b29089d12a696502dfd464de5669f010f0809b9367b049b0dc9191",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0939",
+    "nodes": [
+      [
+        "optim",
+        "Megatron-FSDP v2 启用优化器分片"
+      ],
+      [
+        "optim",
+        "state 为空时进入优化器初始化分支"
+      ],
+      [
+        "optim",
+        "为缺梯度参数补零并直接执行 step"
+      ],
+      [
+        "optim",
+        "解耦权重衰减在训练前静默缩小权重"
+      ],
+      [
+        "loss",
+        "恢复后首步 loss 与权重对不上"
+      ],
+      [
+        "optim",
+        "已有 live .grad 被初始化 step 消费后清零"
+      ],
+      [
+        "optim",
+        "部分 state 时初始化提前返回"
+      ],
+      [
+        "optim",
+        "其余参数的优化器状态未初始化"
+      ],
+      [
+        "optim",
+        "混合精度 DCP 加载后相关参数更新缺失或异常"
+      ],
+      [
+        "optim",
+        "step_pre_hook 保存原梯度并改写 grad_dtype"
+      ],
+      [
+        "optim",
+        "pre_hook 或 step 抛异常时未执行 post_hook"
+      ],
+      [
+        "optim",
+        "后续每次 step 均触发 casted_grads 断言"
+      ],
+      [
+        "optim",
+        "参数 grad_dtype 持续停在 fp32"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Megatron-FSDP v2 + fully_shard_optimizer + init_optimizer_state",
+        "original.mechanism",
+        "init_optimizer_state() 在 optimizer.state 为空时给每个缺 grad 的参数造 torch.zeros_like，然后直接 optimizer.step() 与 zero_grad()"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "init_optimizer_state() 在 optimizer.state 为空时给每个缺 grad 的参数造 torch.zeros_like，然后直接 optimizer.step() 与 zero_grad()"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "对 AdamW/SGD/Muon 等，零梯度 step 仍执行解耦 weight decay（p *= 1-lr*weight_decay），在加载 checkpoint 或训练开始前静默改动 main_weight/model_weight。",
+        "original.trigger_surface",
+        "AdamW/SGD/Muon 且 weight_decay>0"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "参数会在没有真正训练步的情况下被 weight decay 悄悄缩小（AdamW wd>0 时最明显），从 checkpoint 恢复后首步 loss 与权重对不上"
+      ],
+      [
+        1,
+        5,
+        "触发",
+        "original.mechanism",
+        "init_optimizer_state() 在 optimizer.state 为空时给每个缺 grad 的参数造 torch.zeros_like，然后直接 optimizer.step() 与 zero_grad()",
+        "original.mechanism",
+        "若参数已有 live .grad，则会被本次 step 消费后清零。"
+      ],
+      [
+        0,
+        6,
+        "触发",
+        "original.trigger_surface",
+        "Megatron-FSDP v2 + fully_shard_optimizer + init_optimizer_state",
+        "original.mechanism",
+        "若 optimizer.state 只有部分参数有条目（新增解冻参数组或 defaultdict 查找留下空 dict），`if optimizer.state: return` 会把其余参数留在未初始化状态"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "若 optimizer.state 只有部分参数有条目（新增解冻参数组或 defaultdict 查找留下空 dict），`if optimizer.state: return` 会把其余参数留在未初始化状态"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.behavior",
+        "部分参数还没有优化器 state，混合精度 DCP 加载后这些参数的更新会缺失或异常。"
+      ],
+      [
+        0,
+        9,
+        "触发",
+        "original.mechanism",
+        "fully_shard_optimizer() 的 step_pre_hook 把原梯度压入 casted_grads 并把参数转成 param.dtype、同时改写 grad_dtype"
+      ],
+      [
+        9,
+        10,
+        "触发",
+        "original.mechanism",
+        "fully_shard_optimizer() 的 step_pre_hook 把原梯度压入 casted_grads 并把参数转成 param.dtype、同时改写 grad_dtype；PyTorch 的 step_post_hook 在 pre_hook 或 optimizer.step() 抛异常时不会执行"
+      ],
+      [
+        10,
+        11,
+        "导致",
+        "original.mechanism",
+        "PyTorch 的 step_post_hook 在 pre_hook 或 optimizer.step() 抛异常时不会执行，之后每次 step 都撞上 assert not casted_grads，参数 grad_dtype 也永久停在 fp32。"
+      ],
+      [
+        10,
+        12,
+        "导致",
+        "original.mechanism",
+        "PyTorch 的 step_post_hook 在 pre_hook 或 optimizer.step() 抛异常时不会执行，之后每次 step 都撞上 assert not casted_grads，参数 grad_dtype 也永久停在 fp32。"
+      ]
+    ],
+    "limit": "复现仅报告于 2×H200。零梯度衰减分支要求 AdamW/SGD/Muon 等且 weight_decay>0。已有 live .grad 被消费清零要求 optimizer.state 为空且初始化实际执行 step，部分 state 时会提前返回。2026-12-15 回访记录显示源 issue 已于 2026-12-14 以 not_planned 关闭，修复尚未落地，临时措施仅为上游建议。"
+  }
+}

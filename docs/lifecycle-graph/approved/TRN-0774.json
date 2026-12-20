@@ -1,0 +1,146 @@
+{
+  "id": "TRN-0774",
+  "sha256": "d1dbd4ac9e60bebabce0dafca3e083ce29ca3bac3bb8b17c4b473b0f04addd17",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0774",
+    "nodes": [
+      [
+        "kernel",
+        "SparseSegmentMean 输入为 FP16 且段长≥2048 行"
+      ],
+      [
+        "kernel",
+        "全 1 输入的 FP16 部分和在约 2048 停止增长"
+      ],
+      [
+        "kernel",
+        "65536 行分列路径的除数溢出为 inf"
+      ],
+      [
+        "kernel",
+        "长段均值偏小且不报错、不产生 NaN"
+      ],
+      [
+        "kernel",
+        "[4096,1] 全 1 单段均值返回 0.5"
+      ],
+      [
+        "kernel",
+        "[65536,256] 全 1 单段分列路径返回 0"
+      ],
+      [
+        "forward",
+        "聚合后的 embedding 整体被压低"
+      ],
+      [
+        "grad",
+        "聚合后的训练梯度整体被压低"
+      ],
+      [
+        "gate",
+        "检查全 1 长单段输出是否恒为 1"
+      ],
+      [
+        "reference",
+        "与 FP64 独立累加参考对拍"
+      ],
+      [
+        "reference",
+        "与 FP32 参考对拍"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "FP16 输入 + 长 segment（≥2048 行，65536 行分列路径溢出）",
+        "original.mechanism",
+        "FP16 只有约 11 位有效位，长段的部分和在 2048 左右就停止增长"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "FP16 输入 + 长 segment（≥2048 行，65536 行分列路径溢出）",
+        "original.mechanism",
+        "分列路径的除数在 65536 时还会溢出为 inf"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "AICPU kernel 用 FP16 累加分段和再除以段长，长段的部分和在 2048 处停止增长",
+        "original.behavior",
+        "段一长输出就开始偏小：4096 个 1 的段均值返回 0.5，65536 行的分列路径直接返回 0；不报错、不产生 NaN"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "分列路径的除数在 65536 时还会溢出为 inf",
+        "original.behavior",
+        "65536 行的分列路径直接返回 0；不报错、不产生 NaN"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.mechanism",
+        "FP16 只有约 11 位有效位，长段的部分和在 2048 左右就停止增长",
+        "original.mechanism",
+        "FLOAT16 输入 [4096,1] 全 1、indices=range(4096)、segment_ids 全 0，Compute 成功却返回 0.5"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.mechanism",
+        "分列路径的除数在 65536 时还会溢出为 inf。实测（Ascend910B2、NpuArch2201、CANN 9.1.0、AICPU GCC7.3.0）：FLOAT16 输入 [4096,1] 全 1、indices=range(4096)、segment_ids 全 0，Compute 成功却返回 0.5；[65536,256] 的分列路径返回 0",
+        "mitigation.detect",
+        "用全常量 1 的长分段输入（4096/65536 行、单段）检查输出是否恒为 1"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "original.behavior",
+        "段一长输出就开始偏小：4096 个 1 的段均值返回 0.5，65536 行的分列路径直接返回 0；不报错、不产生 NaN，只有和 FP32 参考对拍或检查常量输入才发现，聚合后的 embedding 与梯度整体被压低"
+      ],
+      [
+        3,
+        7,
+        "导致",
+        "original.behavior",
+        "段一长输出就开始偏小：4096 个 1 的段均值返回 0.5，65536 行的分列路径直接返回 0；不报错、不产生 NaN，只有和 FP32 参考对拍或检查常量输入才发现，聚合后的 embedding 与梯度整体被压低"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "用全常量 1 的长分段输入（4096/65536 行、单段）检查输出是否恒为 1"
+      ],
+      [
+        3,
+        9,
+        "检测",
+        "mitigation.detect",
+        "用全常量 1 的长分段输入（4096/65536 行、单段）检查输出是否恒为 1；或与 FP64 独立累加参考对拍"
+      ],
+      [
+        3,
+        10,
+        "检测",
+        "original.behavior",
+        "不报错、不产生 NaN，只有和 FP32 参考对拍或检查常量输入才发现"
+      ]
+    ],
+    "limit": "实测限于 Ascend910B2、CANN 9.1.0 的独立自定义 AICPU 夹具，1024 行单段对照返回 1，FP32/DOUBLE 路径正常。具体错误返回值限于所列全 1 单段用例。编目时 issue 为 open，修复提交 781f656aadc9 改用 FLOAT 累加与除法后转回 FP16，修复版夹具 2/2 通过，是否合入发布未核实。仓内两项回归未运行，未覆盖 ACLNN、GE 或框架端到端，训练影响未获端到端验证。"
+  }
+}

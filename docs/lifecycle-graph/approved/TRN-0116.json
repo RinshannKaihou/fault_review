@@ -1,0 +1,122 @@
+{
+  "id": "TRN-0116",
+  "sha256": "6ca81231b9e8392d517dd18a0c8423cc42421c5c0ac09344d56c7db7da3390e5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0116",
+    "nodes": [
+      [
+        "config",
+        "精度感知优化器启用 bf16 梯度缓冲"
+      ],
+      [
+        "grad",
+        "混 dtype 梯度共用一次 multi_tensor 调用"
+      ],
+      [
+        "kernel",
+        "按列表首张量 dtype 派发并读取全部张量"
+      ],
+      [
+        "kernel",
+        "fp32 居首时越界读取 bf16 张量"
+      ],
+      [
+        "runtime",
+        "首次求范数即非法访存崩溃"
+      ],
+      [
+        "kernel",
+        "bf16 居首时按 2 字节读取 fp32 梯度"
+      ],
+      [
+        "grad",
+        "梯度范数与裁剪系数静默错值"
+      ],
+      [
+        "metric",
+        "梯度范数曲线照常打印但数值无意义"
+      ],
+      [
+        "grad",
+        "梯度裁剪保护失效"
+      ],
+      [
+        "config",
+        "设置 grad_reduce_in_fp32=True"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "Megatron `--use-precision-aware-optimizer` + bf16 梯度 buffer（`grad_reduce_in_fp32=False`、`main_grads_dtype=bf16`）下",
+        "cause.behavior",
+        "把 bf16 decoupled_grad 与 keep-in-fp32 参数的 fp32 梯度放进同一 TE multi_tensor launch 求范数/裁剪，kernel 按首张量 dtype 派发读全部张量。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "`get_grad_norm_fp32` / `clip_grad_by_total_norm_fp32` 把两种 dtype 塞进**同一个** TE `multi_tensor` launch——kernel 按**列表首张量**的 dtype 派发、按该元素大小读全部张量"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "kernel 按**列表首张量**的 dtype 派发、按该元素大小读全部张量：fp32 在前时 bf16 张量越界读出 illegal memory access（crash 面）"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "fp32 在前时 bf16 张量越界读出 illegal memory access（crash 面）",
+        "original.behavior",
+        "fp32 梯度排前 → 首 `get_grad_norm_fp32` 即 NCCL illegal memory access（fail-fast，易误诊为通信故障）"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.mechanism",
+        "kernel 按**列表首张量**的 dtype 派发、按该元素大小读全部张量",
+        "effect.detail",
+        "bf16 梯度排前时 fp32 梯度被按 2 字节读，grad norm 与 clip 系数静默错值"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "bf16 梯度排前时 fp32 梯度被按 2 字节读，grad norm 与 clip 系数静默错值"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.behavior",
+        "bf16 梯度排前 → 混 dtype 梯度范数/clip 系数静默错值，grad norm 曲线照常打印但数值无意义，clip 保护面失效。"
+      ],
+      [
+        6,
+        8,
+        "导致",
+        "original.behavior",
+        "bf16 梯度排前 → 混 dtype 梯度范数/clip 系数静默错值，grad norm 曲线照常打印但数值无意义，clip 保护面失效。"
+      ],
+      [
+        1,
+        9,
+        "规避",
+        "original.behavior",
+        "`grad_reduce_in_fp32=True` 可回避但梯度 buffer 翻倍（12.7B 专家桶 +23.6 GiB，H100 80GB PP32 下 OOM）。"
+      ]
+    ],
+    "limit": "复现依赖 TE 与混 dtype 梯度列表，崩溃和静默错值由首张量 dtype 决定。启用 fp32 梯度归约会使梯度缓冲翻倍，12.7B 专家桶增加 23.6 GiB，在 H100 80GB PP32 下 OOM。按 dtype 分组方案已在 DeepSeek-V4-Pro SFT（TP1/PP32/EP8）32/64 节点验证，编目时未证实修复已合入。"
+  }
+}

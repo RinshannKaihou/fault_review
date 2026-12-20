@@ -1,0 +1,78 @@
+{
+  "id": "TRN-0374",
+  "sha256": "82b1ae4f3f7cd6f9aafffdbd57a5c2613d6cd853761fa7a8fdf7284eabd572e2",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0374",
+    "nodes": [
+      [
+        "kernel",
+        "LogitGrad 的 double eps 极小或紧贴 x 边界"
+      ],
+      [
+        "kernel",
+        "eps 比较前被窄化为 float32，发生舍入或下溢"
+      ],
+      [
+        "kernel",
+        "eps=x+ulp32(x)/8 时与 eps==x 同值而非 0"
+      ],
+      [
+        "kernel",
+        "eps=1e-320 与零同效，x=0 时输出 inf 而非 0"
+      ],
+      [
+        "grad",
+        "训练用 logit+eps 稳定数值或设掩码边界时边界梯度静默算错"
+      ],
+      [
+        "gate",
+        "对两档 eps 做 fp64 标杆逐元素比对"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.behavior",
+        "调用 torch.nn.functional.logit 相关梯度（或直接调 aclnnLogitGrad）且 eps 取极小值或紧贴 x 边界时",
+        "cause.behavior",
+        "原型声明 double eps 但实现链路按 float32 承载（static_cast<float>(eps)），eps 与 x 的边界比较在比较前被舍入到 float32，次正规 eps 下溢为 0"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "① x=float32(0.3)、eps=x+ulp32(x)/8（double 下严格大于 x，按公式 x<eps 应输出 0）实测输出 4.76190472，与 eps==x 时逐字节相同，证明 eps 比较前被舍入到 float32；eps=x+ulp32/4、x+3*ulp32/8 同样。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "② eps=1e-320（double 可表示）输出与 eps=0.0 逐字节相同（次正规下溢），eps=1e-45（fp32 非零）正常；x=0、eps=1e-320 时按资料应输出 0、实测 inf。"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.behavior",
+        "训练中如果用 logit+eps 做数值稳定或掩码边界，边界样本的梯度被静默算错，无任何报错；",
+        "cause.behavior",
+        "原型声明 double eps 但实现链路按 float32 承载（static_cast<float>(eps)），eps 与 x 的边界比较在比较前被舍入到 float32，次正规 eps 下溢为 0"
+      ],
+      [
+        1,
+        5,
+        "检测",
+        "mitigation.detect",
+        "对 eps 邻近 x 的边界点做 fp64 标杆对拍（x+ulp32/8 / 1e-320 两档）",
+        "original.mechanism",
+        "环境为 aclnn 两段式直调，判据为第一段返回码 + fp64 标杆逐元素比对。"
+      ]
+    ],
+    "limit": "实测环境为 Atlas A2 910B2 / CANN 9.2.0，采用 aclnn 两段式直调，返回码为 0。边界舍入复现取 x=float32(0.3)，eps=1e-45 正常，常规 eps 如 1e-6 不受影响。编目时 issue 仍开放，修复待定，eps 全程使用 double 或将原型及资料改为 float 仅为建议。"
+  }
+}

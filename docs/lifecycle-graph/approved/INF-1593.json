@@ -1,0 +1,118 @@
+{
+  "id": "INF-1593",
+  "sha256": "ce697233da2df59fa96bc61be5f955f533197a859d8dcd4b307a6c048dc223d1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1593",
+    "nodes": [
+      [
+        "compiler",
+        "SMLA Meta 沿用 int32 稀疏索引类型创建统计输出"
+      ],
+      [
+        "compiler",
+        "FakeTensor 与编译器将两项 FP32 统计量误推为 int32"
+      ],
+      [
+        "compiler",
+        "整网 torch.compile 按 int32 规划后续缓冲区"
+      ],
+      [
+        "kernel",
+        "SMLA 运行期算子写入 FP32 统计量"
+      ],
+      [
+        "runtime",
+        "后续计算按 int32 读取 FP32 统计量"
+      ],
+      [
+        "loss",
+        "辅助损失均值从约 4.58e-4 变为约 -4.51e10"
+      ],
+      [
+        "compiler",
+        "SLIG Meta 将 softmax_out 推为 int32"
+      ],
+      [
+        "gate",
+        "在 meta device 检查 cmp_softmax_l1_norm 类型"
+      ],
+      [
+        "metric",
+        "监测整网辅助损失是否突跳至 1e10 量级"
+      ],
+      [
+        "compiler",
+        "将两项统计量的 Meta 输出类型固定为 torch.float32"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "cause.behavior",
+        "Meta 用 sparse_indices.dtype（int32）创建 ori/cmp_softmax_l1_norm，FakeTensor 与 torch.compile 据此把两个 float32 输出推成 int32。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "在 torchtitan DeepSeek-V4 SMLA 整网 torch.compile 中，编译器按错误的 Meta dtype 规划后续 buffer"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "编译器按错误的 Meta dtype 规划后续 buffer，运行期算子却写 float32，后续计算按 int32 消费这些统计量"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "编译器按错误的 Meta dtype 规划后续 buffer，运行期算子却写 float32，后续计算按 int32 消费这些统计量"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "在 torchtitan DeepSeek-V4 SMLA 整网 torch.compile 中，编译器按错误的 Meta dtype 规划后续 buffer，运行期算子却写 float32，后续计算按 int32 消费这些统计量，dsa_indexer_aux_loss/mean 从约 4.58e-4 变成约 -4.51e10"
+      ],
+      [
+        1,
+        6,
+        "导致",
+        "original.mechanism",
+        "下游 sparse_lightning_indexer_kl_loss_grad 的 Meta 又用 attn_softmax_l1_norm.dtype 创建 softmax_out，继续传播错误 dtype",
+        "original.mechanism",
+        "仅 Meta dispatch 即可复现（不执行 device kernel）：sparse_indices int32 时 SMLA Meta cmp_softmax_l1_norm 打印 int32、SLIG Meta softmax_out 打印 int32。"
+      ],
+      [
+        1,
+        7,
+        "检测",
+        "mitigation.detect",
+        "在 meta device 上调 torch.ops.cann_ops_transformer.sparse_flash_mla_grad，检查 cmp_softmax_l1_norm 的 dtype 是否被推成 int32"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "整网看 aux loss 是否突然跳到 1e10 量级"
+      ],
+      [
+        1,
+        9,
+        "修复",
+        "original.mechanism",
+        "修复 Meta 输出 dtype 为 torch.float32、device kernel 不变后，dsa_indexer_aux_loss/mean=0.000458，eager/compile 单算子对比通过。"
+      ]
+    ],
+    "limit": "整网数值异常见于 torchtitan DeepSeek-V4 SMLA 的 torch.compile 路径，需结合错误的缓冲区类型规划与算子实际写入 FP32 理解；单算子 eager 正常。仅改 Meta 类型已验证恢复，编目时 issue 已关闭，上游合入状态未确认。下游 Meta 显式校验 FP32 契约和补 FakeTensor 单测仍为建议。"
+  }
+}

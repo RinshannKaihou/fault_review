@@ -1,0 +1,157 @@
+{
+  "id": "INF-1543",
+  "sha256": "01374d816d17be5764f0deddf53c7ae2cfba7d3efe9844d3a0d18f560ad231d3",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1543",
+    "nodes": [
+      [
+        "kv",
+        "kvcache 打满"
+      ],
+      [
+        "schedule",
+        "重计算使 DP 内 decode 与长 prefill 并存"
+      ],
+      [
+        "schedule",
+        "其余卡从 decode 长度被 pad 满"
+      ],
+      [
+        "kernel",
+        "FusedMC2 未正确屏蔽 padding token"
+      ],
+      [
+        "forward",
+        "pad 参与 MoE 路由并集中到少数专家"
+      ],
+      [
+        "kernel",
+        "ep0 上 0~9 号专家峰值超 20 万 token，超过上限 65536"
+      ],
+      [
+        "kernel",
+        "融合 dispatch/combine 丢失 token"
+      ],
+      [
+        "forward",
+        "模型推理精度劣化"
+      ],
+      [
+        "output",
+        "服务返回空回复或乱码，不报错、不掉请求"
+      ],
+      [
+        "metric",
+        "逐卡逐专家统计 token 数并对照容量上限"
+      ],
+      [
+        "config",
+        "FusedMoE 设 skip_all_reduce=True 跳过 pad"
+      ],
+      [
+        "config",
+        "放大 max_output_size 至覆盖峰值"
+      ],
+      [
+        "config",
+        "降低 batched_token_num"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "kvcache 打满触发重计算后，所有卡都在 decode 时有一张卡突然转成长 prefill"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "所有卡都在 decode 时有一张卡突然转成长 prefill，其余卡从 decode 长度直接被 pad 满"
+      ],
+      [
+        2,
+        4,
+        "触发",
+        "original.mechanism",
+        "其余卡从 decode 长度直接被 pad 满",
+        "original.mechanism",
+        "FusedMC2 在 pad 场景没有正确屏蔽 padding token：pad 参与 MoE routing 并集中打到少数专家"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "FusedMC2 在 pad 场景没有正确屏蔽 padding token，pad 参与 MoE routing 并集中打到少数专家"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "pad 参与 MoE routing 并集中打到少数专家，进一步触发 fused dispatch/combine 的容量上限",
+        "original.mechanism",
+        "ep0 上 0~9 号专家被选中的 token 峰值超过 20 万，远超 fusedmc2 的 max_output_size（65536）"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "进一步触发 fused dispatch/combine 的容量上限，最终造成 token 丢失和精度劣化。"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.mechanism",
+        "进一步触发 fused dispatch/combine 的容量上限，最终造成 token 丢失和精度劣化。"
+      ],
+      [
+        5,
+        8,
+        "表现",
+        "original.behavior",
+        "服务开始返回空回复或乱码文本，不报错、不掉请求；同时能看到 pad token 数量暴涨、少数专家的路由 token 数远超 fusedmc2 的 max_output_size。"
+      ],
+      [
+        5,
+        9,
+        "检测",
+        "mitigation.detect",
+        "统计每张卡每个专家的实际 token 数并与 fusedmc2 的 max_output_size 比较；观察 kvcache 打满、出现重计算（单卡 decode 突然转长 prefill）时是否超限"
+      ],
+      [
+        4,
+        10,
+        "规避",
+        "mitigation.fix",
+        "报告者的规避手段是 skip_all_reduce=True 在 FusedMoE 场景跳过 pad",
+        "original.mechanism",
+        "4K + 上限 65536 + skip_all_reduce=True 跳过 pad 时 enfore_eager 跑出 gpqa 86.87、无乱码和空回复。"
+      ],
+      [
+        5,
+        11,
+        "规避",
+        "mitigation.fix",
+        "或把 max_output_size 放大到覆盖峰值",
+        "original.behavior",
+        "降低 batched_token_num、放大 max_output_size 或在 FusedMoE 里跳过 pad 后现象消失。"
+      ],
+      [
+        5,
+        12,
+        "规避",
+        "original.behavior",
+        "降低 batched_token_num、放大 max_output_size 或在 FusedMoE 里跳过 pad 后现象消失。"
+      ]
+    ],
+    "limit": "超限峰值来自 Qwen3.5-397B 混部 FULL_DECODE_ONLY + DP8TP2、每卡 32 专家、TOPK=10、batched_token_num=4096 的配置。1K 且上限 13 万时峰值 8 万，仅目视精度正常。gpqa 86.87、无乱码和空回复仅见于 4K、上限 65536、skip_all_reduce=True 且使用 enfore_eager 的对照。编目时 issue 已关闭，正文未给 PR，未证实修复已合入。"
+  }
+}

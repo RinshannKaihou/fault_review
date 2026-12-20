@@ -1,0 +1,98 @@
+{
+  "id": "TRN-0024",
+  "sha256": "1fe6ad296d75b483e86a4326c79a89fb82ea68ef5ebf5f56b46ea373533dec42",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0024",
+    "nodes": [
+      [
+        "config",
+        "同进程先建 bf16 配置再请求 fp32"
+      ],
+      [
+        "config",
+        "TrainingArguments 发布进程级混精变量"
+      ],
+      [
+        "config",
+        "后续实例读回默认值且 bf16=False 无法清除它"
+      ],
+      [
+        "forward",
+        "旧版组合下 fp32 阶段静默继承 bf16 autocast"
+      ],
+      [
+        "metric",
+        "评测、打分或第二阶段误差约 1e-4"
+      ],
+      [
+        "forward",
+        "CI 自管 autocast 跑 bf16，未包装前向跑 fp32"
+      ],
+      [
+        "metric",
+        "两路径 1709/2200 元素失配，最大绝对差 8.1e-4"
+      ],
+      [
+        "config",
+        "transformers v5 显式传参且不再写环境变量"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "effect.detail",
+        "同进程先建 bf16 配置（TRL 默认 bf16=True）后，bf16=False 的 trainer 或 bare Accelerator 静默继承 bf16 autocast"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "`TrainingArguments.__post_init__` 把 mixed precision 作为**进程级环境变量**（`ACCELERATE_MIXED_PRECISION`）发布，并在下一次实例化时把**同一变量读回作默认值**：`bf16=False` 与「未设置」在该路径不可区分——一个 bf16 值**从此无法被后续配置清除**（只能被显式 `fp16=True`/`bf16=True` 覆盖）。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "之后任何 `bf16=False` 的 trainer / bare `Accelerator` 在 transformers<5 + accelerate 旧版（不显式传 `mixed_precision`、回落读环境变量）组合下**静默继承 bf16 autocast**。",
+        "cause.behavior",
+        "下次实例化再读回作默认值，bf16=False 与未设置不可区分；旧版 accelerate 未显式传参时也回落读该变量。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "**显式请求 fp32 的阶段被静默换成 bf16 autocast**：评测/打分/第二阶段拿到的是低精度前向，误差 1e-4 量级、被普遍当作数值噪声。"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.mechanism",
+        "trl CI 实测（维护者 root-cause）：chunked logps 路径自管 autocast 跑 bf16、full-logits 路径（未 `train()`、model 未被 prepare、forward 无 autocast 包装）跑 fp32——同测试两路径精度分叉",
+        "cause.behavior",
+        "下次实例化再读回作默认值，bf16=False 与未设置不可区分；旧版 accelerate 未显式传参时也回落读该变量。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "同测试两路径精度分叉，1709/2200 元素 mismatch、最大绝对差 8.1e-4（bf16 投影舍入、超 fp32 容差两个量级）、逐位确定（非顺序敏感）。"
+      ],
+      [
+        1,
+        7,
+        "修复",
+        "original.mechanism",
+        "transformers v5 显式传参构造 `Accelerator`、不再写环境变量。"
+      ]
+    ],
+    "limit": "静默继承限于同进程先建 bf16 配置、transformers<5 与旧版 accelerate 未显式传 mixed_precision 而回落读环境变量的组合。失配统计仅来自 TRL CI 的 chunked logps 与 full-logits 对照。RL 中 policy/reference 构建路径不同仅可能引发同型不对称。编目时 TRL 已合入测试间恢复环境变量的修复，未覆盖旧版生产工作流；transformers v5 已移除该泄漏机制。"
+  }
+}

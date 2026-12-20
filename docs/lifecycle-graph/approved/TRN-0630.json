@@ -1,0 +1,98 @@
+{
+  "id": "TRN-0630",
+  "sha256": "34e77bb28209de4a178ac35d3b4bfffe2d837889154ff1cfb21189083c8a7b4e",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0630",
+    "nodes": [
+      [
+        "kernel",
+        "aclnnIsInf 的 GM 偏移使用 32 位整数"
+      ],
+      [
+        "kernel",
+        "aclnnIsInf 处理的 fp16 张量元素数超过 2^31"
+      ],
+      [
+        "kernel",
+        "GM 偏移溢出回绕为负"
+      ],
+      [
+        "kernel",
+        "out 尾部未写并保留预填值"
+      ],
+      [
+        "kernel",
+        "同块分配时越界写将正确结果写入只读输入 x"
+      ],
+      [
+        "gate",
+        "尾部预填 0 时训练中的 inf/NaN 健康检查漏报"
+      ],
+      [
+        "kernel",
+        "抽查并对照超大张量的 isinf 与 isfinite 输出"
+      ],
+      [
+        "kernel",
+        "将 x 与 out 同块分配以检测写回 x 区"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "cause.behavior",
+        "kernel GM 偏移用 int32_t/uint32_t 计算，元素数超 2^31 后偏移回绕变负：out 尾部不写（保持预填 0 即全非 inf 错值），且越界写把正确结果写进只读输入 x 区。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "aclnnIsInf、fp16、元素数>2^31（4GB 输入+2GB 输出，A2/A3 HBM 可达）",
+        "original.mechanism",
+        "aclnnIsInf 的 kernel GM 偏移用 int32_t/uint32_t 计算并溢出（元素数>2^31），两个后果同时发生："
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "aclnnIsInf 的 kernel GM 偏移用 int32_t/uint32_t 计算并溢出（元素数>2^31），两个后果同时发生：(1) out 尾部未写——仍为调用方预填值（本复现置 0，即「全非 inf」的错误结果）；"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "输入 x 被越界写坏——int32 偏移变负后落点回到 x 区，把 out 的正确结果写进了输入。",
+        "original.mechanism",
+        "附完整复现脚本（x 与 out 同块分配以检测写回 x 区）。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.behavior",
+        "接口返回成功，但判定结果尾部一大段还是预填的旧值（比如全 0=「没有 inf」，实际上全都是 inf），同时只读的输入张量本身被越界写入污染——同一个 buffer 里的输入数据悄悄变值。训练中用它做 inf/NaN 健康检查会漏报，且输入数据（如 loss/梯度统计张量）被无声改写。"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "超大张量 isinf/isfinite 结果抽查；同族 is_finite.h 已是 uint64 位宽，可对照两算子输出差异定位"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "original.mechanism",
+        "附完整复现脚本（x 与 out 同块分配以检测写回 x 区）。"
+      ]
+    ],
+    "limit": "本次复现为 fp16、x 全 +inf、out 预填 0，x 与 out 同块分配。n=2^31+8192 时 out 错值 7296 个、x 污染 3648 个，两段 rc=0；n=2^31-8192 控制组无错。A2 910B3/CANN 9.2.0 与 A3 910_9362/CANN 9.3.0 复测一致。其他分配布局下的越界写落点未验证，资料未声明元素数上限。编目时 issue open，未见修复 MR。"
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "id": "INF-1657",
+  "sha256": "44663f15a9b0e5f598d815ac4b253549d4ccfb5c26ac6477d27af3fe78ee580d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1657",
+    "nodes": [
+      [
+        "kernel",
+        "self 首维为 0 且 out 非空"
+      ],
+      [
+        "kernel",
+        "aclnnIndex 置 workspaceSize=0 后成功早退"
+      ],
+      [
+        "kernel",
+        "未回填 out，保留原有显存内容"
+      ],
+      [
+        "kernel",
+        "预置 NaN 或 12345.0 后 24/24 元素原样返回"
+      ],
+      [
+        "runtime",
+        "调用方无法从返回值识别未计算并继续传递残留值"
+      ],
+      [
+        "gate",
+        "预置哨兵后读回比对并检查 workspaceSize 是否为 0"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "aclnn_index.cpp:544-549 在 self 空、out 非空时只置 workspaceSize=0 后 return ACLNN_SUCCESS；全文件无 Fill/ViewCopy 回填，输出 GM 不被触碰。",
+        "original.trigger_surface",
+        "aclnnIndex 两段式接口 + self 为空张量（首维 0）+ out 非空"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "该分支只设 workspaceSize=0 后返回，全文件没有任何针对输出的 l0op::Fill / ZerosLike / ViewCopy；workspaceSize=0 即“图里没有算子”，调用方拿到的是 out 的未初始化 GM 残留（NaN 或上次调用的历史数据）。"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.mechanism",
+        "实测：self FLOAT[0,4]、indices INT64[2,3]、out FLOAT[2,3,4]，预置 NaN（aclrtMemset 0xFF）或哨兵 12345.0 后调用，ret=0、workspaceSize=0，24/24 元素保持不变；非空 self 对照 ret=0、workspaceSize=16777728、输出 0..3 正常。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.behavior",
+        "接口返回成功、workspaceSize 为 0，可 out 里一个字节都没被写过：预置 NaN 就原样读到 NaN，预置任意哨兵值就原样读到哨兵值。调用方无法从返回值区分“算完了”和“根本没算”，把未初始化显存当结果继续往下传。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "调用前把 out 预置哨兵值，调用后读回比对；同时看 workspaceSize 是否为 0（为 0 说明图里没有算子）。"
+      ]
+    ],
+    "limit": "实测环境为 Ascend910_93、CANN 9.2.0，代码基线为 ops-nn master（2026-09-29），C 直调 aclnn 两段式接口。24/24 仅对应 self FLOAT[0,4]、indices INT64[2,3]、out FLOAT[2,3,4]；非空 self 对照正常写入且 workspaceSize 非 0。编目时 issue 已关闭，未给修复 PR，Fill 填零后 ViewCopy 回 out 或显式报错拒绝该组合仅为建议，未证实已合入。"
+  }
+}

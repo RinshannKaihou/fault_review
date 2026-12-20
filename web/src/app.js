@@ -425,7 +425,7 @@ async function renderResults(s, seq) {
 }
 
 function emptyPrompt() {
-  const { cases, graphs, detailed, basic, partial, stale } = meta.lifecycle || {};
+  const { cases, detailed, basic, partial, stale } = meta.lifecycle || {};
   return h("div", { class: "browse-prompt" },
     h("p", {}, "选择编目、原因子系统或置信度即可浏览条目。也可以在生命周期图谱中按异常表现筛选案例。"),
     h("div", { style: "display:flex;flex-wrap:wrap;gap:0.6rem" },
@@ -434,9 +434,10 @@ function emptyPrompt() {
       h("button", { type: "button", class: "more", onclick: () => writeState({ ...readState(), view: "map" }, { push: true }) },
         "打开生命周期图谱 →")),
     detailed != null && h("p", { class: "small-note" },
-      `图谱收录 ${cases.toLocaleString()} 条活跃故障，${graphs.toLocaleString()} 条已成图。`,
-      `精细图 ${detailed.toLocaleString()} 条，可逐步核对引文。基础图 ${basic.toLocaleString()} 条，展示编目中的原因与影响。`,
-      `另有 ${partial.toLocaleString()} 条字段不齐，可查原文。`,
+      `图谱收录 ${cases.toLocaleString()} 条活跃故障。`,
+      detailed > 0 && `精细图 ${detailed.toLocaleString()} 条，可逐步核对引文，也可对照基础图查看原因和影响原文。`,
+      basic > 0 && `仅有基础图 ${basic.toLocaleString()} 条，可对照原因和影响原文。`,
+      partial > 0 && `另有 ${partial.toLocaleString()} 条字段不齐，可查原文。`,
       stale > 0 && `原文更新后撤下旧精细图的 ${stale.toLocaleString()} 条已计入基础图或字段不齐。`));
 }
 

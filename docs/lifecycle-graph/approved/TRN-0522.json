@@ -1,0 +1,151 @@
+{
+  "id": "TRN-0522",
+  "sha256": "98aae435d1dda928db11961ad0677ee3ac188f6da08d377da64c7ec3cb119e80",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0522",
+    "nodes": [
+      [
+        "kernel",
+        "310P RC 上 rowTmp<160"
+      ],
+      [
+        "kernel",
+        "host tiling 向上取整越过真实行数"
+      ],
+      [
+        "kernel",
+        "仅激活一核，整个输入塌缩为单个尾块"
+      ],
+      [
+        "kernel",
+        "非 8 倍数尾块走单整块 softmax 路径"
+      ],
+      [
+        "kernel",
+        "col=256、m>144 时 fp16 的 UB 需求超限"
+      ],
+      [
+        "kernel",
+        "softmax 输出被写坏"
+      ],
+      [
+        "kernel",
+        "TopK 产生垃圾专家索引"
+      ],
+      [
+        "forward",
+        "训练时 MoE 专家分派全错"
+      ],
+      [
+        "grad",
+        "训练梯度全错"
+      ],
+      [
+        "decode",
+        "推理首 token 即 EOS"
+      ],
+      [
+        "output",
+        "vLLM+MoE 动态批处理下 GSM8K 约 21% 样本空输出"
+      ],
+      [
+        "gate",
+        "对 row<16*blockNum 且非 8 倍数输入单算子对拍"
+      ],
+      [
+        "metric",
+        "监控 MoE 首 token EOS 率"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "Align 向上取整到 16*blockNum（310P RC 单 SoC GetCoreNumAic()=10 → 160），rowTmp<160（如 156）时取整越过真实行数"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "rowTmp<160（如 156）时取整越过真实行数 → activateCore=CeilDiv(156,160)=1，整个输入塌缩为单个尾块；"
+      ],
+      [
+        2,
+        3,
+        "触发",
+        "original.mechanism",
+        "整个输入塌缩为单个尾块；尾块非 8 倍数走 SoftMaxTilingFunc 单整块路径"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "尾块非 8 倍数走 SoftMaxTilingFunc 单整块路径，UB 需求约 (m+16)*col*fp16*3，col=256、m>144 时超 MAX_UB_SIZE(245760B)"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "col=256、m>144 时超 MAX_UB_SIZE(245760B) → softmax 输出写坏"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "softmax 输出写坏 → TopK 垃圾专家索引 → MoE 路由错乱。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "router 输出垃圾专家索引：训练侧专家分派与梯度全错"
+      ],
+      [
+        6,
+        8,
+        "导致",
+        "original.behavior",
+        "router 输出垃圾专家索引：训练侧专家分派与梯度全错"
+      ],
+      [
+        6,
+        9,
+        "导致",
+        "original.behavior",
+        "router 输出垃圾专家索引：训练侧专家分派与梯度全错，推理侧首 token 即 EOS（GSM8K 21% 空输出）；"
+      ],
+      [
+        9,
+        10,
+        "表现",
+        "original.mechanism",
+        "复现：vLLM+MoE 256 experts GSM8K 动态 batch，约 21% 样本空输出（首 token EOS），空输出样本 input_tokens 100% 落 (144,159] 非 8 倍数；"
+      ],
+      [
+        6,
+        11,
+        "检测",
+        "mitigation.detect",
+        "对 row<16*blockNum 且非 8 倍数输入单算子对拍",
+        "original.mechanism",
+        "单算子 row=156/col=256/fp16 RC 输出 10 行垃圾、EP 逐位正确，kernel sha256 两机型一致、病在 host tiling。"
+      ],
+      [
+        9,
+        12,
+        "检测",
+        "mitigation.detect",
+        "监控 MoE 首 token EOS 率"
+      ]
+    ],
+    "limit": "本条复现窗口为 310P RC 单 SoC、blockNum=10、col=256、row∈[145,159] 且非 8 倍数，单算子复现使用 fp16。EP 机型 blockNum=8 未触发源于分块形状差异，不能据此认定平台免疫。编目时 PR !14811 仍开放，拟增加 310P 尾块 guard 防止 softmax UB 溢出，未证实已合入。"
+  }
+}

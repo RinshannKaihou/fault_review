@@ -1,0 +1,129 @@
+{
+  "id": "INF-0682",
+  "sha256": "0d2b9467a2385e4bebe2c3ead5308889b3bceabfc01ce70687c0ca8eac18e505",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0682",
+    "nodes": [
+      [
+        "kv",
+        "SM120/SM121 启用 NVFP4 KV 与 XQA decode"
+      ],
+      [
+        "kernel",
+        "V scale 无条件按 SM100 4×4 swizzle 写入"
+      ],
+      [
+        "kernel",
+        "XQA 按线性 NHD stride 读取且无 de-swizzle"
+      ],
+      [
+        "kernel",
+        "静默读取错位的 V block scale"
+      ],
+      [
+        "kernel",
+        "反量化 V 值错误"
+      ],
+      [
+        "forward",
+        "attention 输出偏离"
+      ],
+      [
+        "forward",
+        "精度轻微退化至输出明显劣化"
+      ],
+      [
+        "kernel",
+        "逐通道出现系统性偏置"
+      ],
+      [
+        "metric",
+        "检测逐通道量化误差"
+      ],
+      [
+        "reference",
+        "按正确布局重算对照"
+      ],
+      [
+        "metric",
+        "几何距离度量漏检"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "但在 SM120/SM121（RTX 5090）上，NVFP4 KV 路由（FA2 prefill + FlashInfer XQA decode）通过**普通 NHD tensor strides** 消费 scale 张量，XQA CUDA 代码中**没有 V-scale de-swizzle** 步骤"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "reshape_and_cache_nvfp4_kernel 不分架构按 SM100 的 4×4 swizzle 写 V scale，而 SM120 的 XQA decode 按线性 NHD stride 读取、无 de-swizzle。",
+        "original.mechanism",
+        "swizzled producer 接到 linear consumer，所有张量 shape 正确故无 shape check 触发，但实际读到的 V block scale 是错位的。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "XQA CUDA 代码中**没有 V-scale de-swizzle** 步骤——swizzled producer 接到 linear consumer，所有张量 shape 正确故无 shape check 触发，但实际读到的 V block scale 是错位的。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "SM120 上 NVFP4 KV decode 路径（FlashInfer XQA）静默读取错位的 V block scales → 反量化 V 值错误 → attention 输出偏离但通常不崩溃。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "反量化 V 值错误 → attention 输出偏离但通常不崩溃。"
+      ],
+      [
+        5,
+        6,
+        "可能",
+        "original.behavior",
+        "attention 输出偏离但通常不崩溃。偏差程度取决于 V block scale 的 swizzle 模式与 linear 布局的差异在具体 tensor shape 下的叠加效果——可能表现为轻微精度退化到明显输出劣化，无 NaN、无 crash、无 shape error。"
+      ],
+      [
+        3,
+        7,
+        "导致",
+        "original.signature",
+        "V block scale 错位导致系统性 per-channel 偏置"
+      ],
+      [
+        7,
+        8,
+        "检测",
+        "original.signature",
+        "可捕获：statistical 族的逐通道量化误差检测（V block scale 错位导致系统性 per-channel 偏置）"
+      ],
+      [
+        3,
+        9,
+        "检测",
+        "original.signature",
+        "可捕获：statistical 族的逐通道量化误差检测（V block scale 错位导致系统性 per-channel 偏置）；cheap 族的 recompute-oracle（用正确 layout 重算）。"
+      ],
+      [
+        3,
+        10,
+        "表现",
+        "original.signature",
+        "V block scale 错位导致系统性 per-channel 偏置）；cheap 族的 recompute-oracle（用正确 layout 重算）。会漏检：geometric 距离度量（偏置幅度可能不足以推离流形）"
+      ]
+    ],
+    "limit": "仅 SM120/SM121 + NVFP4 KV + FlashInfer XQA decode 路径触发，需相应 GPU 与 FlashInfer 栈复现。SM100 读写布局一致，故不可见。退化程度取决于具体 tensor shape，未报告 NaN、崩溃或形状错误。编目缓解字段均待定，原文提出逐通道量化误差检测和正确布局重算，未提供实际验证结果。修复 PR #50085 无合入证据。"
+  }
+}

@@ -1,0 +1,136 @@
+{
+  "id": "TRN-0503",
+  "sha256": "dad86e25665d4c32f1f8e342f9dc00431dba85faeead987b5e924f98145668fa",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0503",
+    "nodes": [
+      [
+        "kernel",
+        "arch35 BNTrainingUpdateV2 系数预计算"
+      ],
+      [
+        "kernel",
+        "vsqrt 将次正规方差加 epsilon 的结果刷零"
+      ],
+      [
+        "kernel",
+        "vdiv 将次正规商 multiplier 刷零"
+      ],
+      [
+        "kernel",
+        "multiplier 为 +inf、addend 为 NaN"
+      ],
+      [
+        "kernel",
+        "归一化输出 y 全 NaN"
+      ],
+      [
+        "gate",
+        "ttk 报 NaN/Inf mismatch"
+      ],
+      [
+        "forward",
+        "训练中极小方差批次的 NaN 向下游传播"
+      ],
+      [
+        "gate",
+        "ttk kernel 通路以 seed=1234 跑 L0_045"
+      ],
+      [
+        "kernel",
+        "检查 batch_variance 分布是否进入次正规域"
+      ],
+      [
+        "kernel",
+        "已合入的修复关闭 sqrt/div 的 FTZ"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "BNTrainingUpdateV2 的 PrecomputeAffine（fp32 系数预计算 mean→var→sqrt→div→addend）两条指令在次正规域与 IEEE 参考不一致。Sqrt：原生 vsqrt 把次正规 batch_variance+epsilon（FLT_MIN×numRecip≈6.53e-40，epsilon=0）flush 为 0"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "Ascend 950PR/950DT（arch35 实现路径）+ CANN 9.3.0；BNTrainingUpdateV2；次正规 batch_variance+eps 或次正规 multiplier（fp32 约 1e-39 量级）；ttk kernel 通路",
+        "original.mechanism",
+        "Div：原生 vdiv 把次正规商 multiplier（≈1.0e-39~1.5e-40）flush 为 0，y=inf×0+addend=NaN"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "原生 vsqrt 把次正规 batch_variance+epsilon（FLT_MIN×numRecip≈6.53e-40，epsilon=0）flush 为 0，multiplier=scale/0=+inf、addend=offset−inf×mean=NaN"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "multiplier=scale/0=+inf、addend=offset−inf×mean=NaN、y=NaN",
+        "original.behavior",
+        "归一化输出 y 全 NaN 而不是 IEEE 语义的 ±inf/有限值"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "原生 vdiv 把次正规商 multiplier（≈1.0e-39~1.5e-40）flush 为 0，y=inf×0+addend=NaN",
+        "original.behavior",
+        "归一化输出 y 全 NaN 而不是 IEEE 语义的 ±inf/有限值"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "effect.detail",
+        "次正规域（batch_variance≈6.53e-40、商≈1e-39~1.5e-40）y 输出全 NaN，ttk 报 NaN/Inf mismatch；L0_045/L1_505 seed=1234 稳定复现，L1_154 数据依赖偶发（随机 square_sum 落点决定商是否入次正规区）。"
+      ],
+      [
+        4,
+        6,
+        "可能",
+        "original.behavior",
+        "训练中若出现极小方差 batch，该层输出 NaN 向下游传播"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "ttk kernel 通路 seed=1234 跑 L0_045（稳定复现）"
+      ],
+      [
+        1,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对 batch_variance 分布做次正规域检查"
+      ],
+      [
+        1,
+        9,
+        "修复",
+        "mitigation.fix",
+        "修复 PR https://gitcode.com/cann/ops-nn/merge_requests/12961 已 merged（2026-10-29T07:13Z 批次快照）：sqrt/div 关闭 FTZ 消除次正规域 NaN/Inf，48/48 PASS→已合入，发布状态未核实"
+      ],
+      [
+        2,
+        9,
+        "修复",
+        "mitigation.fix",
+        "修复 PR https://gitcode.com/cann/ops-nn/merge_requests/12961 已 merged（2026-10-29T07:13Z 批次快照）：sqrt/div 关闭 FTZ 消除次正规域 NaN/Inf，48/48 PASS→已合入，发布状态未核实"
+      ]
+    ],
+    "limit": "用例为 EXPLORATORY/epsilon=0 或次正规边界输入，超出 README 记录的 epsilon>0 文档域。L1_154 随随机 square_sum 落点变化，商落次正规区时失败，落 fp32 真下溢区时两端同为 NaN 判过。未证实实际训练中的下游影响。950DT 实测修复后 L0 全量 48/48 通过，编目快照记录已合入，发布状态未核实。"
+  }
+}

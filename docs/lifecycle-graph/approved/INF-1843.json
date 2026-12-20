@@ -1,0 +1,96 @@
+{
+  "id": "INF-1843",
+  "sha256": "4d5f469f5f6dd8836f754fcbd81c09c91a86887f145a57f7b922789150e07b48",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1843",
+    "nodes": [
+      [
+        "kernel",
+        "aclnnReduceProdV2 输入含负元素"
+      ],
+      [
+        "kernel",
+        "三条轴路径用 Ln、累加、Exp 归约且未处理负值与零"
+      ],
+      [
+        "kernel",
+        "负元素进入 Ln 产生 NaN"
+      ],
+      [
+        "kernel",
+        "NaN 沿累加链污染对应归约结果"
+      ],
+      [
+        "kernel",
+        "axes=0 实得 [nan,15]，期望 [-8,15]"
+      ],
+      [
+        "runtime",
+        "接口返回成功、流同步正常且日志无告警"
+      ],
+      [
+        "gate",
+        "仅用全正输入的精度回归漏检"
+      ],
+      [
+        "gate",
+        "含负值输入逐轴与 torch.prod 比对"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "cause.behavior",
+        "合法负元素进入 Ln 直接得 NaN，沿累加链传播到该行结果。",
+        "original.trigger_surface",
+        "aclnnReduceProdV2 + 任意含负值（或零）的输入 + axes=0/1/2 任一路径"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "把乘积归约实现成「对 tile 取 AscendC::Ln → 累加 → 末尾 AscendC::Exp」，Axes1/Axes2 为同类实现，三处都没有处理负值与零。乘积要求符号与绝对值分离，负元素进入 Ln 得到 NaN，NaN 沿累加链污染整行。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "负元素进入 Ln 得到 NaN，NaN 沿累加链污染整行。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "用 aclnnReduceProdV2 跑 x=float32 shape{2,2}=[[-2,3],[4,5]]、axes=0、keepdims=1：期望 [-8,15]，实得 [nan,15]，进程退出码 42；同环境全正输入与 torch.prod 一致。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "只有包含负元素的那一路结果变成 NaN，其余列仍然正确；接口返回成功、流同步正常、日志无告警"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.behavior",
+        "同一个 shape 换全正输入就完全正常，所以常规正数用例的精度回归全绿，NaN 要到下游才被发现。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "用含负值的输入对 axes=0/1/2 各跑一遍并与 torch.prod 比对；全正输入用例完全正常，只看正数为输入的 UT 发现不了。"
+      ]
+    ],
+    "limit": "实测限于 Ascend910B3、CANN 9.1.0-beta.3、ops-math HEAD 2d1098d3e902，float32 [[-2,3],[4,5]]、axes=0、keepdims=1。全正输入正常，未给出 axes=1/2 或零值输入的实测结果，未证明零值也会产生 NaN。编目时 issue 已关闭，未给修复 MR，按 torch 符号积语义重写仅为作者建议。"
+  }
+}

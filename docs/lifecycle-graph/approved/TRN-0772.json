@@ -1,0 +1,76 @@
+{
+  "id": "TRN-0772",
+  "sha256": "b9ffca61a48fc166f57e80788b1d7d0c3acbd092884dc30bfc8b31dfca229301",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "TRN-0772",
+    "nodes": [
+      [
+        "kernel",
+        "query 的 S1=0 且 key 非空"
+      ],
+      [
+        "kernel",
+        "空输入早退且不构建 dkOut 写节点"
+      ],
+      [
+        "grad",
+        "非空 dkOut 残留未初始化显存"
+      ],
+      [
+        "optim",
+        "脏 key 梯度被直接送入优化器"
+      ],
+      [
+        "metric",
+        "后续 step 才出现 loss 抖动或发散"
+      ],
+      [
+        "gate",
+        "双金丝雀预填并回读 dkOut"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "cann/ops-transformer aclnnLightningIndexerGrad，query 的 S1=0（空张量）而 key 非空；Atlas A2 910B2 / CANN 9.2.0 实测。",
+        "original.mechanism",
+        "aclnnLightningIndexerGrad 在 query 为空张量（S1=0）时走空输入早退：GetWorkspaceSize 与执行两段都返回 0，workspaceSize=0，host 侧没有建任何写 dkOut 的节点。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "host 侧没有建任何写 dkOut 的节点。但 op_host/lightning_indexer_grad_infershape.cpp L117 `*dkShape = *keyShape;` 决定 dkOut 形状只由 key 决定、与 query 无关，因此 dkOut=[1,2048,1,128] 仍有 262144 个元素需要写。",
+        "effect.detail",
+        "dkOut [1,2048,1,128] 共 262144 个元素保持调用方预填的未初始化显存（双金丝雀 100% 残留）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "但 key 的梯度 dkOut 整块是未初始化显存里的脏数据；它被直接送进优化器"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "它被直接送进优化器，权重在后续 step 才表现出 loss 抖动或发散。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "对非空输出缓冲预填两种互斥金丝雀位型，用 S1=0 的空 query 调一次并回读；同探针在 S1=2 时应整块写出"
+      ]
+    ],
+    "limit": "实测限于 Atlas A2 910B2、CANN 9.2.0、ops-transformer 14d022b1；本条记录（2026-11-17）issue 为 open，返回 161002 或零化 dkOut 仅为建议，未证明修复已合入。"
+  }
+}

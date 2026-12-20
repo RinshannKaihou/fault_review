@@ -1,0 +1,122 @@
+{
+  "id": "INF-1548",
+  "sha256": "5d10c0fd812bad8a20a622a5b2bfac3e8f70ef391e6c02aa2717ebf8a52fa16b",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1548",
+    "nodes": [
+      [
+        "kernel",
+        "FIA 在 sparse_mode=0 下调用"
+      ],
+      [
+        "kernel",
+        "bool atten_mask [1,1,1,S] 被接受"
+      ],
+      [
+        "kernel",
+        "超过 KV 位置 512 的 mask 被静默忽略"
+      ],
+      [
+        "kernel",
+        "L=513 起结果错误，最大绝对偏差约 0.25"
+      ],
+      [
+        "output",
+        "回复仍流畅但答案错误、偏移或长上下文定位错误"
+      ],
+      [
+        "kernel",
+        "pse_shift [1,1,1,S] 几乎每个长度都错"
+      ],
+      [
+        "metric",
+        "固定 block_size 在 L=512/513 两侧与 fp32 比绝对误差"
+      ],
+      [
+        "gate",
+        "对照验证 rank-2 [1,S] mask 被 561002 拒绝"
+      ],
+      [
+        "kernel",
+        "改用完整 head 维的 pse_shift [1,N,1,S]"
+      ],
+      [
+        "kernel",
+        "避免用 [1,1,1,S] bool mask 承载设备侧 decode 长度"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "表现",
+        "original.mechanism",
+        "torch_npu.npu_fused_infer_attention_score 在 sparse_mode=0、atten_mask 为 bool 且形状 [1,1,1,S] 时，超过 KV 位置 512 的 mask 被静默忽略",
+        "original.mechanism",
+        "问题在于它接受 [1,1,1,S] 之后只处理了前缀。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "torch_npu.npu_fused_infer_attention_score 在 sparse_mode=0、atten_mask 为 bool 且形状 [1,1,1,S] 时，超过 KV 位置 512 的 mask 被静默忽略"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "超过 KV 位置 512 的 mask 被静默忽略：L 不超过 512 时结果与 fp32 参考一致，从 L=513 起结果错误，绝对偏差最大约 0.25，且没有报错也没有告警。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "把 decode 序列长度这类信息塞进 bool atten_mask 或 pse_shift 传给 FIA 的路径上，序列一旦超过 512 个 KV 位置，attention 就是在没有正确 mask 的情况下算出来的：输出文本看起来仍然流畅，只是答案错、偏移、或者在长上下文里抓错位置，没有任何异常日志。"
+      ],
+      [
+        0,
+        5,
+        "表现",
+        "original.mechanism",
+        "同一次调用里另一个欠秩形状也错得很特别：pse_shift 为 [1,1,1,S] 时几乎每个长度都错，而给它完整 head 维 [1,N,1,S] 就处处正确，这也是报告者最终采用的规避方式。",
+        "original.trigger_surface",
+        "npu_fused_infer_attention_score + sparse_mode=0 + bool atten_mask [1,1,1,S]（或 pse_shift [1,1,1,S]）"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "固定 block_size 扫 KV 长度 L，在 L=512/513 两侧与 fp32 参考比绝对误差"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "同时比对 rank-2 [1,S] mask（该形状会被 561002 拒绝，属正确行为）",
+        "original.mechanism",
+        "rank-2 的 bool mask [1,S] 会被拒绝（aclnnFusedInferAttentionScoreV3 561002），说明算子本身能识别不合法的形状，问题在于它接受 [1,1,1,S] 之后只处理了前缀。"
+      ],
+      [
+        5,
+        8,
+        "规避",
+        "original.mechanism",
+        "pse_shift 为 [1,1,1,S] 时几乎每个长度都错，而给它完整 head 维 [1,N,1,S] 就处处正确，这也是报告者最终采用的规避方式。"
+      ],
+      [
+        2,
+        9,
+        "规避",
+        "mitigation.fix",
+        "不要用 [1,1,1,S] 的 bool mask 承载设备侧 decode 长度"
+      ]
+    ],
+    "limit": "bool mask 在 L≤512 时与 fp32 参考一致，512 分界在所测 block_size=16/32/64/128/256、capacity 2048/4096 下不变。欠秩 pse_shift 未证实有相同分界，有限前缀查询机制仅为推断。与其他故障同族仅为报告者判断。编目时 issue 仍开放，无修复 PR。"
+  }
+}

@@ -1,0 +1,109 @@
+{
+  "id": "INF-2547",
+  "sha256": "7758a826cd58b1bbdfa502306a115f53f73ddd18a1334737df230df23964c58e",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2547",
+    "nodes": [
+      [
+        "config",
+        "指针参数带 tt.divisibility=16"
+      ],
+      [
+        "compiler",
+        "Triton main 保留指针 align 16 属性"
+      ],
+      [
+        "compiler",
+        "sm_80/sm_89 上 bf16 原子加展开为32位 cmpxchg 循环"
+      ],
+      [
+        "kernel",
+        "旧 bf16 值仅在循环前提取且重试不复取"
+      ],
+      [
+        "kernel",
+        "并发更新被覆盖"
+      ],
+      [
+        "kernel",
+        "128 线程同址各加 1.0 仅得 1.0（应为 128.0），无报错"
+      ],
+      [
+        "gate",
+        "对齐与非对齐缓冲分别校验累加结果"
+      ],
+      [
+        "kernel",
+        "改用 fp32 原子加"
+      ],
+      [
+        "config",
+        "去掉指针 tt.divisibility=16"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "触发条件是 #12107（Preserve pointer argument alignment）让带 tt.divisibility=16 的指针参数获得 align 16"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "cause.behavior",
+        "指针带 align 16 时旧值仅循环前提取一次、重试不复取，并发更新被覆盖。"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "original.mechanism",
+        "LLVM AtomicExpand 把它展开成 32 位 cmpxchg 循环。PTX 中旧 bf16 值从循环前 load 的 32 位字里提取一次（cvt.u16.u32 %rs2, %r7），循环体内每次重试都用 stale_old + v，新的比较值只写回 %r7 而不重新提取",
+        "original.mechanism",
+        "报告者从 AtomicExpandPass.cpp 的 insertRMWCmpXchgLoop 推断机制，未自行构建 LLVM 验证"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "循环体内每次重试都用 stale_old + v，新的比较值只写回 %r7 而不重新提取，因此任何并发更新都会被覆盖。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "effect.detail",
+        "128 个线程各对同一地址加 1.0，结果只剩 1.0（期望 128.0），无报错",
+        "original.behavior",
+        "大量更新被静默丢弃：128 个线程各加 1.0 只剩 1.0；没有异常也没有 warning"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "sm_80/sm_89 上让 128 个线程对同一 bf16 地址 atomic_add 1.0，检查结果是否 128.0；对 16 字节对齐与非对齐缓冲各跑一次。"
+      ],
+      [
+        4,
+        7,
+        "规避",
+        "mitigation.fix",
+        "未核实修复 PR；规避为改用 fp32 atomic_add 或去掉指针 tt.divisibility=16。"
+      ],
+      [
+        4,
+        8,
+        "规避",
+        "mitigation.fix",
+        "未核实修复 PR；规避为改用 fp32 atomic_add 或去掉指针 tt.divisibility=16。"
+      ]
+    ],
+    "limit": "Triton main 上的 cmpxchg 展开与指针 align 16 是共同前提，3.8.0/3.9.0 或输出非 16 字节对齐时同一循环正确。报告者根据源码推断 AtomicExpand 的致错机制，未自行构建 LLVM 验证。编目时未核实修复 PR。"
+  }
+}

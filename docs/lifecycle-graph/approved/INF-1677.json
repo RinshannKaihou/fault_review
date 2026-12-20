@@ -1,0 +1,148 @@
+{
+  "id": "INF-1677",
+  "sha256": "ba6a9a8eb4e2fe2405bf70268094c4ada7a6a4662c6f97f1383172e8406b392e",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1677",
+    "nodes": [
+      [
+        "runtime",
+        "模型加载与特征编码全程 torch.no_grad()"
+      ],
+      [
+        "decode",
+        "捕获前同进程先跑 eager batch_beam_search"
+      ],
+      [
+        "runtime",
+        "NPUGraph 捕获含 topk→div→gather 的解码步"
+      ],
+      [
+        "runtime",
+        "捕获期 aclnn workspace/池地址未纳入图内生命周期"
+      ],
+      [
+        "runtime",
+        "relaxed 捕获吞掉设备错误并保留坏图"
+      ],
+      [
+        "runtime",
+        "重放间工作区内存被回收复用"
+      ],
+      [
+        "runtime",
+        "首次 graph.replay() 即中断"
+      ],
+      [
+        "runtime",
+        "主机 copy_stream 同步报错 507011"
+      ],
+      [
+        "kernel",
+        "gather_v3 读到污染索引 3 越界（gxSize=3）"
+      ],
+      [
+        "gate",
+        "保留同进程分配历史并校验首次重放"
+      ],
+      [
+        "gate",
+        "移出动态值链后仅捕获地址静态算子并对比输出"
+      ],
+      [
+        "runtime",
+        "簿记类动态值链移出图外 eager 执行"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        6,
+        "触发",
+        "original.mechanism",
+        "失败需两个执行历史同时在场——模型加载与特征编码全程 torch.no_grad()，且捕获前同进程先跑过 eager batch_beam_search",
+        "original.mechanism",
+        "用 NPUGraph 捕获 FireRedASR2-AED 自回归解码单步后首次 graph.replay() 即失败"
+      ],
+      [
+        1,
+        6,
+        "触发",
+        "original.mechanism",
+        "失败需两个执行历史同时在场——模型加载与特征编码全程 torch.no_grad()，且捕获前同进程先跑过 eager batch_beam_search",
+        "original.mechanism",
+        "用 NPUGraph 捕获 FireRedASR2-AED 自回归解码单步后首次 graph.replay() 即失败"
+      ],
+      [
+        2,
+        6,
+        "触发",
+        "original.trigger_surface",
+        "NPUGraph 捕获含动态值链（topk→div→gather）的解码步 + 捕获前存在 eager 动态 shape 解码与 no_grad 加载历史",
+        "original.mechanism",
+        "用 NPUGraph 捕获 FireRedASR2-AED 自回归解码单步后首次 graph.replay() 即失败"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "cause.behavior",
+        "捕获期 kernel 用到的 aclnn workspace/池地址未纳入图内生命周期，重放间被复用回收"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "capture_error_mode='relaxed' 会吞掉捕获期的 device 错误，坏图存至首次 replay 才引爆。"
+      ],
+      [
+        5,
+        8,
+        "导致",
+        "original.behavior",
+        "但这个索引在算术上最多只能到 2（topk 结果整除 3 再加 stride），所以它不是算出来的，而是读到了被别的算子复用过的内存。",
+        "effect.detail",
+        "device 侧 gather_v3 CheckIdxValue 断言索引 3 越界（gxSize=3，算术上不可能产生，只能来自污染内存）。"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.mechanism",
+        "首次 graph.replay() 即失败——Host 侧 AclrtSynchronizeStreamWithTimeout(copy_stream) error 507011"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "effect.detail",
+        "首次 replay 即中断：copy_stream 上 AclrtSynchronizeStreamWithTimeout 报 507011，device 侧 gather_v3 CheckIdxValue 断言索引 3 越界（gxSize=3，算术上不可能产生，只能来自污染内存）。"
+      ],
+      [
+        6,
+        9,
+        "检测",
+        "mitigation.detect",
+        "捕获前后保持同一进程的分配历史（先跑 eager 动态 shape 解码再建图），首次 replay 校验"
+      ],
+      [
+        6,
+        10,
+        "检测",
+        "mitigation.detect",
+        "把动态值链（topk→div→gather）移出图，仅捕获地址静态算子后对比输出"
+      ],
+      [
+        6,
+        11,
+        "规避",
+        "mitigation.fix",
+        "规避：簿记类动态值链移出图外 eager 执行，图内只留 forward + K/V index_copy_ + 位置推进",
+        "original.behavior",
+        "把 topk→gather 这段动态值链移出图外后，同一时序下重放结果与 eager 逐位一致。"
+      ]
+    ],
+    "limit": "二分实验中，捕获含动态值链的解码步时，两种执行历史须同时存在，完整端到端时序才复现。单流、无 sleep/wakeup 也可触发。与另一多流内存复用故障同根因仅为报告者推测，PR #32810 是否覆盖本条单流及分配器历史触发面尚未确认。编目时 issue 仍开放，修复待定。"
+  }
+}

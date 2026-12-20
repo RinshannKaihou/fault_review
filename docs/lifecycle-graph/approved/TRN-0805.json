@@ -1,0 +1,197 @@
+{
+  "id": "TRN-0805",
+  "sha256": "0aee616cfff25908081bf84e37b39919c5f93de6665809c596ee9069ca2ac664",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0805",
+    "nodes": [
+      [
+        "rollout",
+        "在 AutoTP 模型上执行 rollout"
+      ],
+      [
+        "config",
+        "tied 且未设 vocab_parallel_lm_head 时输出头分片"
+      ],
+      [
+        "rollout",
+        "复用不聚合的训练输出头，各 rank 取本地下标"
+      ],
+      [
+        "rollout",
+        "正常返回，rank0 限词表前 1/tp，其余记分片下标"
+      ],
+      [
+        "forward",
+        "嵌入查表求和后继续解码 rank0 的选择"
+      ],
+      [
+        "rollout",
+        "其余 rank 记录的 token 与模型实际输入不一致"
+      ],
+      [
+        "policy",
+        "训练侧 logprob/advantage 错位"
+      ],
+      [
+        "rollout",
+        "同一 prompt 各 rank 的 completion 不同"
+      ],
+      [
+        "reward",
+        "reward 与文本质量对不上"
+      ],
+      [
+        "rollout",
+        "温度>0 时各 rank 用各自的随机状态采样"
+      ],
+      [
+        "rollout",
+        "种子按 DP rank 偏移时同 TP 组采出不同 token"
+      ],
+      [
+        "runtime",
+        "下一步 all-reduce 混合不同输入的激活"
+      ],
+      [
+        "kv",
+        "DeepSpeedStaticCache 不是 HF Cache 子类"
+      ],
+      [
+        "runtime",
+        "AutoTP 对静态缓存按对象身份检查输入一致性"
+      ],
+      [
+        "rollout",
+        "首次训练步前做 rollout 直接抛错"
+      ],
+      [
+        "gate",
+        "对比返回 token 与全词表 logits 的 argmax 或采样结果"
+      ],
+      [
+        "gate",
+        "检查 gather_output 与各 rank 记录的 token 一致性"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "HybridEngineRollout 在 AutoTP 模型上生成时直接调用训练用的 lm_head 模块。",
+        "cause.behavior",
+        "输入embedding与输出头tied且未设tensor_parallel.vocab_parallel_lm_head时，AutoTP将lm_head换为gather_output=False的词表并行层，解码复用时每rank取本地下标。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "cause.behavior",
+        "输入embedding与输出头tied且未设tensor_parallel.vocab_parallel_lm_head时，AutoTP将lm_head换为gather_output=False的词表并行层，解码复用时每rank取本地下标。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "在每 rank 上只得到 [batch, vocab/tp_size] 的 logits 并取本地下标：rank0 的分片从 id 0 开始，取到的是真实 token id 但只覆盖词表前 1/tp；其他 rank 返回分片内下标，不是 token id。",
+        "effect.detail",
+        "TP>1 且 tied 时 rollout 正常返回，但 token 只来自 rank0 词表前缀，其余 rank 记录分片下标"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "下一步 forward 用 VocabParallelEmbedding 各 rank 查表再求和，实际继续解码 rank0 的选择，其余 rank 的记录与模型输入不一致。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "下一步 forward 用 VocabParallelEmbedding 各 rank 查表再求和，实际继续解码 rank0 的选择，其余 rank 的记录与模型输入不一致。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "训练侧拿到的 rollout token 与模型实际解码的 token 不一致，logprob/advantage 随之错位。"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "effect.detail",
+        "TP>1 且 tied 时 rollout 正常返回，但 token 只来自 rank0 词表前缀，其余 rank 记录分片下标；同一 prompt 各 rank completion 不同、reward 与文本质量对不上"
+      ],
+      [
+        3,
+        8,
+        "表现",
+        "effect.detail",
+        "TP>1 且 tied 时 rollout 正常返回，但 token 只来自 rank0 词表前缀，其余 rank 记录分片下标；同一 prompt 各 rank completion 不同、reward 与文本质量对不上"
+      ],
+      [
+        0,
+        9,
+        "触发",
+        "original.mechanism",
+        "第二、三个问题：温度>0 时各 rank 用各自的随机状态采样，种子按 DP rank 偏移时同 TP 组会采出不同 token"
+      ],
+      [
+        9,
+        10,
+        "导致",
+        "original.mechanism",
+        "温度>0 时各 rank 用各自的随机状态采样，种子按 DP rank 偏移时同 TP 组会采出不同 token"
+      ],
+      [
+        10,
+        11,
+        "导致",
+        "original.behavior",
+        "温度>0 时同一 TP 组的 rank 还可能各采各的 token，下一步 all-reduce 把不同输入的激活混在一起。"
+      ],
+      [
+        12,
+        13,
+        "导致",
+        "original.mechanism",
+        "DeepSpeedStaticCache 不是 HF Cache 子类，AutoTP 的输入一致性检查按 identity 比较，在首次训练步前做 rollout 会直接抛错。"
+      ],
+      [
+        0,
+        14,
+        "触发",
+        "original.mechanism",
+        "DeepSpeedStaticCache 不是 HF Cache 子类，AutoTP 的输入一致性检查按 identity 比较，在首次训练步前做 rollout 会直接抛错。"
+      ],
+      [
+        13,
+        14,
+        "导致",
+        "original.mechanism",
+        "DeepSpeedStaticCache 不是 HF Cache 子类，AutoTP 的输入一致性检查按 identity 比较，在首次训练步前做 rollout 会直接抛错。"
+      ],
+      [
+        3,
+        15,
+        "检测",
+        "mitigation.detect",
+        "对比 rollout 返回 token 与 gather 后全词表 logits 的 argmax/采样结果"
+      ],
+      [
+        2,
+        16,
+        "检测",
+        "mitigation.detect",
+        "检查 VocabParallelLinear 的 gather_output 与各 rank 记录 token 的一致性"
+      ]
+    ],
+    "limit": "词表分片主链限 AutoTP、TP>1、输入嵌入与输出头 tied 且未设 tensor_parallel.vocab_parallel_lm_head。温度>0 且种子按 DP rank 偏移时同 TP 组采样分叉，以及使用 DeepSpeedStaticCache 在首次训练步前做 rollout 抛错，均为独立问题。编目时 issue 已关闭，修复 PR 未核实。"
+  }
+}

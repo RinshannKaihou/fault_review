@@ -1,0 +1,181 @@
+{
+  "id": "INF-1918",
+  "sha256": "b9253e35281c5b7bfcfae12e189c6ee2eb825fb87d7c9872945f9a39f7f282e1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1918",
+    "nodes": [
+      [
+        "decode",
+        "Ascend 上 GLM-5.2 MTP 开启共享 index"
+      ],
+      [
+        "forward",
+        "门控与共享缓冲定义在非 Module 的内层 MLA 实现上"
+      ],
+      [
+        "decode",
+        "上游 proposer 钩子无法访问内层 MLA 实现"
+      ],
+      [
+        "forward",
+        "MTP/nextn 层继承主干模式，初始 skip_topk=True"
+      ],
+      [
+        "kv",
+        "draft step 0 后共享 top-k 缓冲未按请求压缩"
+      ],
+      [
+        "forward",
+        "draft step 1+ 稀疏注意力读错共享 top-k 行"
+      ],
+      [
+        "decode",
+        "草稿 token 逐渐偏离目标模型"
+      ],
+      [
+        "metric",
+        "草稿接受率下降"
+      ],
+      [
+        "metric",
+        "长文生成变慢且质量下降"
+      ],
+      [
+        "gate",
+        "对比共享 index 开关下的草稿接受率"
+      ],
+      [
+        "gate",
+        "断言 MTP 层初始 skip_topk 为 False"
+      ],
+      [
+        "gate",
+        "断言第零步后缓冲已按 token_indices_to_sample 压缩"
+      ],
+      [
+        "forward",
+        "在外层 MLA 上增加门控与共享缓冲的属性转发"
+      ],
+      [
+        "forward",
+        "初始化时对 MTP 层屏蔽初始 skip_topk"
+      ],
+      [
+        "decode",
+        "proposer 在草稿第零步后按采样索引压缩共享缓冲"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "GLM-5.2 的 MTP 共享 index 依赖三件事同时成立，Ascend 侧三件都没做到：其一，真正的 indexer 门控 skip_topk 与共享 top-k 缓冲 topk_indices_buffer 定义在内层 MLA 实现 AscendSFAImpl 上，它不是 nn.Module，named_modules() 看不到"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "它不是 nn.Module，named_modules() 看不到，上游 DeepSeekMultiTokenPredictor 的钩子按模块名调 set_skip_topk / compact_topk_indices 时调用根本到不了内层实现；"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "GLM-5.2 的 MTP 共享 index 依赖三件事同时成立，Ascend 侧三件都没做到：",
+        "original.mechanism",
+        "其二，MTP/nextn 层会从 backbone 的 skip 模式继承 skip_topk=True，而它们必须在 draft step 0 自己算 index 并在运行期切换，不能一上来就处于 skip 模式；"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "GLM-5.2 的 MTP 共享 index 依赖三件事同时成立，Ascend 侧三件都没做到：",
+        "original.mechanism",
+        "其三，draft step 0 结束后共享 top-k 缓冲没有按 token_indices_to_sample 压紧到与请求对齐的位置，step 1+ 按压缩后的行号去读就会读错行。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "draft step 0 结束后共享 top-k 缓冲没有按 token_indices_to_sample 压紧到与请求对齐的位置，step 1+ 按压缩后的行号去读就会读错行。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "草稿层的稀疏注意力选中的是别的请求或别的位置的 top-k 行，draft token 与目标模型越走越远，接受率下降、长文生成变慢变差；"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.behavior",
+        "草稿层的稀疏注意力选中的是别的请求或别的位置的 top-k 行，draft token 与目标模型越走越远，接受率下降、长文生成变慢变差；"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.behavior",
+        "草稿层的稀疏注意力选中的是别的请求或别的位置的 top-k 行，draft token 与目标模型越走越远，接受率下降、长文生成变慢变差；"
+      ],
+      [
+        7,
+        9,
+        "检测",
+        "mitigation.detect",
+        "开 index_share_for_mtp_iteration 的 GLM-5.2 MTP 服务，比对 draft 接受率与关掉共享 index 时的差异；"
+      ],
+      [
+        3,
+        10,
+        "检测",
+        "mitigation.detect",
+        "或断言 MTP 层初始 skip_topk 为 False、draft step 0 后 topk_indices_buffer 已按 token_indices_to_sample 压缩"
+      ],
+      [
+        4,
+        11,
+        "检测",
+        "mitigation.detect",
+        "或断言 MTP 层初始 skip_topk 为 False、draft step 0 后 topk_indices_buffer 已按 token_indices_to_sample 压缩"
+      ],
+      [
+        2,
+        12,
+        "修复",
+        "original.mechanism",
+        "修复即在 AscendMultiHeadLatentAttention 上加 skip_topk / topk_indices_buffer 属性转发到内层实现",
+        "effect.detail",
+        "已由 PR #15754/#14451/#15759 修复。"
+      ],
+      [
+        3,
+        13,
+        "修复",
+        "original.mechanism",
+        "在 _deepseek_v2_mla_attention_init 里用 not is_mtp_layer 屏蔽初始 skip_topk",
+        "effect.detail",
+        "已由 PR #15754/#14451/#15759 修复。"
+      ],
+      [
+        4,
+        14,
+        "修复",
+        "original.mechanism",
+        "并在 AscendSpecDecodeBaseProposer 的 draft step 0 之后调用 compact_topk_indices(token_indices_to_sample)。",
+        "effect.detail",
+        "已由 PR #15754/#14451/#15759 修复。"
+      ]
+    ],
+    "limit": "仅涉及 Ascend 上开启 index_share_for_mtp_iteration 的 GLM-5.2 MTP。三项缺陷并存，初始跳过模式违反第零步自算 index 的要求，未证明它或钩子不可达单独导致错行。主模型输出仍连贯，无报错或 NaN。检测可选择接受率对比或两项状态断言。编目记录主 PR #15754、v0.26.0rc 分支 #14451、v0.27.1rc 分支 #15759 已修复。"
+  }
+}

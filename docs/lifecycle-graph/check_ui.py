@@ -105,6 +105,12 @@ def check(browser):
     for state in ["basic", "partial"]:
         key=page.evaluate("state=>records.find(g=>g.state===state)?.id", state)
         if not key:
+            page.evaluate("state=>lifecycleBridge.restore('#state='+state)", state)
+            assert page.evaluate("lifecycleBridge.read().ids") == []
+            assert page.locator("#state").input_value() == state
+            assert page.locator("#flow .empty").is_visible()
+            page.locator("#reset").click()
+            assert page.evaluate("lifecycleBridge.read().ids.length===records.length")
             continue
         page.locator("#state").select_option(state)
         page.locator("#q").fill(key)

@@ -1,0 +1,148 @@
+{
+  "id": "INF-2117",
+  "sha256": "e0b92752cfbec5c15f2b260a6156f91ee84fbd19138d64e1cde42fa47fb90ef2",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2117",
+    "nodes": [
+      [
+        "config",
+        "decoder MoE 固定 reduce_results=False"
+      ],
+      [
+        "config",
+        "EP on 且 PCP>1 时启用 all2all 内核"
+      ],
+      [
+        "runtime",
+        "runner 被强制执行最终归约"
+      ],
+      [
+        "forward",
+        "下一层执行 decoder 推迟的归约"
+      ],
+      [
+        "runtime",
+        "runner 与下一层均执行归约"
+      ],
+      [
+        "forward",
+        "TP>1 时每层 MoE 输出放大 tp_size 倍后进入残差流"
+      ],
+      [
+        "output",
+        "服务正常响应但回复内容静默损坏"
+      ],
+      [
+        "output",
+        "TP4×PCP2 时回复大面积乱码"
+      ],
+      [
+        "output",
+        "TP2×PCP2 时回复退化但仍连贯"
+      ],
+      [
+        "metric",
+        "用 GSM8K 小样本检查不同 TP 下的退化差异"
+      ],
+      [
+        "config",
+        "将 skip_final_all_reduce 改为 True 做 A/B 对照"
+      ],
+      [
+        "config",
+        "关闭 PCP 或改用 TP1 规避"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "NVIDIA DSv3.2 decoder 总以 reduce_results=False 构建 MoE、把 all-reduce 推迟并在下一层 fused_allreduce_rms_norm 里自己做"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "EP on 且 PCP>1 时 use_all2all_kernels=True（fused_moe/config.py:1025-1029 @0.31.0/:1035-1038 @main），强制 runner skip_final_all_reduce=False",
+        "original.mechanism",
+        "3) runner 也归约（runner/moe_runner.py:505-512）。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "3) runner 也归约（runner/moe_runner.py:505-512）。两次归约都执行，每层 MoE 输出以 tp_size 缩放进入残差流。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "decoder 的 MoE 总以 reduce_results=False 构建并把 all-reduce 推给下一层；EP+PCP>1 时 use_all2all_kernels 为真又强制 runner 侧也归约，两次归约都执行。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "两次归约都执行，每层 MoE 输出以 tp_size 缩放进入残差流。",
+        "original.trigger_surface",
+        "nvidia/GLM-5.3-NVFP4、EP on + TP>1 + PCP>1。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "两次归约都执行，每层 MoE 输出以 tp_size 缩放进入残差流。",
+        "original.behavior",
+        "服务正常起、请求正常答，但内容静默全错——GSM8K 直接 0 分、输出大面积乱码或数值放大后的退化文本；TP 越大越烂（TP4 乱码、TP2 退化）。"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.mechanism",
+        "复现（8×B200，EP on + --enforce-eager）：TP4×PCP2 GSM8K 20 题贪心 0.00（word salad、18/20 不可解析）"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "effect.detail",
+        "TP4×PCP2 GSM8K 20 题 0.00（word salad）、TP2×PCP2 0.60（×2 退化但连贯）"
+      ],
+      [
+        6,
+        9,
+        "检测",
+        "mitigation.detect",
+        "EP+TP>1+PCP>1 组合跑 GSM8K 小样本；TP4 输出 word salad、TP2 退化但连贯的 tp_size 缩放特征即命中"
+      ],
+      [
+        6,
+        10,
+        "检测",
+        "mitigation.detect",
+        "一行 A/B skip_final_all_reduce 对照。",
+        "original.mechanism",
+        "同节点仅改一行 skip_final_all_reduce=True 得 0.85 干净（同节点 A/B 决定性）"
+      ],
+      [
+        5,
+        11,
+        "规避",
+        "mitigation.fix",
+        "待定（issue open 0 评论；规避=不开 PCP 或 TP1）",
+        "original.behavior",
+        "任一条件不满足（TP1 或 PCP off）即正常"
+      ]
+    ],
+    "limit": "GLM-5.3-NVFP4 的放大故障需同时满足 EP on、TP>1、PCP>1。B200 与 RTX PRO 6000 均有复现，跨所测后端和多种 prompt 长度出现，但个别回答仍可正确，如 16-token 首都题答 Paris。GSM8K 对照中 TP1×PCP4 得 0.90，TP4 关闭 PCP 得 0.70。0.85 仅为 RTX PRO 6000 同节点将 skip_final_all_reduce 改为 True 后的 GSM8K A/B 实测结果。编目时 issue 仍开放，正式修复待定。"
+  }
+}

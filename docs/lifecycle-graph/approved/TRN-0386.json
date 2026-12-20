@@ -1,0 +1,105 @@
+{
+  "id": "TRN-0386",
+  "sha256": "2921c7825fd0f7655072e9ba68205d65451beec412540a2608332de16ef18369",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0386",
+    "nodes": [
+      [
+        "kernel",
+        "传入 group_index 且分组行数之和小于批行数"
+      ],
+      [
+        "kernel",
+        "适配层用 at::empty 分配输出"
+      ],
+      [
+        "kernel",
+        "内核仅写分组覆盖行"
+      ],
+      [
+        "kernel",
+        "范围外行保留未初始化显存"
+      ],
+      [
+        "forward",
+        "前向输出范围外行随机出现显存残影"
+      ],
+      [
+        "grad",
+        "梯度范围外行随机出现显存残影"
+      ],
+      [
+        "optim",
+        "带脏值的梯度逐步劣化权重"
+      ],
+      [
+        "kernel",
+        "污染显存池后批量为8且分组为[2,3]时第5至7行出现非零残影"
+      ],
+      [
+        "gate",
+        "预热污染显存池后检查范围外行是否非零"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "传 group_index 且 sum(group_index)<batch 行数时，kernel 侧 realBatchSize_=min(sum(group),dimBatchSize)、CopyOut 仅按该值循环——范围外行从不写入"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "csrc/clipped_swiglu.cpp 与 clipped_swiglu_grad.cpp 用 at::empty 分配输出张量，未写入区域即未初始化显存。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "传 group_index 且 sum(gi)<batch 时 kernel 只写 min(sum(gi),batch) 行，适配层用 at::empty 分配输出——范围外行是显存池残影，同一输入有时全 0 有时脏值"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "前向输出和梯度里未被 group 覆盖的行不是 0 而是显存残影——有时碰巧全 0、有时随机非零（e-12 到 e-7 量级），同一代码同一输入两次运行结果不同。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.behavior",
+        "前向输出和梯度里未被 group 覆盖的行不是 0 而是显存残影——有时碰巧全 0、有时随机非零（e-12 到 e-7 量级），同一代码同一输入两次运行结果不同。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "梯度同样带脏值逐步劣化权重。"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.mechanism",
+        "复现：先跑普通 case 污染显存池，再 batch=8、gi=[2,3] 调用，行 5-7 输出 32/32 非零残影（~e-12 量级浮点残影）；不预热单跑常碰巧全 0——随机复现、典型 UB。"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "预热污染显存池后对 group 场景输出范围外行做非零断言（仓内 golden 语义：范围外应为 0）"
+      ]
+    ],
+    "limit": "范围外行未初始化须同时具备内核未写入和适配层用 at::empty 分配输出两个条件。脏值随分配器状态随机出现，未预热时可能碰巧全 0，不传 group_index 的稠密路径正常。原文未量化权重劣化程度。编目回访时 MR !12603 仍未合入，建议仅在 has_group 时用 at::zeros 初始化输出。"
+  }
+}

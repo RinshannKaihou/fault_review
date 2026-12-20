@@ -1,0 +1,128 @@
+{
+  "id": "INF-2013",
+  "sha256": "1b639c1bb88502ce46430296fe9d92a4086b9d8a9250452d2a0e0053dd696729",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2013",
+    "nodes": [
+      [
+        "runtime",
+        "多线程分配释放工作区并穿插清缓存"
+      ],
+      [
+        "runtime",
+        "设备锁未保护共享指针表"
+      ],
+      [
+        "runtime",
+        "指针表查找、更新与清空发生竞争"
+      ],
+      [
+        "runtime",
+        "清缓存时清掉所有设备的指针条目"
+      ],
+      [
+        "runtime",
+        "查到错误设备或漏记指针"
+      ],
+      [
+        "runtime",
+        "工作区被释放到错误设备"
+      ],
+      [
+        "kernel",
+        "后续算子读到其他流的工作区"
+      ],
+      [
+        "kernel",
+        "偶发越界写"
+      ],
+      [
+        "runtime",
+        "结果随机出错或偶发崩溃"
+      ],
+      [
+        "gate",
+        "多线程压测并用 TSan 或指针表长度断言检查交叉访问"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "torch_npu NPUWorkspaceAllocator + 多线程 malloc/free + empty_cache",
+        "cause.behavior",
+        "allocated_ptrs（.cpp:549 的 flat_hash_map）无同步保护；replace_allocated_ptr 在 DeviceWS 锁释放后才跑，与 free、empty_cache 并发读写"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "类本身没有 mutex；只有内部 DeviceWorkspaceAllocator 有 std::recursive_mutex，那把锁不保护 allocated_ptrs。",
+        "cause.behavior",
+        "replace_allocated_ptr 在 DeviceWS 锁释放后才跑，与 free、empty_cache 并发读写"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "issue 还指出 empty_cache 的 clear 会清掉所有 device 的条目，应只清对应 device"
+      ],
+      [
+        2,
+        4,
+        "可能",
+        "effect.detail",
+        "多线程 malloc/free 时 find/erase/operator[] 无锁访问 allocated_ptrs（类无 mutex），取到错误 device 或漏记指针，workspace 被释放到错误设备、偶发越界写；无报错、随机复现",
+        "cause.behavior",
+        "replace_allocated_ptr 在 DeviceWS 锁释放后才跑，与 free、empty_cache 并发读写"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "effect.detail",
+        "取到错误 device 或漏记指针，workspace 被释放到错误设备、偶发越界写"
+      ],
+      [
+        2,
+        6,
+        "可能",
+        "cause.behavior",
+        "replace_allocated_ptr 在 DeviceWS 锁释放后才跑，与 free、empty_cache 并发读写",
+        "original.behavior",
+        "多线程推理或训练里 workspace 张量频繁分配释放时，偶尔出现释放到错误设备、后续算子读到别的流的 workspace 或直接越界写"
+      ],
+      [
+        2,
+        7,
+        "可能",
+        "effect.detail",
+        "多线程 malloc/free 时 find/erase/operator[] 无锁访问 allocated_ptrs（类无 mutex），取到错误 device 或漏记指针，workspace 被释放到错误设备、偶发越界写；无报错、随机复现",
+        "cause.behavior",
+        "replace_allocated_ptr 在 DeviceWS 锁释放后才跑，与 free、empty_cache 并发读写"
+      ],
+      [
+        2,
+        8,
+        "表现",
+        "original.behavior",
+        "多线程推理或训练里 workspace 张量频繁分配释放时，偶尔出现释放到错误设备、后续算子读到别的流的 workspace 或直接越界写，表现为随机的结果不对或偶发 crash",
+        "cause.behavior",
+        "replace_allocated_ptr 在 DeviceWS 锁释放后才跑，与 free、empty_cache 并发读写"
+      ],
+      [
+        2,
+        9,
+        "检测",
+        "mitigation.detect",
+        "多线程反复 malloc/free workspace 张量并穿插 empty_cache，用 TSan 或指针表长度断言观察 find/erase 与 clear 的交叉"
+      ]
+    ],
+    "limit": "多线程并发访问与共享指针表缺少同步保护共同造成竞争。同样负载重跑未必复现，日志无相关报错，各异常与错算或崩溃的对应关系未明确。编目时 issue 仍开放，修复待定。建议在 replace_allocated_ptr、get_allocated_device 和 empty_cache 的 clear 内部加锁，并只清对应设备的条目。外层 malloc/free 整体持锁会因 std::mutex 不可重入而死锁。"
+  }
+}

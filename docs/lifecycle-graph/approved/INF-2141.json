@@ -1,0 +1,100 @@
+{
+  "id": "INF-2141",
+  "sha256": "14a08eef81d8c34983dc3e27fbbf053d9b08962d54c4fd9a3d11e6e375349470",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2141",
+    "nodes": [
+      [
+        "config",
+        "Kimi-K3 在 SM90 使用 flashinfer_mxfp4"
+      ],
+      [
+        "config",
+        "K3 将 SiTU 常量 4 和 25 写入通用参数"
+      ],
+      [
+        "load",
+        "按 GPT-OSS 重组为 α=4、limit=25，硬编码 β=1"
+      ],
+      [
+        "kernel",
+        "MXFP4 跳过激活校验、忽略配置并硬编码 Swiglu"
+      ],
+      [
+        "forward",
+        "路由专家静默以 GPT-OSS 钳位 SwiGLU 替代 SiTU"
+      ],
+      [
+        "output",
+        "4×8 H20 PP4 实测生成退化为重复"
+      ],
+      [
+        "kernel",
+        "对比 SiTU 与 GPT-OSS SwiGLU 的算子级输出"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Kimi-K3（hidden_act=situ）+ sglang --moe-runner-backend flashinfer_mxfp4 + SM90",
+        "original.mechanism",
+        "kimi_k3.py L510-512 把 SiTU 常量塞进通用 gemm1_alpha=activation_situ_beta(4.0)、gemm1_clamp_limit=activation_situ_linear_beta(25.0)"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "把 SiTU 常量塞进通用 gemm1_alpha=activation_situ_beta(4.0)、gemm1_clamp_limit=activation_situ_linear_beta(25.0)",
+        "original.mechanism",
+        "Mxfp4MoEMethod._process_weights_for_sm90_cutlass（mxfp4.py L1275-1289）按 GPT-OSS 语义重组为 per-expert swiglu_alpha=4.0、硬编码 swiglu_beta=1.0、swiglu_limit=25.0"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "flashinfer_cutlass.py L504-528 的 _fused_experts_flashinfer_mxfp4_cutlass 不读 runner_config.activation 硬编码 ActivationType.Swiglu/SwigluStep。",
+        "original.mechanism",
+        "通用 CUTLASS runner 的 _activation_type 校验（L159-180）被 MXFP4 runner 跳过。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "cause.behavior",
+        "K3 的 SiTU 常量被按 GPT-OSS 语义 g·σ(4g)·(u+1) 钳 25 解释，数学上不等价",
+        "original.mechanism",
+        "路由专家被以 GPT-OSS clamped SwiGLU 而非 K3 的 SiTU 激活计算，无告警。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "_fused_experts_flashinfer_mxfp4_cutlass 硬编码 Swiglu 不读 activation；K3 的 SiTU 常量被按 GPT-OSS 语义 g·σ(4g)·(u+1) 钳 25 解释，数学上不等价",
+        "original.behavior",
+        "模型加载、推理均无报错，但每个路由专家的激活函数被静默替换为 GPT-OSS SwiGLU（含错误的 (u+1) 项），数学上不可能与 SiTU 等价"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.behavior",
+        "每个路由专家的激活函数被静默替换为 GPT-OSS SwiGLU（含错误的 (u+1) 项），数学上不可能与 SiTU 等价；用户观察到生成质量下降或重复退化（4×8 H20 PP4 实测重复退化，但该运行未隔离本因）。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "对比 SiTU 与 GPT-OSS SwiGLU 的算子级输出（公式 4·tanh(g/4)·σ(g)·25·tanh(u/25) vs g·σ(4g)·(u+1) clamp 25）"
+      ]
+    ],
+    "limit": "限于所述 sglang v0.5.22/main ce66b3ab 的 Kimi-K3（hidden_act=situ）SM90 flashinfer_mxfp4 路径。参数重组与激活分发错误共同作用，两种公式在任何 alpha/beta/limit 下均不等价。4×8 H20 PP4 的重复退化未隔离本因。Blackwell 有正确 SiTU 路径。编目时 MXFP4 路径未采用已有的 SiTU 参数处理机制，修复未提交。"
+  }
+}

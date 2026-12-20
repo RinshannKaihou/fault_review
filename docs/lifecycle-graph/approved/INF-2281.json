@@ -1,0 +1,92 @@
+{
+  "id": "INF-2281",
+  "sha256": "50441740b4b6273e20f264c215fb4714bf851403e4e9318b608e368740c818a6",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2281",
+    "nodes": [
+      [
+        "runtime",
+        "[1,N] 网格中 N>1 且 cluster_axis=1"
+      ],
+      [
+        "runtime",
+        "集合通信守卫因非目标轴为 1 而命中"
+      ],
+      [
+        "runtime",
+        "all_gather 被跳过并原样返回输入"
+      ],
+      [
+        "runtime",
+        "同款守卫错误跳过 all_reduce"
+      ],
+      [
+        "forward",
+        "各秩把本地分片当作完整结果继续计算"
+      ],
+      [
+        "forward",
+        "各秩使用不完整数据产生静默计算错误"
+      ],
+      [
+        "gate",
+        "核验聚合形状和内容并断言非目标轴为 1 时仍聚合"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "注释写「仅目标轴为 1 时跳过」，代码却检查任意轴含 1；cluster_axis=1 在 [1,2] mesh 上计算为 True and (1 in [1,2])，函数提前返回输入，尽管 axis 1 实际有 2 台设备、gather 本应执行。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "单设备守卫检查任意轴含 1 而非目标轴：cluster_axis=1 在 [1,N] mesh（axis1 有 N 设备）恒命中，直接返回输入不做 gather；all_reduce 同款守卫。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "同款守卫还门控 tt_all_reduce（ccl.py:160）。",
+        "original.behavior",
+        "token embedding 等本应跨卡聚合的张量被守卫错误跳过 all_gather（及同款守卫的 all_reduce）"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.behavior",
+        "token embedding 等本应跨卡聚合的张量被守卫错误跳过 all_gather（及同款守卫的 all_reduce）：每个 rank 拿着自己的分片当作完整结果继续算"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "token embedding 等本应跨卡聚合的张量被守卫错误跳过 all_gather（及同款守卫的 all_reduce）：每个 rank 拿着自己的分片当作完整结果继续算"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "每个 rank 拿着自己的分片当作完整结果继续算，输出静默错误（各 rank 看到的数据不完整），无任何警告"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "[1,N] mesh 上验证 all_gather 输出形状/内容（应含全 rank 分片）；单测断言非目标轴为 1 时仍执行 gather。"
+      ]
+    ],
+    "limit": "cluster_axis=1 时任一轴为 1 即命中守卫，仅非目标轴为 1 且目标轴设备数大于 1 时构成错误跳过。2×p150a、[1,2] mesh（TP=2）实测的是 decode token embedding 的 all_gather，all_reduce 共用同款守卫，未给出独立实测。改为判断 mesh_shape[cluster_axis]==1 仅为修复方向，编目时未见修复 PR。"
+  }
+}

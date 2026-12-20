@@ -1,0 +1,146 @@
+{
+  "id": "INF-1550",
+  "sha256": "e8fa7c34482d6092aefe204604b7bdc64dfa460a481798f72672209c00f5949e",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1550",
+    "nodes": [
+      [
+        "config",
+        "W8A8 MoE 开启 enable_fused_mc2=1"
+      ],
+      [
+        "kernel",
+        "GMM1 工作区宽度与行 stride 均取 K"
+      ],
+      [
+        "kernel",
+        "GMM1 每行写 N=2×moe_intermediate 个元素"
+      ],
+      [
+        "kernel",
+        "N>K 时行间覆盖且末行溢出 C 区"
+      ],
+      [
+        "output",
+        "N>K 且未崩溃时从首个 token 起乱码"
+      ],
+      [
+        "hardware",
+        "N远大于K时AI Core报invalid GM address崩溃"
+      ],
+      [
+        "gate",
+        "算子结果与反量化参考比相对误差"
+      ],
+      [
+        "gate",
+        "端到端仅翻转 enable_fused_mc2 做 A/B"
+      ],
+      [
+        "config",
+        "关闭 enable_fused_mc2 恢复连贯输出"
+      ],
+      [
+        "kernel",
+        "改用 bf16 专家权重走正确布局的变体"
+      ],
+      [
+        "gate",
+        "上游算子测试未覆盖 N>K 而漏检"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "enable_fused_mc2=1 时 MoE 由融合 CANN 算子 dispatch_ffn_combine 计算。",
+        "cause.behavior",
+        "W8A8 变体的 GMM1 输出工作区按输入维 K 分配、kernel 也按 K 定 stride"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "enable_fused_mc2=1 时 MoE 由融合 CANN 算子 dispatch_ffn_combine 计算。",
+        "cause.behavior",
+        "W8A8 变体的 GMM1 输出工作区按输入维 K 分配、kernel 也按 K 定 stride，而 GMM1 实际每行写 N=2×moe_intermediate 列"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "W8A8 变体的 GMM1 输出工作区按输入维 K 分配、kernel 也按 K 定 stride，而 GMM1 实际每行写 N=2×moe_intermediate 列；N>K 时行间互相覆盖、末行越界。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "GMM1 实际每行写 N=2×moe_intermediate 个元素，于是第 i 行写在 [i·K, i·K+N) 而不是 [i·N, i·N+N)：N>K 时行间重叠覆盖，最后一行还会溢出 C 区进入后面的 A 区或越出整个工作区。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "cause.behavior",
+        "N>K 时行间互相覆盖、末行越界。",
+        "effect.detail",
+        "enable_fused_mc2=1的W8A8 MoE在N>K时：加载正常但首token起乱码，图与eager均复现"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "cause.behavior",
+        "N>K 时行间互相覆盖、末行越界。",
+        "original.behavior",
+        "若 N 远大于 K 则直接崩在 AI Core 上并报 invalid GM address。"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "算子级用 M=128、K=2048、N=3072(k2=1536)、E=40、topk=7 的 W8A8 入参与反量化参考比相对误差"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "端到端只翻转 enable_fused_mc2 做 A/B",
+        "original.mechanism",
+        "端到端只翻转 enable_fused_mc2 即 A/B：0 输出连贯、1 变 token soup"
+      ],
+      [
+        4,
+        8,
+        "规避",
+        "original.mechanism",
+        "端到端只翻转 enable_fused_mc2 即 A/B：0 输出连贯、1 变 token soup"
+      ],
+      [
+        4,
+        9,
+        "规避",
+        "original.mechanism",
+        "bf16 变体（dispatch_ffn_combine_bf16）用独立的 N 宽缓冲与 N 定 stride 布局，行为正确，可作为参考。",
+        "original.mechanism",
+        "把 MoE 专家反量化回 bf16（走 bf16 变体）也恢复连贯。"
+      ],
+      [
+        3,
+        10,
+        "表现",
+        "original.mechanism",
+        "上游未发现该问题的原因：唯一的 W8A8 + enable_fused_mc2 端到端配置只在 A3，A2 的 W8A8 配置未开该开关；且算子测试用 n=k=1024，从不覆盖 N>K，scale 还全为 0。"
+      ]
+    ],
+    "limit": "限 dispatch_ffn_combine W8A8 变体开启 enable_fused_mc2=1 且 moe_intermediate_size>hidden_size/2。乱码时加载正常、服务不报错，图与 eager 均复现。bf16、关闭开关或 N≤K 正常。未给出崩溃的具体宽度阈值。编目时 issue open，正文称已开发并验证将 host C/A 区宽度、kernel 行步长、group 偏移、两条 epilogue 与区域递进改用 N 的补丁，未提供 PR 链接，合入状态未证实。"
+  }
+}

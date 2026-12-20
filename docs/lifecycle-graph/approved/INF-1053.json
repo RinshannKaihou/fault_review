@@ -1,0 +1,111 @@
+{
+  "id": "INF-1053",
+  "sha256": "530539b95d98d17ba9a2de568e833a6b0d0cc2e5cff1346b7fa65822d20023cb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1053",
+    "nodes": [
+      [
+        "decode",
+        "单芯片 TTSampling 走 top-k 且 vocab≥32768"
+      ],
+      [
+        "decode",
+        "decode_forward 传入仅有 logits 一半宽的 iota 索引"
+      ],
+      [
+        "kernel",
+        "多核 top-k 从截断的 logits 行选取 token"
+      ],
+      [
+        "decode",
+        "采样返回错误 token，部分超出词表"
+      ],
+      [
+        "metric",
+        "Mistral-7B-Instruct 的 Top-1 和 Top-5 下降"
+      ],
+      [
+        "gate",
+        "CI 仅走 argmax 快速路径"
+      ],
+      [
+        "gate",
+        "CI 全绿漏检 p=0.5 的 top-k 故障"
+      ],
+      [
+        "metric",
+        "隐藏态监控无法发现采样错误"
+      ],
+      [
+        "config",
+        "禁用整个 Mistral-7B 系列的设备端采样"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "tt-metal；TTSampling top-k 路径（temperature≠0 或 p∉{0,1}）+ multi-core topk（vocab≥32768）",
+        "original.mechanism",
+        "单芯片 `TTSampling` 在 top-k 路径（非 argmax fast path）上返回**错误 token**。`decode_forward` 交给 `ttnn.topk` 的 `iota` `indices_tensor` 宽度仅为 logits 的一半（padded vocab/2）"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "`decode_forward` 交给 `ttnn.topk` 的 `iota` `indices_tensor` 宽度仅为 logits 的一半（padded vocab/2），导致多核 top-k 选择从**截断的 logits 行**选出 token。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "单芯片 `TTSampling` 在 top-k 路径（非 argmax fast path）上返回**错误 token**。`decode_forward` 交给 `ttnn.topk` 的 `iota` `indices_tensor` 宽度仅为 logits 的一半（padded vocab/2），导致多核 top-k 选择从**截断的 logits 行**选出 token。",
+        "original.mechanism",
+        "padded vocab 32768 时 256 token 中 **126 个错误**，65536 时 **191 个错误**，部分返回的 token**超出词表范围**。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "Mistral-7B-Instruct 在 500 个 teacher-forced token 上 Top-1 从 96.4%（argmax 路径）跌到 83.2%（k=1, p=0.5 top-k 路径），Top-5 从 99.4% 跌到 85.4%。"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.behavior",
+        "top-k 采样返回错误 token（部分超词表），CI 全绿掩盖。",
+        "original.mechanism",
+        "所以 `p=0.5` 的 top-k 路径长期被掩盖。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "CI 使用 `temperature=0` 走 argmax fast path（`_is_force_argmax_sampling` 要求 `p ∈ {0.0, 1.0}`），所以 `p=0.5` 的 top-k 路径长期被掩盖。"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.behavior",
+        "top-k 采样返回错误 token（部分超词表），CI 全绿掩盖。属「采样 kernel 的索引张量宽度与 logits 不匹配→多核路径选择错误」**新子签名**——post-forward 结构性盲点，隐藏态监控不可见。"
+      ],
+      [
+        3,
+        8,
+        "规避",
+        "original.mechanism",
+        "workaround 是禁用整个 Mistral-7B family 的 on-device sampling"
+      ]
+    ],
+    "limit": "触发需同时满足 top-k 路径（temperature≠0 或 p∉{0,1}）和多核 top-k（vocab≥32768）。准确率对照仅限 Mistral-7B-Instruct 的 500 个 teacher-forced token，比较 argmax 与 k=1、p=0.5 的 top-k 路径。126/256 个 token 错误对应 padded vocab 32768。禁用设备端采样是针对整个 Mistral-7B 系列的规避措施，编目时未记录已合入的修复。"
+  }
+}

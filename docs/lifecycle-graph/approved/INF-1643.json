@@ -1,0 +1,113 @@
+{
+  "id": "INF-1643",
+  "sha256": "3a339a922eac2355050434c2e6d1e25b12ca34c461ac7bb4fb5fef4fd5e19009",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1643",
+    "nodes": [
+      [
+        "compiler",
+        "A5 二维块归约 K_POW2∈{2,4}"
+      ],
+      [
+        "kernel",
+        "仅部分车道参与 tl.sum 与 tl.atomic_add 归约"
+      ],
+      [
+        "kernel",
+        "生产 MoE 路由直方图少计为 256（应为 1024）"
+      ],
+      [
+        "forward",
+        "路由元数据交给 gather/scatter 的偏移错位"
+      ],
+      [
+        "forward",
+        "约四分之三的专家前向结果错误"
+      ],
+      [
+        "gate",
+        "将直方图总数与 T×K 对账"
+      ],
+      [
+        "gate",
+        "二维归约与一维 flatten 版本交叉对账"
+      ],
+      [
+        "gate",
+        "检查补齐内层 arange 宽度后计数是否变化"
+      ],
+      [
+        "kernel",
+        "内层 arange 宽度补到 8 并保留 k<K 掩码"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "当二维块的范围是 [TOKENS_PER_TILE, K_POW2] 且内层 constexpr 宽度 K_POW2 为 2 或 4（即 <8）时，对该块导出的 tl.sum 与 tl.atomic_add 归约只让一部分车道参与。",
+        "original.trigger_surface",
+        "Ascend A5 + 二维 [TPT,K_POW2] 块载入后的 tl.sum/tl.atomic_add，K_POW2∈{2,4}；A3 不复现"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "对该块导出的 tl.sum 与 tl.atomic_add 归约只让一部分车道参与。",
+        "original.mechanism",
+        "生产 MoE 用例 T=512、K=2、E=8、TOKENS_PER_TILE=512、K_POW2=2 统计出 256（应为 1024）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "每个 tile 的计数少算，compute_routing_metadata 交给 gather/scatter 的偏移因此错位，约四分之三的专家前向结果不对。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "compute_routing_metadata 交给 gather/scatter 的偏移因此错位，约四分之三的专家前向结果不对。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "original.behavior",
+        "整个过程没有编译错误、没有 NaN，shape 和 dtype 都合法，只有把直方图总数与 T×K 对账才会发现少了。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "对二维 tile 归约与一维 flatten 版本交叉对账",
+        "original.mechanism",
+        "同索引的一维 flatten + atomic_add 总量正确"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "把内层 arange 宽度补齐后计数变化即为信号"
+      ],
+      [
+        1,
+        8,
+        "规避",
+        "mitigation.fix",
+        "规避：内层 arange 宽度补到 8 并保留 k<K 的 mask",
+        "original.mechanism",
+        "把内层 tl.arange 宽度补到 8 同时保留 k<K 掩码后计数恢复。"
+      ]
+    ],
+    "limit": "256（应为 1024）仅对应 A5 生产用例 T=512、K=2、E=8、TOKENS_PER_TILE=512、K_POW2=2。A5 上 T=256、E=32、K=8 的测试形状及 A3 上 K=2 均正常。二维载入转储与主机内存逐位一致，tl.reshape 到一维不能修复。编目时 issue 仍为 open，无修复 PR。"
+  }
+}

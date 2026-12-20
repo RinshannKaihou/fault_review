@@ -1,0 +1,78 @@
+{
+  "id": "TRN-0317",
+  "sha256": "616da8eac530814b8e7cf4eea787e464eeaf1b2d754a04f587962af43a30b5fd",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0317",
+    "nodes": [
+      [
+        "grad",
+        "BF16 反传后、step 前调用 safe_set_full_grad"
+      ],
+      [
+        "grad",
+        "setter 将替换梯度写入 staging param.grad"
+      ],
+      [
+        "optim",
+        "BF16_Optimizer 的 step 读取独立累加缓冲"
+      ],
+      [
+        "optim",
+        "读写缓冲不一致且未报错时，更新静默使用修改前梯度"
+      ],
+      [
+        "grad",
+        "开启 immediate 累积且参数跨优化器分区时抛形状错误"
+      ],
+      [
+        "gate",
+        "两真实 DP rank 双累加模式检查 getter 与 SGD 更新"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "DeepSpeed safe_set_full_grad() 的 BF16 分支把替换梯度写入 staging param.grad",
+        "original.behavior",
+        "BF16 DeepSpeed 训练中，在 backward 之后、optimizer.step 之前通过 safe_set_full_grad 修改梯度（掩蔽、置零、替换）"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "DeepSpeed safe_set_full_grad() 的 BF16 分支把替换梯度写入 staging param.grad，但 BF16_Optimizer 的 step 从独立的累加缓冲（accumulation buffer）读取：backward 与 step 之间经 safe_set_full_grad 做的梯度掩蔽/替换被静默忽略——写进去的梯度不参与更新。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "BF16_Optimizer 的 step 从独立的累加缓冲（accumulation buffer）读取：backward 与 step 之间经 safe_set_full_grad 做的梯度掩蔽/替换被静默忽略——写进去的梯度不参与更新。",
+        "original.behavior",
+        "训练照常运行、无报错无日志，但 step 实际使用的是修改前的原始梯度——梯度手术类操作静默失效。"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "开启 immediate 累积（bf16.immediate_grad_update）且参数跨优化器分区时，该路径直接报形状错误（fail-loud 变体）。",
+        "original.trigger_surface",
+        "DeepSpeed BF16_Optimizer + safe_set_full_grad 用户路径；ZeRO-1/2；immediate_grad_update 跨分区参数为 fail-loud 变体"
+      ],
+      [
+        3,
+        5,
+        "检测",
+        "mitigation.detect",
+        "回归含两真实 DP rank、双累加模式、BF16 ZeRO-1 与 ZeRO-2 兄弟路径、矩阵/偏置参数、双累加微批、零/非零替换梯度，检查公开 getter 与 SGD 参数更新"
+      ]
+    ],
+    "limit": "编目时 PR #8856 仍为 open、未合入，拟将 setter 改为写既有完整累加缓冲，匹配 getter 的 BF16 检测，普通梯度与 ZeRO 分片梯度分支不变。另附 Gloo 后端 CPU 复现脚本，未说明整套回归均在 CPU 上执行。"
+  }
+}

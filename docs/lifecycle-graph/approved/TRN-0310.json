@@ -1,0 +1,107 @@
+{
+  "id": "TRN-0310",
+  "sha256": "ea66e554971d57a55e6129e44c9175ff95ee5216b20835dcf7b0b36807cc2fce",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0310",
+    "nodes": [
+      [
+        "sync",
+        "非 LoRA merged/dense 在 rank0 同步权重"
+      ],
+      [
+        "sync",
+        "先 resume 后发布新版本号"
+      ],
+      [
+        "rollout",
+        "恢复服务后 worker 仍读旧版本并派发请求"
+      ],
+      [
+        "rollout",
+        "新权重生成的样本被标为旧版本"
+      ],
+      [
+        "batch",
+        "max_staleness 门误丢新样本（门限 0 时尤甚）"
+      ],
+      [
+        "metric",
+        "staleness 观测偏离真实情况"
+      ],
+      [
+        "batch",
+        "批次构成偏离真实情况"
+      ],
+      [
+        "policy",
+        "训练照常进行且无报错"
+      ],
+      [
+        "gate",
+        "对版本发布与 resume 顺序做单元断言"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "rank0 的 _sync_weight_merged 按 resume()→model_version+=1→update_model_version() 执行，版本发布在 resume 之后。",
+        "original.trigger_surface",
+        "AsyncGRPOTrainer / AsyncDistillationTrainer 的 merged dense 权重同步（非 LoRA 版本化模式）；每次同步的 resume 与版本发布间隙。"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "v7 live、服务暂停更新到 v8、resume() 返回后 worker 仍在读 v7 时派发 /v1/completions、随后 trainer 才 publish v8"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "resume() 返回后 worker 仍在读 v7 时派发 /v1/completions、随后 trainer 才 publish v8——该请求用 v8 权重生成但 RolloutSample.model_version 标 v7。"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "effect.detail",
+        "vLLM 已用新权重出 token 但样本标旧版本，新样本可被 max_staleness 门当过期丢弃（门限 0 时尤甚）"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.behavior",
+        "期间 vLLM 已用新权重出 token，样本却标着旧版本号；训练照常进行、无任何报错。后果是刚生成的新样本被 max_staleness 门当成过期丢弃（门限 0 时尤甚），或 staleness 观测/批次构成与真实情况偏离。"
+      ],
+      [
+        3,
+        6,
+        "可能",
+        "original.behavior",
+        "期间 vLLM 已用新权重出 token，样本却标着旧版本号；训练照常进行、无任何报错。后果是刚生成的新样本被 max_staleness 门当成过期丢弃（门限 0 时尤甚），或 staleness 观测/批次构成与真实情况偏离。"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.behavior",
+        "期间 vLLM 已用新权重出 token，样本却标着旧版本号；训练照常进行、无任何报错。"
+      ],
+      [
+        1,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对版本发布与 resume 的相对顺序做单元断言（issue 提供了六场景生产方法级回归，fork CI PASS）。"
+      ]
+    ],
+    "limit": "仅适用于 AsyncGRPOTrainer 和 AsyncDistillationTrainer 的非 LoRA merged/dense 同步，与 LoRA 双读问题不同。错标取决于请求落入发布窗口，依据为源码分析，未做端到端 GPU 事故复现。报告者建议暂停期间先发布版本再 resume，fork 六场景 CPU 回归通过，截至 2026-10-18 修复未合入上游。"
+  }
+}

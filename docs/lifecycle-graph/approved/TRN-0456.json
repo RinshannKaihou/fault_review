@@ -1,0 +1,109 @@
+{
+  "id": "TRN-0456",
+  "sha256": "6f01f5c900c7efca74af9e0b3fcd99090466e850f7ed7fc1f39209c293a06889",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0456",
+    "nodes": [
+      [
+        "kernel",
+        "参数张量元素数 numel%8≠0"
+      ],
+      [
+        "kernel",
+        "accum UB→UB 搬运使用裸三参 DataCopy"
+      ],
+      [
+        "kernel",
+        "末块 tileSize%8≠0 时按 32B 向下取整丢尾"
+      ],
+      [
+        "kernel",
+        "accum 尾部恰有 numel%8 个元素写错，var 正常"
+      ],
+      [
+        "optim",
+        "二阶矩状态静默错位"
+      ],
+      [
+        "optim",
+        "训练轨迹偏离"
+      ],
+      [
+        "optim",
+        "长跑后个别参数更新方向劣化"
+      ],
+      [
+        "gate",
+        "对非 8 对齐参数比对 accum 尾部与 golden"
+      ],
+      [
+        "gate",
+        "核对 TTK/GEIR 失败集是否逐名一致以定位内核"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "cause.behavior",
+        "kernel 端 accum UB 搬运用裸三参 DataCopy（按 32B 向下取整），numel%8≠0 时尾部元素被丢弃、回写取到错误数据"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "ComputeFP32 中 accum→outAccum 的 UB→UB 搬运使用裸三参 AscendC::DataCopy(outAccumLocal, accumLocal, tileSize)，该接口按 32B 块搬运，元素数非 32B 整数倍时向下取整丢尾部"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "末块 tileSize%8≠0 时 CopyOut 回写 GM 的尾部元素取到错误数据。",
+        "effect.detail",
+        "参数元素数非 8 对齐时 accum（二阶矩）输出尾部 numel%8 个元素为错值（135/135 用例零例外，var 输出恒正确）"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "该参数的累积器（accum）状态尾部 1~7 个元素每次更新都写成错误值，而参数本体（var）输出正常；没有任何报错，训练继续跑，但该参数的二阶矩状态已悄悄错位"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "优化器状态静默错位后训练轨迹偏离。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "该参数的二阶矩状态已悄悄错位，长跑后表现为个别参数更新方向劣化。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 numel%8≠0 参数检查 accum 尾部与 golden"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "TTK/GEIR 双通路失败集逐名一致可定位 kernel",
+        "original.mechanism",
+        "TTK kernel 与 GEIR 双通路失败用例集逐名一致（缺陷在 kernel 二进制）"
+      ]
+    ],
+    "limit": "Ascend 950PR/CANN 9.2.0 下，497 个存量用例中 362 个对齐用例全过，135 个非对齐用例全败，numel=1 即可复现。另有独立的 Tiling coreNum 有符号乘法溢出，未给出触发条件、后果、检测方法或与尾块错值的因果联系。尾块修复建议为 UB 搬运长度向上取整到 32B，CopyOut 按真实字节长度回写。编目回访时 MR !12905 仍为 open，KERNEL 497/497、GEIR 49/49、外部 29 条 GEIR 失败集复验及 determinism 41/41 均通过，未证实合入或发布。"
+  }
+}

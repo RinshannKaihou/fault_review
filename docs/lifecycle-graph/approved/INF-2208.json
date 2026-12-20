@@ -1,0 +1,113 @@
+{
+  "id": "INF-2208",
+  "sha256": "9e75c31b8a1d805f179eb7ee52e9c5c48918282588cd088b11714f9107858497",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2208",
+    "nodes": [
+      [
+        "config",
+        "BHLNC 非密集 KV 层启用 MooncakeStoreConnector"
+      ],
+      [
+        "kv",
+        "按 head 注册时将整块步长误作传输长度"
+      ],
+      [
+        "kv",
+        "get 越过 4KB 段覆盖下一物理块"
+      ],
+      [
+        "kv",
+        "相邻块属其他请求时污染其 KV"
+      ],
+      [
+        "output",
+        "命中 store 的请求静默答错"
+      ],
+      [
+        "output",
+        "未发生 load 的旁观请求也大量答错"
+      ],
+      [
+        "kv",
+        "put 拷贝 48 个重叠整块窗口"
+      ],
+      [
+        "kv",
+        "每块传输字节数膨胀至 48 倍"
+      ],
+      [
+        "runtime",
+        "store 约 430 块即提前写满"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM 0.29+ + VLLM_KV_CACHE_LAYOUT=BHLNC + MooncakeStoreConnector（kv_both/load/store 任一）+ 每 head 非密集 KV 层（多头模型普遍成立）",
+        "original.mechanism",
+        "对非密集层按 head 注册 region 时 block_lens.append(head_cache.stride(0)*element_size()) 把 BHLNC 视图 (B,H,N,C) 的整块步长 196608B 同时当作块间距与每个 head segment 的传输长度"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "按 head 注册传输区时把整块步长同时当块间距与传输长度，BHLNC 下每 4KB segment 传输 196608 字节并越写相邻块。",
+        "original.mechanism",
+        "每次 get 向每个 segment 之后多写至 192KB 覆盖下一物理块。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "effect.detail",
+        "BHLNC 开启 Mooncake 传输后，load 越过 4KB segment 写进下一物理块（常属其他请求）"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "effect.detail",
+        "load 越过 4KB segment 写进下一物理块（常属其他请求）：600 题温度 0 对照错误 54-60 条 vs 无连接器 0 条",
+        "original.behavior",
+        "开启 BHLNC KV 布局并使用 Mooncake 传输后，服务不报任何错误，但命中 store 的请求与共享 store 的其他请求答案开始变错"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "effect.detail",
+        "BHLNC 开启 Mooncake 传输后，load 越过 4KB segment 写进下一物理块（常属其他请求）：600 题温度 0 对照错误 54-60 条 vs 无连接器 0 条",
+        "original.behavior",
+        "命中 store 的请求与共享 store 的其他请求答案开始变错：600 题温度 0 压测中 54-60 题答错（对照组 0-8 题），且大量错误来自根本没有加载动作的旁观请求"
+      ],
+      [
+        1,
+        6,
+        "导致",
+        "original.mechanism",
+        "整块步长 196608B 同时当作块间距与每个 head segment 的传输长度；实际每 head 块仅 4096B 密集。每次 put 拷 48 个重叠整块窗口"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "每次 put 拷 48 个重叠整块窗口，每次 get 向每个 segment 之后多写至 192KB 覆盖下一物理块。T4+Qwen2.5-0.5B-Instruct（24 层 2 KV 头 block16 fp16）实测：LBNHC 196608 B/block vs BHLNC 9437184 B/block（48 倍）"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.behavior",
+        "日志可见每块传输字节数 48 倍膨胀（196KB 变 9.4MB）、store 约 430 块就报 insufficient space 提前写满。"
+      ]
+    ],
+    "limit": "适用于 vLLM 0.29+ 使用 MooncakeStoreConnector（kv_both/load/store 任一）的 BHLNC 每 head 非密集 KV 层，LBNHC 与无连接器路径不受此故障影响。48 倍为 T4+Qwen2.5-0.5B-Instruct（24 层、2 KV 头、block16、fp16）实测值。8 并发、600 题、温度 0 对照中 BHLNC 错误 60/56/54 题，关闭连接器 0 题，LBNHC 6-8 题。编目时 issue 仍开放，未见修复 PR。"
+  }
+}

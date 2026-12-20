@@ -1,0 +1,129 @@
+{
+  "id": "INF-0824",
+  "sha256": "befc05eb0fc54d05ba3e898ef568184e08091a6a2a04cccb9ca053ecb83ce157",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0824",
+    "nodes": [
+      [
+        "kernel",
+        "tt-train 运行融合 SDPA 内核"
+      ],
+      [
+        "kernel",
+        "sdpa_fw 校验放行 None 掩码"
+      ],
+      [
+        "forward",
+        "ring-attention 以 None 掩码调用 sdpa_fw"
+      ],
+      [
+        "kernel",
+        "None 分支对未创建的掩码 CB 执行 apply/pop"
+      ],
+      [
+        "kernel",
+        "cb_wait_front 等待永不写入的掩码 CB"
+      ],
+      [
+        "kernel",
+        "前向死锁或产出垃圾值"
+      ],
+      [
+        "kernel",
+        "Wormhole 上前后向 softmax scale 不一致"
+      ],
+      [
+        "kernel",
+        "训练出现静默数值漂移"
+      ],
+      [
+        "kernel",
+        "全掩码行得分均为 -inf"
+      ],
+      [
+        "kernel",
+        "sdpa_bw 的 softmax 分母为零"
+      ],
+      [
+        "grad",
+        "全掩码行反向产生 NaN"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "表现",
+        "cause.behavior",
+        "sdpa_fw 的 None mask 分支无条件 apply/pop 一个 host 从不创建的 mask CB，validation 却放行"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "cause.behavior",
+        "sdpa_fw 的 None mask 分支无条件 apply/pop 一个 host 从不创建的 mask CB，validation 却放行"
+      ],
+      [
+        2,
+        3,
+        "触发",
+        "original.mechanism",
+        "环形注意力（ring-attention）路径恰好以 `sdpa_fw(..., None)` 调用。",
+        "original.mechanism",
+        "`#else`（`mask_type == None`）分支无条件调用 `apply_mask_on_reg(cb_attn_mask)` 与 `cb_pop_front(cb_attn_mask)`，但 host 侧对 None 从不创建该 CB"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "但 host 侧对 None 从不创建该 CB（program_factory.cpp:401 以 `mask_type != None` 守卫）、reader 从不读 mask tile——`cb_wait_front` 等待一个永不 push 的 CB"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "`cb_wait_front` 等待一个永不 push 的 CB → **死锁或 garbage**"
+      ],
+      [
+        0,
+        6,
+        "表现",
+        "original.mechanism",
+        "同 issue 另报 Wormhole 上 sdpa 前向/反向 **softmax scale 不一致**"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "effect.detail",
+        "Wormhole 上 fw/bw scale 不一致造成训练静默数值漂移；"
+      ],
+      [
+        0,
+        9,
+        "表现",
+        "cause.behavior",
+        "sdpa_bw 对全掩码行分母为 0。"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "`sdpa_bw` 在 fully-masked rows 上产生 **NaN**（all -inf scores → softmax 分母 0）"
+      ],
+      [
+        9,
+        10,
+        "导致",
+        "original.mechanism",
+        "`sdpa_bw` 在 fully-masked rows 上产生 **NaN**（all -inf scores → softmax 分母 0）"
+      ]
+    ],
+    "limit": "三种故障为同一 issue 的并列报告，未证明共享根因。None 分支需传入 None 且校验放行。scale 不一致仅报告于 Wormhole，未定位训练漂移的具体阶段。全掩码行验证覆盖有缺口，编目时未记录已合入的修复。"
+  }
+}

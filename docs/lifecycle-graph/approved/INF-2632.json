@@ -1,0 +1,109 @@
+{
+  "id": "INF-2632",
+  "sha256": "b5cf72128f9f64429b12056c808d2f3c09a55ba8c1cde48d88db149a9d35f2fa",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2632",
+    "nodes": [
+      [
+        "schedule",
+        "抢占立即释放块并在同一步复用"
+      ],
+      [
+        "kv",
+        "HF3FS 异步保存仅等待入队时的 CUDA 事件"
+      ],
+      [
+        "kv",
+        "连接器未实现 handle_preemptions"
+      ],
+      [
+        "forward",
+        "另一请求前向写入复用块"
+      ],
+      [
+        "kv",
+        "排队保存按原哈希存下他人 KV"
+      ],
+      [
+        "kv",
+        "同前缀请求缓存命中并加载错误 KV"
+      ],
+      [
+        "forward",
+        "从 prefill 开始使用错误上下文"
+      ],
+      [
+        "output",
+        "输出静默退化或答非所问"
+      ],
+      [
+        "metric",
+        "服务端无报错、无异常指标"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "抢占路径 Scheduler._preempt_request → _free_request_blocks 立即释放该请求的 block，且不调用 request_finished；同一步里这些 block 可以分给别的请求并被其前向写入。"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "cause.behavior",
+        "HF3FS 保存异步排队，gather 前只等入队时的 CUDA event；抢占直接释放 block 且不走 request_finished，连接器未实现 handle_preemptions，被复用块内容被当成原 KV 存下。",
+        "original.mechanism",
+        "于是仍在排队的保存会 gather 到另一个请求的 KV，并以被抢占请求的 block hash 存下"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "KVConnectorBase_V1.handle_preemptions 正是为这种异步保存场景准备的钩子（注释要求在被覆盖前处理被抢占请求），但 HF3FSKVConnector 没有实现它。于是仍在排队的保存会 gather 到另一个请求的 KV，并以被抢占请求的 block hash 存下"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "同一步里这些 block 可以分给别的请求并被其前向写入。",
+        "original.mechanism",
+        "于是仍在排队的保存会 gather 到另一个请求的 KV，并以被抢占请求的 block hash 存下"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "并以被抢占请求的 block hash 存下；之后命中该前缀的请求加载到错误 KV。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "之后任何命中该前缀的请求都会读到不属于自己的 KV，从 prefill 开始上下文就是错的"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "从 prefill 开始上下文就是错的，输出静默退化或答非所问"
+      ],
+      [
+        5,
+        8,
+        "表现",
+        "original.behavior",
+        "之后任何命中该前缀的请求都会读到不属于自己的 KV，从 prefill 开始上下文就是错的，输出静默退化或答非所问，服务端无报错、无异常指标。"
+      ]
+    ],
+    "limit": "共同前提为 HF3FSKVConnector（kv_role=kv_both）开启前缀缓存、异步保存在飞且抢占块同一步被复用覆盖。vLLM main 17323e0b1c 上以 48 个 GPU block、两条各 253 token 的 prompt、各自贪心解码 480 token 复现，测试挂起目标首次保存直到另一请求停止，15 页中 14 页存成另一请求的 KV，其他规模未证实。报告者称补上等待在飞保存的 handle_preemptions 后 15 页相对误差均为 0.0，拟提 PR，截至 2026-11-28 未附链接、未核实合入。"
+  }
+}

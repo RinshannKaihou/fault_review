@@ -1,0 +1,78 @@
+{
+  "id": "TRN-0140",
+  "sha256": "c68bd45983118e4ecb27a57716d46f669d5bae6495ffadb8f8ba3da74801647d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0140",
+    "nodes": [
+      [
+        "kernel",
+        "autotune 首调执行全部候选 tiling"
+      ],
+      [
+        "config",
+        "非2的幂 head_num 存在不整除分块"
+      ],
+      [
+        "kernel",
+        "块内 head 坐标误比全局 head 数"
+      ],
+      [
+        "kernel",
+        "pid_head>0 的块掩码过宽"
+      ],
+      [
+        "kernel",
+        "bwd 幻影 lane：内部 token 污染下一切片，行尾写界外"
+      ],
+      [
+        "runtime",
+        "有 slack 时数百 step 后 NaN 或 illegal access"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "触发",
+        "effect.detail",
+        "autotune 首次调用即执行越界。",
+        "original.mechanism",
+        "autotuner 首次调用把每个候选 tiling 都执行一遍，不安全配置无论胜出与否都已跑过。"
+      ],
+      [
+        1,
+        4,
+        "触发",
+        "original.mechanism",
+        "`BLOCK_H` 在 {1..128} autotune，任何非 2 的幂 head_num 都存在 `head_num % BLOCK_H != 0` 的 tiling",
+        "cause.behavior",
+        "head_num 不整除 BLOCK_H 时幻影 lane 在 bwd 越界写。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "RoPE apply 的四个 Triton kernel 用块内 head 坐标比较全局 head 数作边界掩码，pid_head>0 的块掩码过宽"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "pid_head>0 的块掩码过宽，head_num 不整除 BLOCK_H 时幻影 lane 在 bwd 越界写。",
+        "original.mechanism",
+        "bwd kernel 经同一掩码 `tl.store`：幻影 lane 是**写**不是读——内部 token 静默污染下一 token 的 head 0–3 rope 切片（与合法 writer 竞争），行尾 token 越界写到分配之外。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "effect.detail",
+        "有分配 slack 时进程存活、下一 token 的 rope 切片与分配外内存被静默写坏，数百 step 后才出现与根因解耦的 NaN 或 illegal access"
+      ]
+    ],
+    "limit": "过宽掩码与不整除 tiling 是越界写的共同前提，autotune 首调会遍历候选。有 slack 时延迟症状的具体传播链未证明，编目时检测与修复仍待定。"
+  }
+}

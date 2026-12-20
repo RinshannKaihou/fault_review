@@ -1,0 +1,120 @@
+{
+  "id": "INF-2069",
+  "sha256": "b347786ea3f5f10236dac854fb895b4d07bea6d8815e6a399cb429e6aad6efd5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2069",
+    "nodes": [
+      [
+        "schedule",
+        "同次 prefill 内多条序列 used 长度不等"
+      ],
+      [
+        "kernel",
+        "SetBaseSize 判定 sameSeqUsed 为 false"
+      ],
+      [
+        "kernel",
+        "跳过小 M 的分块尺寸调整"
+      ],
+      [
+        "kernel",
+        "沿用默认 mBaseSize=128"
+      ],
+      [
+        "kernel",
+        "同一请求的 compressed_kv 随批组成改变"
+      ],
+      [
+        "kv",
+        "压缩 KV 缓存中该请求的条目出现差异"
+      ],
+      [
+        "forward",
+        "后续 attention 与 logits 偏移"
+      ],
+      [
+        "output",
+        "长上下文问答给出看似合理的错误答案"
+      ],
+      [
+        "metric",
+        "日志与指标均未报错"
+      ],
+      [
+        "gate",
+        "对比单请求与变长混批的压缩结果、首 token 和 logprob"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "对 cu_seqlens=[0,12,23] 这类变长批 sameSeqUsed 变为 false",
+        "original.trigger_surface",
+        "DeepSeek V4 W4A8 + DSA compressor + 一次 prefill 内多条序列 used 长度不等（含 0 长度行）"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "只有全等时才按 firstBatchSeqUsed 缩小 constInfo.mBaseSize；对 cu_seqlens=[0,12,23] 这类变长批 sameSeqUsed 变为 false，小 M 的 base size 调整被整体跳过"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "小 M 的 base size 调整被整体跳过，保持默认 mBaseSize=128。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "SetBaseSize 只在批内各序列 used 长度全相同时缩小 mBaseSize，变长批被判为不同长度后跳过该分支、沿用默认 128，同一请求的压缩结果随批组成改变。",
+        "original.mechanism",
+        "确认 divergence 首次出现在 _C_ascend.compressor 内部，旧输出 compressed_kv 有 3 个 bf16 元素相差 0.00048828125"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "同一请求单独 prefill 与混在变长批中 prefill，compressor 输出的 compressed_kv 有 3 个 bf16 元素不同、最大绝对差 4.88e-4；差异写入压缩 KV 后传导到后续 attention 与 logits。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "差异写入压缩 KV 后传导到后续 attention 与 logits。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "随后 attention/logits 被带偏，长上下文问答给出看似合理的错误答案"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.behavior",
+        "随后 attention/logits 被带偏，长上下文问答给出看似合理的错误答案，日志与指标没有任何报错。"
+      ],
+      [
+        4,
+        9,
+        "检测",
+        "mitigation.detect",
+        "同一请求分别在单请求与变长混批下 prefill，逐元素比对 compressor 输出的 compressed_kv，并对比首 token 与 logprob"
+      ]
+    ],
+    "limit": "触发环境为 DeepSeek V4 W4A8 与 DSA compressor，变长批可含 0 长度行。报告者固定权重与状态等输入后确认首个分歧在 compressor 内部。建议去掉等长门控、按批内最大 used 长度计算候选 base size。改后离线回放 single_vs_batch diff_count=0，TP16DP2EP 实权重 smoke 中首 token 与 logprob 一致。编目时 issue 仍 open，未核实改法是否合并。"
+  }
+}

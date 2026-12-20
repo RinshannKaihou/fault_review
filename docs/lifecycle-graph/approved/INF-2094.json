@@ -1,0 +1,111 @@
+{
+  "id": "INF-2094",
+  "sha256": "8c1d1d9304183eb288beb5e2023c5dd9f68d9fcc498cef116b2d0b64784f3b73",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2094",
+    "nodes": [
+      [
+        "hardware",
+        "310P 独立 HBM 已有同卡他进程占用"
+      ],
+      [
+        "kv",
+        "将他进程 HBM 误计为本实例可回收占用"
+      ],
+      [
+        "kv",
+        "从本实例 KV 预算重复扣除他进程 HBM"
+      ],
+      [
+        "kv",
+        "利用率 0.5 时 KV 实测仅 0.09 GiB"
+      ],
+      [
+        "runtime",
+        "最大长度约 768，4096 上下文启动失败"
+      ],
+      [
+        "kv",
+        "利用率 0.52 时 KV 实测仅 0.57 GiB"
+      ],
+      [
+        "runtime",
+        "利用率 0.52 时他进程显存稍有波动即启动失败"
+      ],
+      [
+        "metric",
+        "启动报错仅提示 KV Cache 不足"
+      ],
+      [
+        "metric",
+        "共卡检查启动日志中的请求量、非 KV 占用和最终 KV 容量"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "310P EP/独立 HBM + 同 Device 上已有其他进程占用 HBM 时的 vLLM 实例启动",
+        "original.mechanism",
+        "total_memory - free_memory 是设备全局占用，包含 MindIE 或其他 vLLM 实例持有的 HBM，而 non_torch_increase 只是本实例 profiling 期间的增量，于是既有进程占用被当成「空 cache 能回收的本实例占用」又扣了一次。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "于是既有进程占用被当成「空 cache 能回收的本实例占用」又扣了一次。该占用本已由启动条件 init_snapshot.free_memory >= requested_memory 限制，不应再从本实例预算里扣。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "310P 专用 determine_available_memory() 用 total-free 取设备全局占用，再从本实例 KV 预算里扣一次，其他进程已占的 HBM 因此被重复扣除。",
+        "original.mechanism",
+        "实测 43.24 GiB 设备、mindie_llm_back 占 19313 MB、free 23.45 GiB 时，requested 21.62 GiB 通过启动检查，最终 KV 只有 0.09 GiB；按公式应约 9.95 GiB。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "gpu_memory_utilization=0.5 时服务只能拿到 0.09 GiB KV Cache，最大长度约 768，4096 上下文的启动直接失败"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "cause.behavior",
+        "310P 专用 determine_available_memory() 用 total-free 取设备全局占用，再从本实例 KV 预算里扣一次，其他进程已占的 HBM 因此被重复扣除。",
+        "original.behavior",
+        "把利用率提到 0.52 只换来 0.57 GiB，启动余量不足 1 GiB，别的服务显存稍一波动就又起不来。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "把利用率提到 0.52 只换来 0.57 GiB，启动余量不足 1 GiB，别的服务显存稍一波动就又起不来。"
+      ],
+      [
+        2,
+        7,
+        "表现",
+        "original.behavior",
+        "设备在 npu-smi 里一直是 Health: OK，空闲 HBM 也确实够（23.45/43.24 GiB），失败信息只表现为 KV Cache 不够，看不出是预算算错。"
+      ],
+      [
+        2,
+        8,
+        "检测",
+        "mitigation.detect",
+        "同卡留他进程占用后看启动日志的 requested_memory、non_kv_cache_memory 与最终 available_kv_cache_memory_bytes，KV 容量应约等于（预算-本实例 non-KV）/2"
+      ]
+    ],
+    "limit": "实测为 310P 上 Qwen3-0.6B（FP16，TP1）与 MindIE 共卡。设备 43.24 GiB，MindIE 占 19313 MB，利用率 0.5 时约 9.95 GiB 是公式预期值。310P 未继承通用 Ascend worker 的修复。issue 建议改为 (requested_memory - profile_result.non_kv_cache_memory)//2，编目时 issue 已关闭，未见对应 PR，未核实是否合入。"
+  }
+}

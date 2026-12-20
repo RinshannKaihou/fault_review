@@ -1,0 +1,131 @@
+{
+  "id": "TRN-0808",
+  "sha256": "f8b24a7bbc0cff2949dbceb19977eba429b5ec67b96004bfa07b3dda891f7401",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0808",
+    "nodes": [
+      [
+        "config",
+        "梯度累积下开启动态采样"
+      ],
+      [
+        "batch",
+        "重采样流复用连续重复批次的 RepeatSampler"
+      ],
+      [
+        "batch",
+        "每次仅取一次而反复取得同一批"
+      ],
+      [
+        "batch",
+        "零方差组重试耗尽后回退原批"
+      ],
+      [
+        "batch",
+        "非零方差提示词连续占满多个 step"
+      ],
+      [
+        "config",
+        "colocate 且 vllm_tensor_parallel_size>1"
+      ],
+      [
+        "rollout",
+        "请求 seed 按 TP 组固定"
+      ],
+      [
+        "rollout",
+        "同批重抽时返回相同 completion"
+      ],
+      [
+        "batch",
+        "训练数据多样性下降"
+      ],
+      [
+        "runtime",
+        "重采样算力被浪费"
+      ],
+      [
+        "metric",
+        "记录重采样索引检查连续重复"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "effect.detail",
+        "开 gradient accumulation（steps_per_generation>1）时，std=0 的 prompt 被反复抽到、重试预算耗尽后回退原批；std>0 的 prompt 也连续占满多个 step",
+        "original.behavior",
+        "开 --dynamic_sample true 后训练照常进行，但 std=0 的 prompt 会被反复重采样"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "重采样流复用第二份 train dataloader，其 RepeatSampler 把每个 generation batch 连续重复 N 次；每次 resample 只取一次。",
+        "original.mechanism",
+        "_dynamic_sampling 每次重采样只调一次 next(self.dynamic_resample_iterator)，拿到的正是刚用过的那一批"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "std=0 的 prompt 被反复重抽，重试预算耗尽后报「There are still std=0 groups present after N retries.」并回退原批"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "拿到的正是刚用过的那一批：std=0 的 prompt 被反复重抽，重试预算耗尽后报「There are still std=0 groups present after N retries.」并回退原批；std>0 的 prompt 也会连续填满多个 step。"
+      ],
+      [
+        5,
+        6,
+        "触发",
+        "original.mechanism",
+        "colocate 且 vllm_tensor_parallel_size>1 时请求 seed 按 TP 组固定"
+      ],
+      [
+        2,
+        7,
+        "导致",
+        "original.mechanism",
+        "colocate 且 vllm_tensor_parallel_size>1 时请求 seed 按 TP 组固定，重抽还返回相同 completion。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "colocate 且 vllm_tensor_parallel_size>1 时请求 seed 按 TP 组固定，重抽还返回相同 completion。"
+      ],
+      [
+        2,
+        8,
+        "导致",
+        "original.behavior",
+        "std>0 的同一个 prompt 也会连续出现在多个 step。默认开梯度累积时几乎每个 run 都会遇到，数据多样性下降、重采样算力被浪费，无报错。"
+      ],
+      [
+        2,
+        9,
+        "导致",
+        "original.behavior",
+        "std=0 的 prompt 会被反复重采样、重试预算耗尽后退回原 batch，日志只剩「There are still std=0 groups present after N retries.」；std>0 的同一个 prompt 也会连续出现在多个 step。默认开梯度累积时几乎每个 run 都会遇到，数据多样性下降、重采样算力被浪费，无报错。"
+      ],
+      [
+        2,
+        10,
+        "检测",
+        "mitigation.detect",
+        "记录每次 dynamic_sample 重采样拿到的 prompt id/数据索引，检查同一 batch 是否在连续 step 内重复"
+      ]
+    ],
+    "limit": "同批重抽需开启动态采样、repeat_count = num_iterations * steps_per_generation 大于 1 且每次仅取一次。steps_per_generation 默认等于 gradient_accumulation_steps，默认配置下 gradient_accumulation_steps=1 且 num_iterations=1 时不触发。相同 completion 仅在 colocate 且 vllm_tensor_parallel_size>1、请求 seed 按 TP 组固定的重抽场景中有证据。编目时修复待定，使用 repeat_count=1 的独立 sampler 仅为建议。"
+  }
+}

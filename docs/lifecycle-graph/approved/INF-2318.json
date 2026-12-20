@@ -1,0 +1,140 @@
+{
+  "id": "INF-2318",
+  "sha256": "605914ecef581596ddd01ac7aba47fdb1608d1b0c45e8cb58a6dc18a68232408",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2318",
+    "nodes": [
+      [
+        "schedule",
+        "DP暂停保留活请求时未达成一致的rank持续跑dummy批"
+      ],
+      [
+        "runtime",
+        "FULL模式提交活块表后元数据NULL填充范围为空"
+      ],
+      [
+        "kv",
+        "dummy行保留活请求块编号"
+      ],
+      [
+        "kv",
+        "dummy长度为1时align选中长请求已释放复用的首块"
+      ],
+      [
+        "kernel",
+        "Mamba/GDN内核无守卫就地更新状态"
+      ],
+      [
+        "kv",
+        "线性注意力状态覆盖其他活请求的K/V"
+      ],
+      [
+        "kv",
+        "fp32状态按bf16读出含NaN模式"
+      ],
+      [
+        "forward",
+        "活请求下一实步读出NaN logits"
+      ],
+      [
+        "output",
+        "受污染请求输出损坏"
+      ],
+      [
+        "kv",
+        "检查dummy步块表是否指向NULL"
+      ],
+      [
+        "metric",
+        "暂停后监控活请求logits是否含NaN"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "未达成一致的 rank 持续跑 dummy 批，实测每次 pause 2–56 个 dummy 步且活请求仍在批内。",
+        "cause.behavior",
+        "_dummy_run（FULL）提交活 block table 后建 metadata，NULL 填充范围为空，dummy 行保留活请求 block ID"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "commit_block_table(num_reqs_padded) 提交活 block table，随后 _build_attention_metadata(num_reqs=num_reqs_padded) 未单独传 num_reqs_padded，使「fill unused rows with NULL_BLOCK_ID」范围为空，每个 dummy 行保留活请求 block ID"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "每个 dummy 行保留活请求 block ID；dummy seq_lens=1，align 模式 mamba_get_block_table_tensor 取 (seq_len-1)//block_size=0 即 mamba block list 首项——长请求的 entry 0 是早已释放复用（常为他人 attention 块）的旧状态块"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "attention KV 写在 dummy 下禁用（slot_mapping=-1）但 mamba/GDN kernel 无守卫就地更新状态"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "长请求的 entry 0 是早已释放复用（常为他人 attention 块）的旧状态块",
+        "original.mechanism",
+        "hybrid allocator 里 attention 与 mamba 共享物理 KV 张量，状态写覆盖他人 K/V"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "mamba/GDN kernel 无守卫就地更新状态；hybrid allocator 里 attention 与 mamba 共享物理 KV 张量，状态写覆盖他人 K/V"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "状态写覆盖他人 K/V，fp32 状态按 bf16 读出含 NaN 模式，下一实步读出"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "fp32 状态按 bf16 读出含 NaN 模式，下一实步读出",
+        "effect.detail",
+        "fp32 状态读成 bf16 含 NaN，活请求下一实步 NaN logits。"
+      ],
+      [
+        5,
+        8,
+        "表现",
+        "original.behavior",
+        "暂停期间各 rank 跑的空批（dummy batch）会把线性注意力状态写进仍活在批里的其他请求的 KV 缓存块，被写的请求下一个真实步骤读出 NaN logits、输出损坏。"
+      ],
+      [
+        2,
+        9,
+        "检测",
+        "mitigation.detect",
+        "检查 dummy 步 block table 是否指向 NULL。"
+      ],
+      [
+        7,
+        10,
+        "检测",
+        "mitigation.detect",
+        "DP+FULL graph+align 模式 pause 后监控活请求 logits NaN"
+      ]
+    ],
+    "limit": "限于 vLLM 混合模型在 DP、FULL CUDA graph、mamba_cache_mode=align、prefix caching 及 pause_generation(mode=keep) 下的场景，实测每次暂停 2–56 个 dummy 步。跨请求覆盖要求 attention 与 Mamba 共享物理 KV 张量，选中的旧块已被其他请求用作 attention 块，且内核无守卫写入。PIECEWISE/eager 不触发。编目时全部 dummy 行指向 NULL_BLOCK_ID 的方案仍为开放 PR，新版 runner 已有独立 dummy 块表，不能据此认定修复已合入。"
+  }
+}

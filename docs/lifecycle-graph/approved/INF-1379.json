@@ -1,0 +1,111 @@
+{
+  "id": "INF-1379",
+  "sha256": "3b2970915bf1b1535b5ef6180346198190a9186b707aba1d430ca24a0577a473",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1379",
+    "nodes": [
+      [
+        "runtime",
+        "ACL 图重放与异步调度重叠"
+      ],
+      [
+        "runtime",
+        "侧流填充 q 后主流仅流序等待、无事件同步"
+      ],
+      [
+        "decode",
+        "T>0 采样在 q 写完前执行 div_"
+      ],
+      [
+        "decode",
+        "采样读到未初始化或陈旧的 q"
+      ],
+      [
+        "decode",
+        "q 全零时 argmax 恒为 0"
+      ],
+      [
+        "output",
+        "间歇插入或替换为 <pad>"
+      ],
+      [
+        "output",
+        "q 部分陈旧时出现错误词元或重复段"
+      ],
+      [
+        "config",
+        "启用 enable_async_exponential 预生成 q 并用事件同步"
+      ],
+      [
+        "gate",
+        "固定提示高并发对比贪心与采样输出"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "ACL graph 重放与 async-scheduling 重叠执行时该流序依赖不充分：probs.div_(q).argmax() 在 exponential_() 完成前/进行中消费 q，读到未初始化或陈旧值。",
+        "original.trigger_surface",
+        "ACL graph 模式（默认 PIECEWISE）+ async scheduling（该部署默认开启）+ temperature>0 采样"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "random_sample() 在侧流填充随机除数 q，回主流仅 wait_stream 流序同步、无 event；graph 重放与 async scheduling 重叠下 div_ 在 q 写完前消费它，读到未初始化或陈旧内存。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "graph 重放与 async scheduling 重叠下 div_ 在 q 写完前消费它，读到未初始化或陈旧内存。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "graph+async scheduling（默认部署）下 T>0 采样间歇产出损坏 token：q 全零→argmax 恒 0 即 <pad>；部分陈旧 q→错误 token/重复段。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "effect.detail",
+        "q 全零→argmax 恒 0 即 <pad>",
+        "original.behavior",
+        "T>0 采样输出间歇性插入/替换 <pad>(id 0)、id 4096、重复 token 串等乱码"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "effect.detail",
+        "graph+async scheduling（默认部署）下 T>0 采样间歇产出损坏 token：q 全零→argmax 恒 0 即 <pad>；部分陈旧 q→错误 token/重复段。"
+      ],
+      [
+        3,
+        7,
+        "规避",
+        "mitigation.fix",
+        "规避 --additional-config '{\"enable_async_exponential\": true}'（q 预生成+event 硬同步，实测吞吐无损"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "固定 prompt 高并发下对比贪心与采样输出（报告含逐字复现 canary 脚本）；无产品级检测",
+        "original.behavior",
+        "输出整体连贯只局部损坏；贪心完全干净（隔离到采样路径）。"
+      ]
+    ],
+    "limit": "图重放与异步调度重叠、侧流同步不足和 T>0 采样为共同条件。vllm-ascend 0.20.2rc1 在 910B2C 上实测，贪心未见损坏，采样错误率随并发升高。并发 64 的四臂对照中，关闭异步调度、强制 eager 或启用非默认的 enable_async_exponential 均未观察到损坏。无产品级检测，编目时修复 PR 尚未提交。"
+  }
+}

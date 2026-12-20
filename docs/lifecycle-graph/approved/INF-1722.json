@@ -1,0 +1,111 @@
+{
+  "id": "INF-1722",
+  "sha256": "96660d3ec15e3c67dbfb686c155083ec301dcbfddd2ad973156ff849af46bbcf",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1722",
+    "nodes": [
+      [
+        "kernel",
+        "arch35 稀疏注意力索引尾部填充 -1"
+      ],
+      [
+        "kernel",
+        "原始索引先加 s2StartIdx"
+      ],
+      [
+        "kernel",
+        "s2StartIdx!=0 时提前结束可能失效"
+      ],
+      [
+        "kernel",
+        "识别 -1 后只停止 gather 而未收缩 s2RealSize"
+      ],
+      [
+        "kernel",
+        "未 gather 位置的脏数据参与 QK/softmax/PV"
+      ],
+      [
+        "kernel",
+        "topk=2051 仅前 8 有效时最大值达 1.906e29"
+      ],
+      [
+        "kernel",
+        "K=2、indices=[5,-1] 时结果为 -872~156"
+      ],
+      [
+        "metric",
+        "尾部少量 -1 时与截断到有效 topk 的结果相差 0.067"
+      ],
+      [
+        "gate",
+        "大量尾部 -1 用例与有效 topk 截断用例比对"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "另有哨兵隐患：tokenIdx = GetValue(...)+s2StartIdx，s2StartIdx!=0 时原始 -1 不再等于 -1，提前结束语义可能失效。"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "tokenIdx = GetValue(...)+s2StartIdx，s2StartIdx!=0 时原始 -1 不再等于 -1，提前结束语义可能失效。"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "Ascend950 arch35 + TND + sparse_mode=3 + sparse_block_size=1 + attention_mode=2 + sparse_indices 尾部 -1（topk 远大于有效数时最明显）",
+        "cause.behavior",
+        "ProcessSparseKv 遇到 -1 只 break 停止 gather，不回写 runInfo.s2RealSize"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "ProcessSparseKv 遇到 -1 只 break 停止 gather，不回写 runInfo.s2RealSize；该值仍由 s2BaseSize 与尾块裁剪决定，未 gather 的位置以脏数据参与 QK/softmax/PV。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "结果不报错、没有 NaN/Inf（isfinite 仍为 True），但输出数值被脏 KV 拉爆：极端用例 max 到 1e29 量级、小用例也到几百",
+        "original.mechanism",
+        "实测 topk=2051、前 8 有效其余 -1 时输出 max 达 1.906e29、min -3.1e12"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "但输出数值被脏 KV 拉爆：极端用例 max 到 1e29 量级、小用例也到几百",
+        "effect.detail",
+        "K=2、indices=[5,-1] 时输出 -872~156；均无报错、无 NaN/Inf。"
+      ],
+      [
+        4,
+        7,
+        "表现",
+        "original.behavior",
+        "尾部只有少量 -1 时数值看着正常，却与截断到有效 topk 的结果差 0.067，等于悄悄把无效位置也算进了 attention。"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "构造尾部大量 -1 的 sparse_indices，与截断到有效 topk 的等价用例比对；不能只用 isfinite 判定正确"
+      ]
+    ],
+    "limit": "记录环境为 Ascend950 arch35、CANN 9.1.0、TND、sparse_mode=3、sparse_block_size=1、attention_mode=2，topk 远大于有效数时最明显。巨值和小用例均无报错且数值有限，仅靠 isfinite 会漏检。s2StartIdx!=0 时先加偏移可能使 -1 哨兵失效，尚未证实其导致实测异常。遇 -1 后收缩本 tile 的 s2RealSize、确定性填充未写位置及先判断 raw index<0 再加偏移均为建议，修复未核实。"
+  }
+}

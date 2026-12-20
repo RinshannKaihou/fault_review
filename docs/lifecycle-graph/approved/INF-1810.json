@@ -1,0 +1,98 @@
+{
+  "id": "INF-1810",
+  "sha256": "b8e3e980ee098aa43915e0881d7751f4dc3b675a9663570374721476a1be2080",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1810",
+    "nodes": [
+      [
+        "kernel",
+        "TorchAir/GE 图模式下调用非零 dims 的 ge.Roll"
+      ],
+      [
+        "kernel",
+        "ge.Roll 忽略 dims 参数"
+      ],
+      [
+        "kernel",
+        "多轴移位退化为展平后的一维循环移位"
+      ],
+      [
+        "forward",
+        "Swin 窗口移位时特征图整体错位"
+      ],
+      [
+        "forward",
+        "attention 之后偏差放大"
+      ],
+      [
+        "metric",
+        "图模式下模型整体精度下降"
+      ],
+      [
+        "gate",
+        "将图模式 roll 与 eager/cat 等价实现逐元素比对"
+      ],
+      [
+        "forward",
+        "用 cat/slice 按轴手工替换两处 roll"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "TorchAir/GE 图模式下的 ge.Roll，dims 参数非 0",
+        "original.mechanism",
+        "图编译不报错，但 ge.Roll 在 dims 不等于 0 时忽略 dims 参数，退化为 flatten 后的一维 roll"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "ge.Roll 在 dims 不等于 0 时忽略 dims 参数，退化为 flatten 后的一维 roll：按展平顺序做循环移位，而不是按 dims 指定的轴分别移位，多 axis 的 shift 因此落到错误元素上。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "dims=(2,3) 的 roll 被当成展平后的一维移位，特征图整体错位，attention 之后偏差被放大。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "特征图整体错位，attention 之后偏差被放大。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "TorchAir 图模式下 Swin 窗口注意力的 torch.roll(dims=(2,3)) 结果错位、模型精度下降；"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "图模式下对 dims≠0 的 roll 与 eager/cat 等价实现逐元素比对"
+      ],
+      [
+        1,
+        7,
+        "规避",
+        "mitigation.fix",
+        "规避：用 cat/slice 按 dim 手工实现 roll（报告者验证精度恢复）；",
+        "original.mechanism",
+        "定位到 Swin 类窗口注意力的两次 torch.roll(x, shifts=(-shift_size,-shift_size), dims=(2,3))；把这两处换成按 dim 用 torch.cat 拼接的等价实现后精度恢复正常。"
+      ]
+    ],
+    "limit": "报告环境为 Ascend 910B3、CANN 25.5.0，使用自注册转换器调用 ge.Roll。Swin 的 dims=(2,3) 案例中，替换两处 roll 为按轴 cat 拼接后精度恢复，同一代码在 eager 下无此问题。编目时 issue 已关闭，正文未给出修复 PR，无法确认上游已修复。"
+  }
+}

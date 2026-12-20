@@ -1,0 +1,171 @@
+{
+  "id": "TRN-0285",
+  "sha256": "9077eacc65fdded913053b8de0a7da8143d46ae1190b1fdfcae450b3f897de55",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0285",
+    "nodes": [
+      [
+        "runtime",
+        "调用 moe_fused_topk 算子"
+      ],
+      [
+        "config",
+        "mappingNum 为零、负数或超过表宽"
+      ],
+      [
+        "kernel",
+        "开启专家映射时无符号读取原始 mappingNum 作取模基数"
+      ],
+      [
+        "kernel",
+        "偏移跨出本专家行读取其他专家映射项"
+      ],
+      [
+        "forward",
+        "部分 token 被静默派到错误专家"
+      ],
+      [
+        "metric",
+        "loss 无报错但路由统计与专家负载异常"
+      ],
+      [
+        "metric",
+        "模型质量受损"
+      ],
+      [
+        "config",
+        "y、indices 使用内部元素重叠视图"
+      ],
+      [
+        "runtime",
+        "host 未检查输出视图步长"
+      ],
+      [
+        "runtime",
+        "host 放行内部元素重叠的输出视图"
+      ],
+      [
+        "kernel",
+        "重叠视图下算子输出值不确定"
+      ],
+      [
+        "kernel",
+        "有符号读取映射数、非正按零并钳位到表宽后取模"
+      ],
+      [
+        "runtime",
+        "CheckOutputLayout 拒绝重叠视图并报 161002"
+      ],
+      [
+        "metric",
+        "抽检 topk 输出 indices 与专家映射的越界及一致性"
+      ],
+      [
+        "config",
+        "避免使用零步长广播视图作输出"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "cause.behavior",
+        "开启专家映射时 kernel 以 mappingNum 原始值（无符号读取）作取模基数算映射表行内偏移"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.mechanism",
+        "mappingNum 为零、负数或大于映射表宽度时偏移跨出本专家映射行、读到其他专家的映射项"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "开启专家映射时 kernel 以 mappingNum 原始值（无符号读取）作取模基数算映射表行内偏移，零/负/超表宽时偏移跨出本专家行读到其他专家映射项"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "MoE 训练中 topk+映射阶段的 token→专家映射静默错乱：部分 token 被派到错误专家（读到别的专家的映射项）"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "部分 token 被派到错误专家（读到别的专家的映射项），loss 无报错但路由统计/专家负载异常、模型质量受损"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.behavior",
+        "部分 token 被派到错误专家（读到别的专家的映射项），loss 无报错但路由统计/专家负载异常、模型质量受损"
+      ],
+      [
+        0,
+        8,
+        "触发",
+        "original.mechanism",
+        "cann/ops-transformer moe_fused_topk（arch35 与通用内核两处）：开启专家映射时 kernel 以 mappingNum 原始值作取模基数计算映射表行内偏移，mappingNum 为零、负数或大于映射表宽度时偏移跨出本专家映射行、读到其他专家的映射项（issue #6151，实测触发面为异常映射数量输入）。host 侧参数校验不检查输出视图步长"
+      ],
+      [
+        7,
+        9,
+        "触发",
+        "original.mechanism",
+        "y、indices 为内部元素重叠视图（如零步长广播）时被放行，输出语义不确定。"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "host 侧参数校验不检查输出视图步长，y、indices 为内部元素重叠视图（如零步长广播）时被放行"
+      ],
+      [
+        9,
+        10,
+        "导致",
+        "original.mechanism",
+        "y、indices 为内部元素重叠视图（如零步长广播）时被放行，输出语义不确定。"
+      ],
+      [
+        2,
+        11,
+        "修复",
+        "mitigation.fix",
+        "修复已合入：master PR #13819/#13848（mappingNum 按有符号读取、非正按 0、钳位到表宽 tableDim_ 后再取模；"
+      ],
+      [
+        8,
+        12,
+        "修复",
+        "mitigation.fix",
+        "修复已合入：master PR #13819/#13848（mappingNum 按有符号读取、非正按 0、钳位到表宽 tableDim_ 后再取模；host 新增 CheckOutputLayout 按 stride/gcd 拒绝重叠视图返回 161002，合法转置/带间隔布局放行）"
+      ],
+      [
+        4,
+        13,
+        "检测",
+        "mitigation.detect",
+        "对 topk 输出 indices 与 expert mapping 做越界/一致性抽检"
+      ],
+      [
+        7,
+        14,
+        "规避",
+        "mitigation.detect",
+        "避免零步长广播视图作输出。"
+      ]
+    ],
+    "limit": "跨行误读须同时开启专家映射且 mappingNum 为零、负数或超过表宽。输出视图内部重叠是独立触发条件，正常配置不触发。编目时修复已合入 master 并回迁 9.2.0，合法转置及带间隔布局仍放行。"
+  }
+}

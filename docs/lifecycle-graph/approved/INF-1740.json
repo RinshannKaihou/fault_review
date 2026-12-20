@@ -1,0 +1,111 @@
+{
+  "id": "INF-1740",
+  "sha256": "692e7ee0984f151d150904eda77e060c9925a609cb22ba6a4cadd260dc3706ab",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1740",
+    "nodes": [
+      [
+        "config",
+        "拼接维标记 mark_dynamic 且 dynamic=True"
+      ],
+      [
+        "compiler",
+        "cat 融合进后续 pointwise"
+      ],
+      [
+        "compiler",
+        "ops.masked 生成带掩码的 load"
+      ],
+      [
+        "compiler",
+        "假定 block 为 2 的幂而将尾块/首分片掩码当常量删除"
+      ],
+      [
+        "kernel",
+        "NPU 选用非 2 的幂 block 时 load 越界读取"
+      ],
+      [
+        "runtime",
+        "设备踩内存报错"
+      ],
+      [
+        "kernel",
+        "算子静默返回错值"
+      ],
+      [
+        "gate",
+        "检查 output_code.py 中的 load 掩码"
+      ],
+      [
+        "gate",
+        "与 eager 结果比对"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "mark_dynamic 标记 cat 拼接维 + dynamic=True + cat 融合进 pointwise（Inductor triton 后端）",
+        "original.mechanism",
+        "触发条件是 dynamic=True、cat 的拼接维是符号维、且 cat 被融合进后续 pointwise，走 ops.masked 生成带掩码的 load。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "触发条件是 dynamic=True、cat 的拼接维是符号维、且 cat 被融合进后续 pointwise，走 ops.masked 生成带掩码的 load。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "拼接维被 mark_dynamic 时，cat 与后续 pointwise 融合后由 ops.masked 生成的带掩码 load，其尾块/首分片掩码被当成常量掩码删除，load 越界。",
+        "original.mechanism",
+        "上游 _has_constant_mask 基于「Triton block 为 2 的幂」的假设删掉尾块掩码"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "上游 _has_constant_mask 基于「Triton block 为 2 的幂」的假设删掉尾块掩码，而 NPU autotune 可以选到非 2 的幂的 block，尾块掩码被删后越界。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "effect.detail",
+        "cat([32,200],[32,56],dim=1)+1.0 在 dynamic=True 下编译执行越界读取，表现为设备踩内存报错或结果错误；同图 eager 正确，dynamic=False 不触发。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "effect.detail",
+        "cat([32,200],[32,56],dim=1)+1.0 在 dynamic=True 下编译执行越界读取，表现为设备踩内存报错或结果错误；同图 eager 正确，dynamic=False 不触发。",
+        "original.behavior",
+        "torch.compile(dynamic=True) 后要么直接报设备踩内存的错，要么安静地给出错值"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对拼接维 mark_dynamic 的张量做 cat 再与 pointwise 融合编译，dump output_code.py 看 masked load 是否仍带掩码，并比对 eager"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "original.behavior",
+        "因为输入输出形状看起来都正常，只有与 eager 对比才能发现。"
+      ]
+    ],
+    "limit": "Inductor/triton 后端下，拼接维标为动态维、dynamic=True 和 cat 融合进后续 pointwise 是共同触发条件。设备报错与静默错值为替代表现。同图 eager 正确，dynamic=False 或不融合时不复现。编目时 issue 已关闭，正文未给修复 PR，无已合入修复证据。建议 NPU autotune 可选非 2 的幂 block 时勿沿用上游幂次假设删除尾块掩码。"
+  }
+}

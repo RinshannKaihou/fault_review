@@ -1,0 +1,113 @@
+{
+  "id": "TRN-0563",
+  "sha256": "6b6d69dca5c4aac3a8938f8289f438b75d23266d55c8cd32228ac82dd93ccb7d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0563",
+    "nodes": [
+      [
+        "grad",
+        "公开入口训练时自动求导前向强制禁用梯度"
+      ],
+      [
+        "grad",
+        "公开入口的 grad_enabled 判据恒假"
+      ],
+      [
+        "kernel",
+        "内核不写 softmax_score/kv 中间量"
+      ],
+      [
+        "grad",
+        "反向读取未初始化显存"
+      ],
+      [
+        "grad",
+        "公开入口三个梯度为垃圾值或 NaN 且无报错"
+      ],
+      [
+        "optim",
+        "训练持续使用错误梯度更新"
+      ],
+      [
+        "gate",
+        "公开入口与内部算子双调用梯度对拍"
+      ],
+      [
+        "gate",
+        "检查反向输出的有限性"
+      ],
+      [
+        "kernel",
+        "同笔修正 Python 梯度判据与 arch35/92 的 tiling 位"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "把 compressor 公开入口包成 _CompressorFunction 后，forward 内部 torch.autograd.Function 强制 no_grad，grad_enabled = torch.is_grad_enabled() and any(t.requires_grad...) 结构性恒 False",
+        "original.trigger_surface",
+        "cann_ops_transformer.compressor() 公开入口（MR !13855 起）+ 训练态 backward；A3/910_93 bf16 实测"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "autograd.Function.forward 内 is_grad_enabled() 恒 False，判据结构性恒 False → kernel 不写 softmax_score/kv 中间量"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "kernel 不写 softmax_score/kv 中间量 → backward 消费未初始化显存"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "backward 消费未初始化显存 → 经 cann_ops_transformer.compressor() 训练态梯度垃圾值/nan、无报错。",
+        "original.behavior",
+        "backward 返回的三个梯度是垃圾值或 NaN（相对误差 1.1~2.8 甚至 nan，正常应为 1e-3 量化噪声级），无任何报错"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "backward 返回的三个梯度是垃圾值或 NaN（相对误差 1.1~2.8 甚至 nan，正常应为 1e-3 量化噪声级），无任何报错；改回直调内部 op 就正常，一行补丁可修——训练在错误梯度上持续更新。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "公开入口 vs 内部 op 双调用梯度对拍",
+        "effect.detail",
+        "经公开入口训练态梯度为垃圾值/NaN（实测 rel 1.1~2.8 或大形状 nan；直调内部 op rel 2.5e-3~3.5e-3 正常）"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "backward 输出有限性断言"
+      ],
+      [
+        4,
+        8,
+        "修复",
+        "mitigation.fix",
+        "修复 MR https://gitcode.com/cann/ops-transformer/merge_requests/15041 （merged 2026-11-02，双缺陷同笔修复：Python grad_enabled 判据 + arch35/92 tiling GRAD_ENABLED 位）",
+        "original.mechanism",
+        "打一行补丁后公开入口两形状全绿。"
+      ]
+    ],
+    "limit": "缺陷自 MR !13855 引入，公开入口训练态反向在 A3/910_93 bf16、B=1、S=1024 与 131072、H=5120、D=512、cmp_ratio=2 下实测，直调内部算子正常。其他架构可能因 tiling 判据差异而不复现，记录中 950PR 上 GRAD_ENABLED 位恒为 1 掩盖了该缺陷。编目记录修复 MR !15041 已于 2026-11-02 合入，发布版本未核实。"
+  }
+}

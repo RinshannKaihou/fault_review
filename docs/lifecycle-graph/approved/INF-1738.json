@@ -1,0 +1,107 @@
+{
+  "id": "INF-1738",
+  "sha256": "2434bd02047de9e84d95fac49277228b266cf29a5bd871f9076bce6ed3b5d069",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1738",
+    "nodes": [
+      [
+        "compiler",
+        "Inductor 真正 lowering frexp 且未回退 eager"
+      ],
+      [
+        "compiler",
+        "NPU 原 helper 调用 ilogb 与 ldexp"
+      ],
+      [
+        "kernel",
+        "ilogb 返回 fp32 而 ldexp 指数只接受 int32"
+      ],
+      [
+        "kernel",
+        "ilogb 在恰好 2^k 处误舍入"
+      ],
+      [
+        "kernel",
+        "普通值的尾数也严重偏离 eager"
+      ],
+      [
+        "kernel",
+        "绕过类型问题后 2^k 边界指数仍差一档"
+      ],
+      [
+        "gate",
+        "三种浮点类型的 frexp 输出与 eager 逐位比对"
+      ],
+      [
+        "compiler",
+        "按 binary32 位域取指数与尾数并移出回退列表"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "aten.frexp 在 NPU 上由 torch_npu/_inductor/runtime/triton_helpers.py 里的 helper 实现，原实现调用 libdevice 的 ilogb 与 ldexp 组合。",
+        "original.mechanism",
+        "结果是只要 frexp 被真正 lowering（不在 fallback 列表里回退 eager），尾数就灾难性错误"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "原实现调用 libdevice 的 ilogb 与 ldexp 组合。两个缺陷叠加：ilogb 返回 fp32 而 ldexp 的指数参数只接受 int32，类型不匹配"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "原实现调用 libdevice 的 ilogb 与 ldexp 组合。两个缺陷叠加：ilogb 返回 fp32 而 ldexp 的指数参数只接受 int32，类型不匹配；ilogb 在恰好 2^k 的位置误舍入，指数差一格。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "两个缺陷叠加：ilogb 返回 fp32 而 ldexp 的指数参数只接受 int32，类型不匹配；ilogb 在恰好 2^k 的位置误舍入，指数差一格。结果是只要 frexp 被真正 lowering（不在 fallback 列表里回退 eager），尾数就灾难性错误",
+        "original.behavior",
+        "编译后得到的尾数与指数与 eager 不一致：普通值上尾数就差得离谱"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "ilogb 在恰好 2^k 的位置误舍入，指数差一格。结果是只要 frexp 被真正 lowering（不在 fallback 列表里回退 eager），尾数就灾难性错误，即便绕过类型问题，2^k 边界值仍整体偏一个倍频程。",
+        "original.behavior",
+        "恰好 2 的整数次幂的输入指数再多/少一档。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "fp32/fp16/bf16 的 aten.frexp 输出与 eager 逐位比对，重点覆盖 2^k 边界、inf/nan/±0 与融合 frexp+add 路径"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "fp32/fp16/bf16 的 aten.frexp 输出与 eager 逐位比对，重点覆盖 2^k 边界、inf/nan/±0 与融合 frexp+add 路径"
+      ],
+      [
+        1,
+        7,
+        "修复",
+        "mitigation.fix",
+        "已修复：torch_npu/_inductor/runtime/triton_helpers.py 改为按 IEEE-754 binary32 位域直接取指数与尾数，并把 frexp 从 inductor fallback 列表移除（issue closed，改动随该 PR 提交）"
+      ]
+    ],
+    "limit": "仅适用于 NPU 上 frexp 经 Inductor 真正 lowering、未回退 eager 的路径。形状和 dtype 正常且无报错。原始报告标为 open，编目记录为已修复、issue closed，改动随 PR 提交，未明确合入状态。报告验证限于 shape (128,1024,4096) 下的 fp32/fp16/bf16，2^k 边界失配分别由 42/176/213 例降为 0，新增 26 条测试全通过，不据此推断上游当前状态。"
+  }
+}

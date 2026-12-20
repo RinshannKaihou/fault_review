@@ -1,0 +1,170 @@
+{
+  "id": "TRN-0868",
+  "sha256": "7117dadf07a542d28a32a4a573c3e97b251ed8b86b566a19aee9b8db1f19670a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0868",
+    "nodes": [
+      [
+        "config",
+        "HybridModel SFT 开启 MTP 和逐 token 损失"
+      ],
+      [
+        "forward",
+        "forward_step 漏传 loss_mask"
+      ],
+      [
+        "loss",
+        "HybridModel 传入 None，MTP 默认使用全 1 掩码"
+      ],
+      [
+        "loss",
+        "MTP 将 labels==-100 的掩码 token 当作有效目标"
+      ],
+      [
+        "loss",
+        "掩码 token 前向产生非零损失 -log p_max"
+      ],
+      [
+        "grad",
+        "掩码 token 反向产生全正梯度 +softmax(z)"
+      ],
+      [
+        "grad",
+        "未分离时梯度回流主干并按 N_masked/N_valid 放大"
+      ],
+      [
+        "metric",
+        "mtp_1_loss 暴涨、grad_norm 早峰、主损失停滞"
+      ],
+      [
+        "optim",
+        "Layer45 的 LoRA 权重增量最大且相邻层偏移"
+      ],
+      [
+        "metric",
+        "逐 token 模式仍按微批数和步数缩放 MTP 日志"
+      ],
+      [
+        "metric",
+        "MTP 损失少报 num_microbatches*n_steps 倍"
+      ],
+      [
+        "loss",
+        "检查掩码位置对 MTP 损失和梯度的贡献"
+      ],
+      [
+        "forward",
+        "为 MTP 传递 loss_mask"
+      ],
+      [
+        "metric",
+        "修正逐 token 模式的 MTP 损失日志缩放"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "ms-swift Megatron SFT + --mtp_num_layers auto/>=1 + HybridModel（GLM-5.3-Flash/glm5_next、DeepSeek-V4.1、Nemotron-H）+ calculate_per_token_loss=True + mtp_decoder_input_detach=False；数据含 labels==-100 掩码 token。",
+        "original.mechanism",
+        "MegatronTrainer.forward_step 只把 labels 传给 model，不带 loss_mask。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "forward_step 不传 loss_mask；HybridModel 把 None 交给 process_mtp_loss 默认 ones_like，labels==-100 的掩码 token 也参与 MTP loss/反向。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "HybridModel 把 None 交给 process_mtp_loss 默认 ones_like，labels==-100 的掩码 token 也参与 MTP loss/反向。",
+        "original.behavior",
+        "labels==-100 的 tool_response/tools/user 掩码 token 被 MTP 当成有效目标"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "在 VocabParallelCrossEntropy 下 target==-100 使 target_mask=True、predicted_logits=0、softmax_update=0：前向对每个掩码 token 产生 -log p_max 的非零 loss"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "在 VocabParallelCrossEntropy 下 target==-100 使 target_mask=True、predicted_logits=0、softmax_update=0：前向对每个掩码 token 产生 -log p_max 的非零 loss，反向产生 +softmax(z) 的全正梯度（和恒为 +1.0）"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "反向产生 +softmax(z) 的全正梯度（和恒为 +1.0），把最高概率 logit 往下压并鼓励最大熵。mtp_decoder_input_detach=False（默认）且 calculate_per_token_loss=True 时这些梯度直接回流 backbone，并按 N_masked/N_valid 放大"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.behavior",
+        "mtp_1_loss 会在几十步内暴涨三倍并停在初始值的 2.5 倍左右，grad_norm 早期尖峰，主模型 loss 卡住不降。原因是 labels==-100 的 tool_response/tools/user 掩码 token 被 MTP 当成有效目标，反向注入 +softmax(logits) 的破坏性梯度；由于默认 mtp_decoder_input_detach=False，这些梯度直接进入 backbone。",
+        "effect.detail",
+        "GLM-5.3-Flash LoRA SFT 631 步：mtp_1_loss 34 步内涨 303% 并停在 2.5×，grad_norm 早峰 2.94，主 loss 卡 0.72–0.74"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.behavior",
+        "由于默认 mtp_decoder_input_detach=False，这些梯度直接进入 backbone。最终 MTP 层（如 Layer45）出现全模型最大的 LoRA 权重漂移，相邻层也被带偏",
+        "original.mechanism",
+        "Layer45（MTP）LoRA 权重增量在 46 层中最大（mean 2.35、max 4.00），并明显抬起相邻 Layer43 的 o_proj（2.96），尽管 mtp_loss_scaling_factor=0.1。"
+      ],
+      [
+        0,
+        9,
+        "触发",
+        "original.trigger_surface",
+        "calculate_per_token_loss=True + mtp_decoder_input_detach=False；数据含 labels==-100 掩码 token。",
+        "original.mechanism",
+        "次生缺陷：BaseMegatronTrainer._log_callback 无条件传 mtp_loss_scale = 1/num_microbatches/n_steps，per-token 模式下 MTP loss 日志被少报 num_microbatches*n_steps 倍。"
+      ],
+      [
+        9,
+        10,
+        "导致",
+        "original.mechanism",
+        "BaseMegatronTrainer._log_callback 无条件传 mtp_loss_scale = 1/num_microbatches/n_steps，per-token 模式下 MTP loss 日志被少报 num_microbatches*n_steps 倍。"
+      ],
+      [
+        3,
+        11,
+        "检测",
+        "mitigation.detect",
+        "单独检查 MTP loss 在 labels==-100 位置是否贡献 loss/梯度"
+      ],
+      [
+        1,
+        12,
+        "修复",
+        "mitigation.fix",
+        "PR https://github.com/modelscope/ms-swift/pull/10687 （merged 2026-12-04）：为 MTP 传递 loss_mask，并修正 per-token MTP loss 日志缩放"
+      ],
+      [
+        9,
+        13,
+        "修复",
+        "mitigation.fix",
+        "PR https://github.com/modelscope/ms-swift/pull/10687 （merged 2026-12-04）：为 MTP 传递 loss_mask，并修正 per-token MTP loss 日志缩放"
+      ]
+    ],
+    "limit": "本条复现使用 ms-swift Megatron SFT、HybridModel、--mtp_num_layers auto 或 >=1，数据含 labels==-100。梯度回流及放大路径限定于 mtp_decoder_input_detach=False 且 calculate_per_token_loss=True。GPTModel 有掩码兜底。指标幅度和层间权重漂移仅来自 GLM-5.3-Flash LoRA SFT 631 步实测，该数据集掩码占比为 40.9%。日志少报是独立缺陷，未证明其导致梯度污染。修复状态依据编目所载 PR 于 2026-12-04 合入的记录。"
+  }
+}

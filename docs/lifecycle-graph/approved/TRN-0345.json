@@ -1,0 +1,146 @@
+{
+  "id": "TRN-0345",
+  "sha256": "65f66d5f0b821f90b91e85a3da9730d664b42315c66803aec85e5e327ce29567",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0345",
+    "nodes": [
+      [
+        "config",
+        "GRPO 开启 dynamic_num_samples=True"
+      ],
+      [
+        "reward",
+        "设 gdpo 时动态路径仅将奖励去均值后求和"
+      ],
+      [
+        "metric",
+        "动态与静态 gdpo advantage 数值不一致"
+      ],
+      [
+        "loss",
+        "本地批量超过 per_device_train_batch_size 时分块"
+      ],
+      [
+        "loss",
+        "分块损失按块内序列数加权平均"
+      ],
+      [
+        "loss",
+        "cispo/dapo/fipo 已全局归一的各块损失再乘 n_c/N"
+      ],
+      [
+        "loss",
+        "等大 k 块时损失缩至未分块的 1/k"
+      ],
+      [
+        "grad",
+        "窗口归一化类各块梯度按 n_c/N 缩小"
+      ],
+      [
+        "optim",
+        "窗口归一化类等效学习率静默下降"
+      ],
+      [
+        "loss",
+        "bnpo 按序列数而非 token 数加权"
+      ],
+      [
+        "gate",
+        "同批数据比对动态与静态 advantage"
+      ],
+      [
+        "gate",
+        "比对窗口归一化损失分块前后的数值"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.behavior",
+        "用 dynamic_num_samples=True 训 GRPO 时，若配置 scale_rewards='gdpo'，实际 advantage 悄悄变成无归一化版本",
+        "original.mechanism",
+        "compute_advantages_dynamic（swift/rl_core/advantage.py）只处理 'batch'/'group'，scale_rewards='gdpo' 落入 no-scaling 分支返回纯 mean-centered reward 和，且无任何拒绝或告警"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.behavior",
+        "若配置 scale_rewards='gdpo'，实际 advantage 悄悄变成无归一化版本（与静态路径同数据对照数值显著不同）",
+        "effect.detail",
+        "dynamic_num_samples=True 时 gdpo advantage 与静态路径不一致（实测 -1.895 vs -2.786）"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "ms-swift 请求感知 GRPO 路径（dynamic_num_samples=True，多轮调度器每个 request 产出多个训练样本）存在两个静默数值缺陷",
+        "original.behavior",
+        "当单卡 batch 超过 per_device_train_batch_size 触发 loss 分块时，dapo/cispo/fipo 类损失被静默缩小"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "本地 batch 大于 per_device_train_batch_size 时 _compute_loss_chunked 返回 sum(chunk_loss*n_c)/sum(n_c)（n_c 为块内序列数）"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "但 cispo/dapo/fipo（WINDOW_NORMALIZED_LOSS_TYPES）每块已除以全局 num_items_in_batch，应求和；加权平均把 loss/梯度缩放 n_c/N"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "加权平均把 loss/梯度缩放 n_c/N，k 个等大块时结果是无分块 loss 的 1/k"
+      ],
+      [
+        4,
+        7,
+        "导致",
+        "original.mechanism",
+        "cispo/dapo/fipo（WINDOW_NORMALIZED_LOSS_TYPES）每块已除以全局 num_items_in_batch，应求和；加权平均把 loss/梯度缩放 n_c/N"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "加权平均把 loss/梯度缩放 n_c/N，k 个等大块时结果是无分块 loss 的 1/k，即分块一触发学习率静默变小；"
+      ],
+      [
+        4,
+        9,
+        "表现",
+        "original.mechanism",
+        "_compute_loss_chunked 返回 sum(chunk_loss*n_c)/sum(n_c)（n_c 为块内序列数）",
+        "original.mechanism",
+        "bnpo（token 均值）应按 token 数而非序列数加权。"
+      ],
+      [
+        2,
+        10,
+        "检测",
+        "mitigation.detect",
+        "对同一批数据并行跑 compute_advantages 与 compute_advantages_dynamic 比对（gdpo 分支应一致）"
+      ],
+      [
+        5,
+        11,
+        "检测",
+        "mitigation.detect",
+        "分块前后 loss 数值比对（窗口归一化类应相等而非 /k）。"
+      ]
+    ],
+    "limit": "两项缺陷共享动态路径，分块不以 gdpo 为前提。main 5c7f3ae 的 CPU 对照中，一 request 一样本时 gdpo 不一致，group/batch 一致。窗口归一化类仅在 k 个等大块时损失和梯度统一缩为 1/k；序列数加权对 grpo/dr_grpo 正确，bnpo 未给出固定缩放比例。支持或拒绝 gdpo、窗口归一化类求和及 bnpo 按 token 数加权均为建议。编目时该路径计划移除，未证实修复已合入。"
+  }
+}

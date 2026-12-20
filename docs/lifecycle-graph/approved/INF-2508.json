@@ -1,0 +1,124 @@
+{
+  "id": "INF-2508",
+  "sha256": "708f68461a6ecf0703bd7b2665f1f96f3ee65701f07cf95b3960d84ca05ca4c7",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2508",
+    "nodes": [
+      [
+        "kv",
+        "prefill PP>1 启用 Mooncake 层间 PUSH"
+      ],
+      [
+        "kv",
+        "非最终 stage 完成回调与失败清理被门控"
+      ],
+      [
+        "kv",
+        "接收侧完成计数未要求各 PP stage 到齐"
+      ],
+      [
+        "kv",
+        "早 stage 写阻塞时流水线未等待 KV 写完"
+      ],
+      [
+        "kv",
+        "早 stage 的 KV 写失败"
+      ],
+      [
+        "kv",
+        "最终 stage 单个 DONE 使接收侧误判整体完成"
+      ],
+      [
+        "kv",
+        "早 stage 写失败未上报"
+      ],
+      [
+        "decode",
+        "在不完整前缀 KV 上恢复解码"
+      ],
+      [
+        "output",
+        "生成错误回复"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.trigger_surface",
+        "vllm-ascend Mooncake layerwise PUSH + prefill pipeline parallelism>1（PR #21517 引入的路径）",
+        "original.mechanism",
+        "PR #21517 给非最终 stage 设 last_layer_idx=-1，完成回调与失败清理都被该层索引门控（L1569-1573、L292-328）"
+      ],
+      [
+        1,
+        5,
+        "导致",
+        "cause.behavior",
+        "完成回调与失败清理被 last_layer_idx=-1 门控在最终 stage，wait_for_save() 为空、接收侧计数无 PP quorum——一个 DONE 即判整体完成。"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.mechanism",
+        "接收侧用源自 TP 与 context-parallel 映射的 trans_count 判完成，无 PP stage quorum，测试拓扑里一个 DONE 就够。"
+      ],
+      [
+        3,
+        5,
+        "触发",
+        "original.mechanism",
+        "流水线 activation sends 不排空 KV 队列，wait_for_save() 为空（L889-891）。",
+        "original.mechanism",
+        "stage0 写阻塞时 stage1 DONE 即 finished_recving（Layer0 在门释放后才到）"
+      ],
+      [
+        4,
+        5,
+        "触发",
+        "original.mechanism",
+        "stage0 写失败同样判完成（失败请求留在 stage0 failed_reqs）",
+        "effect.detail",
+        "早 stage 写阻塞或写失败时，最终 stage 一 DONE 即 finished_recving"
+      ],
+      [
+        1,
+        6,
+        "导致",
+        "original.mechanism",
+        "完成回调与失败清理都被该层索引门控（L1569-1573、L292-328）——最终 stage 成功时看不到早 stage 的未完成写或失败。",
+        "original.mechanism",
+        "stage0 写失败同样判完成（失败请求留在 stage0 failed_reqs）"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.mechanism",
+        "stage0 写失败同样判完成（失败请求留在 stage0 failed_reqs）；PP=1 对照首层写失败则正确报 FAILED。",
+        "effect.detail",
+        "早 stage 写阻塞或写失败时，最终 stage 一 DONE 即 finished_recving，解码消费不完整前缀 KV 且看不到失败上报"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.behavior",
+        "最后一个 prefill stage 完成传输就上报整请求 KV 完成，前面 stage 还没写完（甚至写失败）时 decode 侧即认为收完并恢复解码，请求在不完整的前缀 KV 上继续生成"
+      ],
+      [
+        7,
+        8,
+        "可能",
+        "original.behavior",
+        "请求在不完整的前缀 KV 上继续生成，输出错误内容且看不到失败上报",
+        "original.mechanism",
+        "端到端 NPU 执行与输出精度待验证。"
+      ]
+    ],
+    "limit": "提前判完成需 prefill PP>1、早 stage 写阻塞或失败及最终 stage 成功上报 DONE 共同成立。单个 DONE 足够仅在 CPU 组件测试拓扑（prefill PP=2、decode PP=1、TP=PCP=DCP=1）中验证，I/O、ACK 与设备事件为模拟。PP=1 对照首层写失败正确报 FAILED。端到端 NPU 执行与输出精度待验证。编目时 issue 已关闭，关闭说明与关联修复未核实，不能认定修复已合入。"
+  }
+}

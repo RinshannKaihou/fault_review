@@ -1,0 +1,168 @@
+{
+  "id": "TRN-0665",
+  "sha256": "c03b56217a346dc4464eb5782bbe222ae998f0abd3ef4660b35fad05b8738ca9",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0665",
+    "nodes": [
+      [
+        "runtime",
+        "Ascend 950 A5 上运行 TASK_QUEUE 轮询"
+      ],
+      [
+        "runtime",
+        "baseSqHead_ 跨线程非原子读写且无屏障"
+      ],
+      [
+        "runtime",
+        "ARMv8 弱序下读到较新锚点和较旧硬件头"
+      ],
+      [
+        "runtime",
+        "step 误算近一圈，newHead 最多超前 sqDepth-1"
+      ],
+      [
+        "runtime",
+        "在途 DbSend 记录被误判完成出队"
+      ],
+      [
+        "runtime",
+        "向 CiTracker 提前或错序上报未完成的 CI"
+      ],
+      [
+        "runtime",
+        "上层依赖完成顺序的逻辑静默收到错序状态"
+      ],
+      [
+        "runtime",
+        "发送环满等待且每批首条 SQE 阻塞"
+      ],
+      [
+        "runtime",
+        "pendingSqeCnt==0 使刷新路径提前退出"
+      ],
+      [
+        "runtime",
+        "等待循环内本流锚点无人刷新"
+      ],
+      [
+        "runtime",
+        "锚点滞后时回退守卫跳过出队且不自愈"
+      ],
+      [
+        "runtime",
+        "发送侧空转至 sqFullTimeout 抛 InternalException"
+      ],
+      [
+        "gate",
+        "用 TSAN 检测轮询路径的数据竞争"
+      ],
+      [
+        "gate",
+        "在弱序设备上长时间压测校验 CI 完成顺序"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "表现",
+        "original.trigger_surface",
+        "cann/hcomm rtsq_a5（Ascend 950 A5 路径）+ TASK_QUEUE 轮询（约 10ms 周期）+ PR #5844 合入后的 master",
+        "cause.behavior",
+        "baseSqHead_ 由数据面线程写、后台轮询线程读（约 10ms），非 atomic 无屏障"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "cause.behavior",
+        "baseSqHead_ 由数据面线程写、后台轮询线程读（约 10ms），非 atomic 无屏障；ARMv8 弱序允许读序重排，先读锚点再读硬件头的顺序无保证",
+        "original.mechanism",
+        "但源码顺序在 ARMv8 弱内存序下允许 load-load 重排：baseSqHead_ 读到较新值而 hwHead 较旧时 step 算成接近一圈前进、newHead 最多超前 sqDepth-1"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "baseSqHead_ 读到较新值而 hwHead 较旧时 step 算成接近一圈前进、newHead 最多超前 sqDepth-1"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "step 算成接近一圈前进、newHead 最多超前 sqDepth-1，PollCompletion 把仍在途的 DbSend 记录判为已完成出队"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "PollCompletion 把仍在途的 DbSend 记录判为已完成出队，向 CiTracker 上报未完成的 CI（提前完成/错序）"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "完成事件被提前/错序上报（在途记录判为已完成），上层收到未真正完成的 CI 通知——依赖完成顺序的逻辑拿到错序状态，无任何报错，偶发且难复现"
+      ],
+      [
+        0,
+        7,
+        "可能",
+        "original.trigger_surface",
+        "cann/hcomm rtsq_a5（Ascend 950 A5 路径）+ TASK_QUEUE 轮询（约 10ms 周期）+ PR #5844 合入后的 master",
+        "original.mechanism",
+        "RecordDbSendSlot 环满等待循环的 DispatchAllStreams 链路仅 AICPU 构建+本流仍有 pending SQE 时刷新锚点，每批首条 SQE 阻塞时 pendingSqeCnt==0 恒提前退出"
+      ],
+      [
+        7,
+        8,
+        "触发",
+        "original.mechanism",
+        "RecordDbSendSlot 环满等待循环的 DispatchAllStreams 链路仅 AICPU 构建+本流仍有 pending SQE 时刷新锚点，每批首条 SQE 阻塞时 pendingSqeCnt==0 恒提前退出"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "每批首条 SQE 阻塞时 pendingSqeCnt==0 恒提前退出——等待循环内本流锚点无刷新者"
+      ],
+      [
+        9,
+        10,
+        "可能",
+        "original.mechanism",
+        "等待循环内本流锚点无刷新者；PollCompletion 回退守卫命中直接 return 不自愈；发送侧环满等出队→出队因锚点滞后被守卫跳过→锚点无人推进"
+      ],
+      [
+        10,
+        11,
+        "导致",
+        "original.mechanism",
+        "发送侧环满等出队→出队因锚点滞后被守卫跳过→锚点无人推进→空转到 sqFullTimeout 抛 InternalException"
+      ],
+      [
+        1,
+        12,
+        "检测",
+        "original.mechanism",
+        "非原子并发读写本身即 C++ 数据竞争（UB）。",
+        "mitigation.detect",
+        "TSAN/竞态检测覆盖轮询路径。"
+      ],
+      [
+        5,
+        13,
+        "检测",
+        "mitigation.detect",
+        "弱内存序设备上长时间压测校验 CI 完成顺序"
+      ]
+    ],
+    "limit": "两条路径是 PR #5844 合入后代码检视指出的并列条件性风险，未证明跨线程竞争导致环满。等待循环仅在 AICPU 构建且本流仍有 pending SQE 时通过 DispatchAllStreams 刷新锚点，环满超时还需叠加锚点滞后和守卫跳过出队。上层训练影响未量化。原子同步或读间屏障、周期刷新和守卫自愈均为建议，作者暂不处理，2026-11-07 复核 head de99de1a 未修改，未见修复 PR。"
+  }
+}

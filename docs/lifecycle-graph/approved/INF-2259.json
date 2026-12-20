@@ -1,0 +1,129 @@
+{
+  "id": "INF-2259",
+  "sha256": "58aba2deaf9e5b9db5be88b5b76f90bf1d485a7ef4f7b0f02e6ab09c99c498bb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2259",
+    "nodes": [
+      [
+        "kernel",
+        "310P RC主机分块在rowTmp<160时向上对齐越过真实行数"
+      ],
+      [
+        "kernel",
+        "算子输入仅分为一个尾块"
+      ],
+      [
+        "kernel",
+        "尾块行数非8倍数时走单整块softmax路径"
+      ],
+      [
+        "kernel",
+        "col=256、fp16且m>144时UB需求超过245760B"
+      ],
+      [
+        "kernel",
+        "softmax输出被写坏"
+      ],
+      [
+        "kernel",
+        "TopK产生垃圾专家索引"
+      ],
+      [
+        "forward",
+        "MoE路由错乱"
+      ],
+      [
+        "output",
+        "首词元即EOS形成空输出"
+      ],
+      [
+        "kernel",
+        "单算子row=156、col=256、fp16时出现10行垃圾数据"
+      ],
+      [
+        "metric",
+        "统计空输出样本所属批次的输入词元数分布"
+      ],
+      [
+        "gate",
+        "RC与EP同输入单算子golden对比"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "Align() 向上取整到 16*blockNum（310P RC 上=160），当 rowTmp<160（如 156）时取整越过真实行数 → activateCore = CeilDiv(156,160)=1，整个输入塌缩成单个尾块"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "整个输入塌缩成单个尾块；尾块非 8 倍数时走 SoftMaxTilingFunc 的单整块路径"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "尾块非 8 倍数时走 SoftMaxTilingFunc 的单整块路径，UB 需求约 (m+16)*col*fp16*3，col=256、m>144 时超过 MAX_UB_SIZE(245760B)"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "col=256、m>144 时超过 MAX_UB_SIZE(245760B) → softmax 输出被写坏"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "softmax 输出被写坏 → TopK 产出垃圾专家索引"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "TopK 产出垃圾专家索引 → MoE 路由错乱"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "MoE 路由错乱 → 首 token EOS 空输出"
+      ],
+      [
+        4,
+        8,
+        "表现",
+        "original.mechanism",
+        "col=256、m>144 时超过 MAX_UB_SIZE(245760B) → softmax 输出被写坏",
+        "original.behavior",
+        "单算子层面 row=156、col=256、fp16 输入时 310P 输出 10 行垃圾数据（等差数列或全 0），对照 EP 机型同输入逐位正确。"
+      ],
+      [
+        7,
+        9,
+        "检测",
+        "mitigation.detect",
+        "端到端：空输出样本的 batch input_tokens 落点统计"
+      ],
+      [
+        8,
+        10,
+        "检测",
+        "mitigation.detect",
+        "单算子层：RC 与 EP 机型同输入 golden 对比（kernel sha256 一致可排除设备侧）。"
+      ]
+    ],
+    "limit": "310P RC（blockNum=10）、col=256、fp16下，触发窗口为rowTmp∈[145,159]且非8倍数，152走4均分路径安全。EP（blockNum=8）同输入未触发源于分块形状差异。约21%空输出仅见于所述vLLM+MoE（256 experts）GSM8K动态批次评测。编目时修复PR仍开放，CI已通过，未核实合入，尚无发布版本。"
+  }
+}

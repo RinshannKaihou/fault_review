@@ -1,0 +1,80 @@
+{
+  "id": "TRN-0857",
+  "sha256": "06c74b6bbb49333b2b22a0fbf80154701056aa8849231ff2f8125d48b76d8c59",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "TRN-0857",
+    "nodes": [
+      [
+        "config",
+        "异步共置且参数与优化器全 offload"
+      ],
+      [
+        "optim",
+        "优化器 step 与 offload 仍异步执行"
+      ],
+      [
+        "sync",
+        "无 device 同步而导出更新前旧权重"
+      ],
+      [
+        "rollout",
+        "rollout 引擎始终用初始权重采样"
+      ],
+      [
+        "metric",
+        "loss 下降、reward 冻结震荡且无报错"
+      ],
+      [
+        "gate",
+        "逐轮比对收发张量 sha256 清单"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "verl 0.9.1 + Megatron PP2×EP8 + colocate_async + 参数/优化器全 offload + vLLM 0.24 rollout",
+        "original.mechanism",
+        "导出（consumer）与优化器/offload（producer）之间没有 device 级同步，导出读到更新前的参数值，下一轮继续读到同一批旧值。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "但此时分布式优化器 step 尾声以及 CPU offload/recall 仍在异步执行；导出（consumer）与优化器/offload（producer）之间没有 device 级同步，导出读到更新前的参数值，下一轮继续读到同一批旧值。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "导出读到更新前的参数值，下一轮继续读到同一批旧值。",
+        "original.behavior",
+        "训练日志一切正常、loss 继续下降，但 rollout 引擎始终用初始权重采样：每轮权重同步都返回成功，接收端 9841 个张量的 sha256 与上一轮完全相同"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "训练日志一切正常、loss 继续下降，但 rollout 引擎始终用初始权重采样：每轮权重同步都返回成功，接收端 9841 个张量的 sha256 与上一轮完全相同；reward 停在冻结策略水平，PPO 实际在训练一个和采样策略脱钩的目标，只有逐张量哈希才能发现。",
+        "effect.detail",
+        "训练 loss 降、reward 在冻结策略水平震荡，无报错。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "每轮对 sender/receiver 每个张量做 sha256 清单比对；多轮间应有 ~99% 张量变化",
+        "original.mechanism",
+        "报告者在发送端和接收端对 9841 个张量做逐轮 sha256：修复前第 1..N 轮接收端清单 100% 相同（9841/9841，0 changed），而在 load_megatron_model_to_gpu 后直接读同一模块参数则逐轮不同"
+      ]
+    ],
+    "limit": "优化器/offload 未完成与缺少 device 同步是共同前提；torch.cuda.synchronize() 在编目时仅经 issue 内 500+ 轮验证且未见 PR，不视为已合入修复；结论限于 verl 0.9.1、PP2×EP8、colocate_async 与全 offload 组合。"
+  }
+}

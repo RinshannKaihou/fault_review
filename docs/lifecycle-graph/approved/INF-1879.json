@@ -1,0 +1,160 @@
+{
+  "id": "INF-1879",
+  "sha256": "a8cd7ef7ba0c6c10d037faa01494d57e64a34810959fb81dc563e18ca8c8406a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1879",
+    "nodes": [
+      [
+        "runtime",
+        "TorchAir 集成中运行 Triton 内核"
+      ],
+      [
+        "runtime",
+        "在 GE model-owned stream 上下发内核"
+      ],
+      [
+        "runtime",
+        "非 SIMT 启动器直传 Host 参数地址"
+      ],
+      [
+        "runtime",
+        "GE 流上 Runtime 进入 no-copy 路径"
+      ],
+      [
+        "kernel",
+        "AICore 将 Host 参数基址当作 Device GM 访问"
+      ],
+      [
+        "kernel",
+        "AICore 报 scalar invalid GM（507011）"
+      ],
+      [
+        "runtime",
+        "改用独立 TorchNPU stream 启动内核"
+      ],
+      [
+        "runtime",
+        "独立流与原执行流之间的输入可见性无保证"
+      ],
+      [
+        "kernel",
+        "独立流对照实验中未报错但计算结果错误"
+      ],
+      [
+        "runtime",
+        "普通 TorchNPU 流上 Runtime 将参数拷贝到设备"
+      ],
+      [
+        "kernel",
+        "普通流上 AICore 从设备地址读取参数且内核正常"
+      ],
+      [
+        "gate",
+        "对照普通流与 GE 流并检查 plog 参数基址是否为 Host 地址"
+      ],
+      [
+        "runtime",
+        "将 Host KernelArgs 显式 H2D 到 workspace"
+      ],
+      [
+        "runtime",
+        "改用 aclrtLaunchKernelWithHostArgs"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "表现",
+        "original.behavior",
+        "在 TorchAir 里把一个 Triton kernel 放到 GE 给的 model-owned stream 上跑"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.mechanism",
+        "但 launcher 跑在外部框架（TorchAir 集成场景从 GE 执行上下文取出的 model-owned stream，经 ExternalStream 包装）上时，Runtime 进入 no-copy 路径"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "cause.behavior",
+        "launcher 把 Host 侧 KernelArgs 地址直接交给 rtKernelLaunch；GE stream 上 Runtime 走 no-copy，AICore 把 Host 地址当 Device GM 访问。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "Runtime 进入 no-copy 路径，Host 地址直接成为 AICore 的 para base，被当作 Device GM 访问"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "被当作 Device GM 访问，触发 AICore scalar invalid GM（错误码 507011），plog 里 para base 为 0xaa… 形式的 Host 虚拟地址。"
+      ],
+      [
+        0,
+        6,
+        "表现",
+        "original.behavior",
+        "在 TorchAir 里把一个 Triton kernel 放到 GE 给的 model-owned stream 上跑，任何 kernel（连 elementwise add 这种）都直接报 aicore execution abnormal、error code 507011，plog 里看到 para base 是 Host 地址。想绕开改用独立 stream"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "改用独立 TorchNPU stream 不报错但跨 stream 输入可见性无保证、计算结果错误；"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.mechanism",
+        "改用独立 TorchNPU stream 不报错但跨 stream 输入可见性无保证、计算结果错误；"
+      ],
+      [
+        2,
+        9,
+        "表现",
+        "original.mechanism",
+        "非 SIMT launcher 在 Host 侧连续组织 kernel 参数，再把 Host 参数地址直接传给 rtKernelLaunch（third_party/ascend/backend/driver.py:810 与 822 两处写法）。普通 TorchNPU stream 上 Runtime 会把参数 H2D 拷贝、AICore 从 Device 地址读取，kernel 正常；"
+      ],
+      [
+        9,
+        10,
+        "导致",
+        "original.mechanism",
+        "普通 TorchNPU stream 上 Runtime 会把参数 H2D 拷贝、AICore 从 Device 地址读取，kernel 正常；"
+      ],
+      [
+        5,
+        11,
+        "检测",
+        "mitigation.detect",
+        "同一 kernel 分别在普通 TorchNPU stream 与 GE model-owned stream 上启动对照；看 plog 里 AICore 的 para base 是否为 Host 地址"
+      ],
+      [
+        2,
+        12,
+        "规避",
+        "original.mechanism",
+        "把 Host KernelArgs 显式 H2D 到 workspace 后成功；"
+      ],
+      [
+        2,
+        13,
+        "规避",
+        "original.mechanism",
+        "改用 aclrtLaunchKernelWithHostArgs 由 Runtime 处理 Host 参数也成功。"
+      ]
+    ],
+    "limit": "记录适用于 triton-ascend 3.6.x 与 TorchAir 集成场景。Host 参数地址直传与 GE 流 no-copy 共同造成非法访问。独立流算错是对照实验结果，未单独验证跨流输入可见性是其直接原因。编目时 issue 已关闭，未给修复 PR，两项参数传递规避均在报告中验证成功。"
+  }
+}

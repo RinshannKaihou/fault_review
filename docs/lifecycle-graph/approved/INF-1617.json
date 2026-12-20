@@ -1,0 +1,162 @@
+{
+  "id": "INF-1617",
+  "sha256": "c5beb55500922b0b0ae145b9f79043c5a137cb213d0c60164ed531fc8890b017",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1617",
+    "nodes": [
+      [
+        "config",
+        "DSA 仅变换激活未登记参数 TP Replicate 布局"
+      ],
+      [
+        "ckpt",
+        "FSDP 全局布局缺少 TP 维"
+      ],
+      [
+        "resume",
+        "开启去冗余后误判不同 TP rank 为冗余副本"
+      ],
+      [
+        "resume",
+        "唯一分片丢失且另一分片重复保存"
+      ],
+      [
+        "ckpt",
+        "linear_qkv.weight 两个分片校验和均为 62.883965"
+      ],
+      [
+        "loss",
+        "DSA2 重载首步 loss 跳至 12.405167"
+      ],
+      [
+        "loss",
+        "DSA1 dense 重载首步 loss 升至 12.400653"
+      ],
+      [
+        "gate",
+        "检查元数据 mesh names 是否含 tp"
+      ],
+      [
+        "gate",
+        "检查同层各分片校验和是否重复"
+      ],
+      [
+        "gate",
+        "比对续训首步与保存前末步 loss"
+      ],
+      [
+        "config",
+        "关闭 checkpoint 去冗余"
+      ],
+      [
+        "config",
+        "停用 TP"
+      ],
+      [
+        "config",
+        "显式登记 DSA 注意力参数为 TP Replicate"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "该 style 只处理激活的输入 AllGather 与输出 Shard，不登记 attention 参数的 TP Replicate 布局，FSDP 因而生成缺少 TP 维的 checkpoint global layout"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "FSDP 因而生成缺少 TP 维的 checkpoint global layout；开启 remove_redundancy 后不同 TP rank 被当作普通冗余副本"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "开启 remove_redundancy 后不同 TP rank 被当作普通冗余副本，一个 FSDP 唯一分片丢失、另一个重复保存"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "一个 FSDP 唯一分片丢失、另一个重复保存——MLA checkpoint 的两个 chunk sum 为 43.835247 与 62.883965，DSA1 checkpoint 两个 chunk 均为 62.883965",
+        "effect.detail",
+        "linear_qkv.weight 两 chunk 同为 62.883965（应 43.835247/62.883965）"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "DSA2 加载同一 checkpoint 首 loss 从约 0.48 跳升到 12.405167",
+        "original.behavior",
+        "同一个 DSA1 checkpoint，训练时 loss 一路正常到 0.454393，用 DSA2 或 DSA1 重载续训，step121 的 loss 直接变成 12.4 左右，像是权重被换了一半；关掉 checkpoint 去冗余或干脆不用 TP 就恢复正常，看不出任何报错。事后量 linear_qkv.weight 才发现两个 TP chunk 校验和完全相同，本应不同的那份分片被覆盖掉了。"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "original.mechanism",
+        "仍以 DSA1 dense 路径加载也得到 12.400653，说明异常在保存/重载而不在 DSA1→DSA2 的计算语义。",
+        "original.behavior",
+        "同一个 DSA1 checkpoint，训练时 loss 一路正常到 0.454393，用 DSA2 或 DSA1 重载续训，step121 的 loss 直接变成 12.4 左右，像是权重被换了一半；关掉 checkpoint 去冗余或干脆不用 TP 就恢复正常，看不出任何报错。事后量 linear_qkv.weight 才发现两个 TP chunk 校验和完全相同，本应不同的那份分片被覆盖掉了。"
+      ],
+      [
+        1,
+        7,
+        "检测",
+        "mitigation.detect",
+        "检查 checkpoint metadata 的 mesh names 是否含 tp"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "检查 checkpoint metadata 的 mesh names 是否含 tp、同层各 chunk 校验和是否重复"
+      ],
+      [
+        5,
+        9,
+        "检测",
+        "mitigation.detect",
+        "续训首 step loss 与保存前最后一步比对"
+      ],
+      [
+        6,
+        9,
+        "检测",
+        "mitigation.detect",
+        "续训首 step loss 与保存前最后一步比对"
+      ],
+      [
+        2,
+        10,
+        "规避",
+        "original.behavior",
+        "关掉 checkpoint 去冗余或干脆不用 TP 就恢复正常"
+      ],
+      [
+        2,
+        11,
+        "规避",
+        "original.behavior",
+        "关掉 checkpoint 去冗余或干脆不用 TP 就恢复正常"
+      ],
+      [
+        1,
+        12,
+        "修复",
+        "mitigation.fix",
+        "显式登记 DSA self-attention 参数为 TP Replicate，并让 DSA2 weight absorb 读 linear_kvb.weight 时转 local Tensor；修复后 step121 loss 0.484146（未核实发布）"
+      ]
+    ],
+    "limit": "复现条件为 PyNative DSA、TP2 + FSDP2 + DP replicate2、checkpoint.remove_redundancy: true，Ascend 910B 单机 8 卡，MindSpore 2.10.0、Hyper-Parallel r1.0.0。MLA 在 step100 存盘，DSA1 加载后训练至 step120 存盘，重载后从 step121 续训。重载前 loss 分别记为约 0.48 和 0.454393，未统一基线。修复验证还包括 DSA2 weight absorb 读取 linear_kvb.weight 时转 local Tensor，两项修改后 step121 loss 为 0.484146，未单独验证布局登记的效果，未核实发布。"
+  }
+}

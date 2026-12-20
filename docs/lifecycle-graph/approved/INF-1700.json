@@ -1,0 +1,114 @@
+{
+  "id": "INF-1700",
+  "sha256": "3f359dc647c13ba3bc329cbc90fb2407815e76d0609595b762ba3479829496d4",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1700",
+    "nodes": [
+      [
+        "quant",
+        "quantMode=3 且 cache.headDim 为奇数"
+      ],
+      [
+        "quant",
+        "MX-FP4 相邻行起点交替落在高低半字节"
+      ],
+      [
+        "kernel",
+        "int8_t 整字节 CopyOut 无法表达半字节偏移"
+      ],
+      [
+        "kernel",
+        "host tiling 未拦截该输入组合"
+      ],
+      [
+        "kv",
+        "KV cache 静默写入错位数据"
+      ],
+      [
+        "kv",
+        "headDim=65 时 cache 精度仅 56.9%~62.5%"
+      ],
+      [
+        "forward",
+        "下游 attention 输出精度下降"
+      ],
+      [
+        "gate",
+        "逐元素比对 golden 并检查分页行与块步长奇偶"
+      ],
+      [
+        "quant",
+        "改用偶数 headDim 后精度恢复 100%"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "根因是 MX-FP4 每字节打包 2 个 fp4 逻辑元素，headDim 为奇数时相邻逻辑行的起始位置交替落在字节的高 4 位与低 4 位"
+      ],
+      [
+        0,
+        3,
+        "表现",
+        "original.mechanism",
+        "在 quantMode=3（MX-FP4）模式下，cache 的 headDim 为奇数时产生精度错误与数据错位。",
+        "original.mechanism",
+        "host tiling 对该输入组合没有任何拦截，于是静默产出错位数据。"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.mechanism",
+        "headDim 为奇数时相邻逻辑行的起始位置交替落在字节的高 4 位与低 4 位，而当前 kernel 把 cache 声明为 GlobalTensor<int8_t>，只支持整字节地址的 CopyOut，无法表达半字节偏移；host tiling 对该输入组合没有任何拦截，于是静默产出错位数据。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "当前 kernel 把 cache 声明为 GlobalTensor<int8_t>，只支持整字节地址的 CopyOut，无法表达半字节偏移；host tiling 对该输入组合没有任何拦截，于是静默产出错位数据。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "host tiling 对该输入组合没有任何拦截，于是静默产出错位数据。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "effect.detail",
+        "quantMode=3 且 cache.headDim=65 时 cache 输出精度仅 56.9%~62.5%（不同 stride 方案都到不了 100%），属系统性错位而非随机噪声；无报错，tiling 直接放行。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.behavior",
+        "cache 里写进去的值却有 3~4 成元素是错的，表现为下游 attention 输出精度整体掉到 56.9%~62.5%"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 quantMode=3 构造奇数 headDim，逐元素比对 cache 量化结果与 golden；同时检查分页 view 的 row/block stride 奇偶"
+      ],
+      [
+        4,
+        8,
+        "规避",
+        "original.behavior",
+        "MX-FP4 量化写 KV cache 时，headDim 取奇数（如 65）不报错、不崩，cache 里写进去的值却有 3~4 成元素是错的，表现为下游 attention 输出精度整体掉到 56.9%~62.5%；换偶数 headDim 立刻恢复 100%"
+      ]
+    ],
+    "limit": "记录环境为 Ascend 950PR/950DT、CANN 9.2.0，cache dtype 为 FLOAT4_E2M1/E1M2。headDim=65 时各候选 stride 方案均未达到 100%。建议 host tiling 在 quantMode=3 时要求 headDim 与分页 view 的 row/block stride 均为偶数，否则返回 GRAPH_FAILED。编目时关联 MR 已关闭，未核实是否合入及合入版本。"
+  }
+}

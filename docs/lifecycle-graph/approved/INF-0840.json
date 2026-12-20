@@ -1,0 +1,102 @@
+{
+  "id": "INF-0840",
+  "sha256": "5f7af262381958b42efa7b96da10c115dcd8e88a8d711944a055fd987281e064",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0840",
+    "nodes": [
+      [
+        "config",
+        "ROCm 上 index_kpool=4、block_size=640"
+      ],
+      [
+        "config",
+        "索引器声明支持任意 16 倍数而误判 640 为原生块"
+      ],
+      [
+        "kv",
+        "未构建 kernel 粒度 block table"
+      ],
+      [
+        "kv",
+        "slot_mapping 与 gather 按页查 spec-block id"
+      ],
+      [
+        "kv",
+        "5× 过订阅导致 KV 自覆写"
+      ],
+      [
+        "metric",
+        "长上下文 recall 退化"
+      ],
+      [
+        "output",
+        "文本仍流畅但 temp=0 不可复现"
+      ],
+      [
+        "gate",
+        "以 slot 去重计数检查 KV 结构损坏"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM ROCm + GLM-5.3-Flash kpool 索引器 + `index_kpool=4`/`block_size=640`",
+        "original.mechanism",
+        "ROCm 的宽声明让 640 被误当原生。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "ROCm 上 indexer 声明支持任意 16 倍数，640 被当作原生块而不建 kernel 粒度 block table"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "640 被当作原生块而不建 kernel 粒度 block table；slot_mapping 与 gather 按页寻址却查 spec-block id，5× 过订阅。",
+        "original.mechanism",
+        "DeepGEMM/AITER paged-MQA 读 32-state 页 × `tokens_per_state==index_kpool==4` = 128 token 页；存储块 640 = 5 页。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "slot_mapping 与 gather 按页寻址却查 spec-block id，5× 过订阅。",
+        "effect.detail",
+        "4096 个 pool 条目写进 864 个 slot、79% 索引键错误；"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "4096 个 pool 条目写进 864 个 slot、79% 索引键错误；文本仍流畅但长上下文 recall 退化，temp=0 不可复现，无 crash。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "**无 crash——流畅文本 + 长上下文 recall 退化 + temp=0 不可复现**（损坏依赖分配器给出的物理块）。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "original.behavior",
+        "修复判据是 slot 去重计数而非输出质量——又一例\"输出质量探测不出的 KV 结构损坏\"。",
+        "original.mechanism",
+        "修复对照（8×MI350X 实测）：distinct slots written 864→4096、duplicated rows @256 3488→0、block table 零项 99→0、宽度 205→1025(=205×5)；"
+      ]
+    ],
+    "limit": "实测限于 8×MI350X 上的 GLM-5.3-Flash 指定配置，损坏依赖分配器给出的物理块。无 crash 且文本流畅不能排除 KV 损坏。修复对照已实测，编目时未记录正式修复合入。"
+  }
+}

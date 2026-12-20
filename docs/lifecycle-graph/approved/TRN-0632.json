@@ -1,0 +1,155 @@
+{
+  "id": "TRN-0632",
+  "sha256": "a365a90a2bb90c73dd31e6d895931890ff10204b94295609402242a2b7bd7705",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0632",
+    "nodes": [
+      [
+        "kernel",
+        "arch22 tiling 用 uint32_t 存元素总数"
+      ],
+      [
+        "kernel",
+        "MseLossBackward 元素总数 n≥2^32"
+      ],
+      [
+        "kernel",
+        "元素总数发生 uint32_t 截断"
+      ],
+      [
+        "kernel",
+        "n 为 2^32 整数倍时截断为 0"
+      ],
+      [
+        "kernel",
+        "usedCoreNum=0"
+      ],
+      [
+        "kernel",
+        "totalLength%usedCoreNum 整数除零"
+      ],
+      [
+        "runtime",
+        "反向计算失败并返回内部码 361001"
+      ],
+      [
+        "kernel",
+        "n=2^32+K 时截断为非零 K"
+      ],
+      [
+        "grad",
+        "仅计算前 K 个梯度元素"
+      ],
+      [
+        "grad",
+        "其余梯度未写入仍保留预填值却返回 SUCCESS"
+      ],
+      [
+        "metric",
+        "梯度部分缺失但 loss 图看起来正常"
+      ],
+      [
+        "grad",
+        "梯度部分缺失可能使训练静默走偏"
+      ],
+      [
+        "metric",
+        "反向后检查输出末元素是否仍为预填值"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "aclnnMseLossBackward（mse_loss_grad_v2 的 arch22 tiling，ascend910b/910_93/310p 路径）把元素总数存进 uint32_t，超过 2^32 后静默截断，两种后果："
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "把元素总数存进 uint32_t，超过 2^32 后静默截断，两种后果：(1) 截断为 0（n 恰为 2^32 整数倍）",
+        "original.mechanism",
+        "n=2^24 基线全 2.0；n=2^32 execute ret=361001；n=2^32+8192 与 2^32+100000 返回 0 但 out[n-1]=0.0。"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.mechanism",
+        "(1) 截断为 0（n 恰为 2^32 整数倍）→ usedCoreNum=0"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "(1) 截断为 0（n 恰为 2^32 整数倍）→ usedCoreNum=0"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "usedCoreNum=0 → totalLength%usedCoreNum 整数除零"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "totalLength%usedCoreNum 整数除零 → 361001（ACLNN_ERR_RUNTIME_ERROR，内部码泄漏）",
+        "original.behavior",
+        "梯度要么整块算不了（返回内部错误码 361001）"
+      ],
+      [
+        2,
+        7,
+        "表现",
+        "original.mechanism",
+        "(2) 截断为 K（n=2^32+K）→ 只算前 K 个元素，其余从未被写入但返回 SUCCESS。"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "(2) 截断为 K（n=2^32+K）→ 只算前 K 个元素，其余从未被写入但返回 SUCCESS。"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "只算前 K 个元素，其余从未被写入但返回 SUCCESS。",
+        "original.behavior",
+        "接口返回成功，但 2^32 之后的所有梯度元素保持预填旧值（实测末元素恒 0.0）从未被计算"
+      ],
+      [
+        9,
+        10,
+        "表现",
+        "original.behavior",
+        "接口返回成功，但 2^32 之后的所有梯度元素保持预填旧值（实测末元素恒 0.0）从未被计算，loss 图看起来正常、梯度已部分缺失，训练静默走偏。"
+      ],
+      [
+        9,
+        11,
+        "可能",
+        "original.behavior",
+        "接口返回成功，但 2^32 之后的所有梯度元素保持预填旧值（实测末元素恒 0.0）从未被计算，loss 图看起来正常、梯度已部分缺失，训练静默走偏。"
+      ],
+      [
+        9,
+        12,
+        "检测",
+        "mitigation.detect",
+        "超大 batch 维度 mse_loss 反向后检查输出末元素是否仍为预填值"
+      ]
+    ],
+    "limit": "实测环境为 Atlas A2 910B3、CANN 9.2.0，fp16、reduction=none（0）、self=1/target=0/gradOutput=1，末元素预填 0.0，正确梯度应恒为 2.0。n=2^24 基线全 2.0，n=2^32 返回 361001；n=2^32+K（0<K<2^32）仅实测 K=8192、100000，均成功但末元素仍为 0.0。其他非零余数按截断机制描述为保留预填值，未提供端到端训练走偏的实测结果。文档未声明元素数上限，编目时 issue 仍开放，未见修复 MR。"
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "id": "INF-1410",
+  "sha256": "b25b75796bbcb333d51a0b619d3ec2aa54dbb7407fad7f4a7d2d7baded819d24",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1410",
+    "nodes": [
+      [
+        "kernel",
+        "Dest 非 fp32 时使用默认 bf16 多项式 tanh"
+      ],
+      [
+        "kernel",
+        "clamp 将非有限输入映射为 ±1.0"
+      ],
+      [
+        "kernel",
+        "正 NaN 返回 +1.0，负 NaN 返回 -1.0"
+      ],
+      [
+        "kernel",
+        "±Inf 返回 ±1.0"
+      ],
+      [
+        "kernel",
+        "同路径的 softcap、situ_glu、logit_softcap 受影响"
+      ],
+      [
+        "kernel",
+        "NaN 传播链在 tanh 处中断"
+      ],
+      [
+        "gate",
+        "注入 NaN 并检查 tanh 输出是否仍为 NaN"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "tt-metal 默认 bf16 tanh（Dest 非 fp32 时用的多项式 kernel，tt_metal/hw/ckernels/blackhole/metal/llk_api/llk_sfpu/ckernel_sfpu_tanh.h:113，Wormhole 副本同）在 clamp 段把非有限输入 laundering 为 ±1.0"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "在 clamp 段把非有限输入 laundering 为 ±1.0：对 254 种 bf16 NaN 位型全测，每条 NaN lane 返回 1.0（正 NaN）或 -1.0（负 NaN）"
+      ],
+      [
+        1,
+        3,
+        "表现",
+        "cause.behavior",
+        "多项式 tanh 的 clamp 把非有限输入（NaN/±Inf）映射到 ±1.0：正 NaN→1.0、负 NaN→-1.0、±Inf→±1，NaN 被洗白而非传播"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.mechanism",
+        "同路径的 softcap、situ_glu、logit_softcap 一并受影响。",
+        "original.behavior",
+        "对 bf16 张量调用 tanh（或经 softcap / situ_glu / logit_softcap 走到同一 kernel）时，任何 NaN 输入都不会以 NaN 形式出现在输出里"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.behavior",
+        "下游拿到的全是有限值，上游的本该暴露的数据问题（未初始化、上溢、攻击位翻转）被无声洗白，排查时 NaN 传播链在这层断掉。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "注入 NaN 输入检查 tanh 输出是否为 NaN"
+      ]
+    ],
+    "limit": "实测于 Blackhole bh-35 p100a 与 Wormhole aus-wh-08 的默认 bf16 多项式路径。±Inf→±1 符合 tanh 数学极限。issue 建议 clamp 后对非有限 lane 改用 accurate kernel 的构造，编目时未核实合入状态。16-bit Dest 上 bf16 舍入会将传播的 NaN 变为同号 Inf。"
+  }
+}

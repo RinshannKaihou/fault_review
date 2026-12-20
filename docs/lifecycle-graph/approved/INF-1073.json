@@ -1,0 +1,96 @@
+{
+  "id": "INF-1073",
+  "sha256": "6440f0fcc0b9546170386f96022184bc334952e057061704559b21340471706c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1073",
+    "nodes": [
+      [
+        "forward",
+        "verify 行 target_logits 全 NaN"
+      ],
+      [
+        "kernel",
+        "接受比较全为 false，验证位置被拒"
+      ],
+      [
+        "kernel",
+        "重采样 residual 与 gumbel 噪声仍为 NaN"
+      ],
+      [
+        "kernel",
+        "argmax 链产出恰等于 vocab_size 的越界 id"
+      ],
+      [
+        "runtime",
+        "越界 id 经 input_ids 传播"
+      ],
+      [
+        "kernel",
+        "1–3 步后触发 indexSelectSmallIndex 设备断言"
+      ],
+      [
+        "runtime",
+        "断言在 copy_event.synchronize() 异步浮现"
+      ],
+      [
+        "metric",
+        "引擎 NaN 检测器看不到 verify 行"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "某验证行 `target_logits` 全 NaN（任意前向数值故障——报告场景为自定义 SM80 attention 内核放大垃圾 KV 读，但任何 NaN 行触发后续链条）时：verify 内核对 NaN 的接受比较全 false → 位置被拒"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "verify 内核对 NaN 的接受比较全 false → 位置被拒；`_rejection_resample_kernel` 对 NaN 行计算 one-hot residual（仍 NaN）+ gumbel 噪声（仍 NaN）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "`_rejection_resample_kernel` 对 NaN 行计算 one-hot residual（仍 NaN）+ gumbel 噪声（仍 NaN）→ NaN 污染的 per-block maxima/argmaxes 链**恰好产出等于 `vocab_size` 的 token id**",
+        "cause.behavior",
+        "argmax 链产出等于 vocab_size 的越界 id，不报错也不回退"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "恰好产出等于 `vocab_size` 的 token id**，经 `last_sampled_tokens` → `combine_sampled_and_draft_tokens` → `input_ids` 传播"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "越界 id 经 input_ids 传播，1–3 步后以 indexSelectSmallIndex device assert 崩溃"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "以 `srcIndex < srcSelectDimSize`（indexSelectSmallIndex）device assert 引爆，异步浮出于 `copy_event.synchronize()`，远离根源。"
+      ],
+      [
+        0,
+        7,
+        "表现",
+        "original.mechanism",
+        "引擎唯一的 NaN 检测器看不到这些 verify 行（NaN-metric 盲区）。"
+      ]
+    ],
+    "limit": "报告场景为 vLLM V2 GPU worker 的推测解码（FULL cudagraph，greedy draft → one-hot verify），端到端复现与插轨约 10 次。自定义 SM80 attention 内核仅为报告中的 NaN 来源，其他前向数值故障也可触发。相似断言是否同源尚未证实，编目时未记录修复。"
+  }
+}

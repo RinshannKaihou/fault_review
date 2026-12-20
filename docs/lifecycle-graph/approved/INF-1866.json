@@ -1,0 +1,96 @@
+{
+  "id": "INF-1866",
+  "sha256": "214532eff7cd41a4365a99475e91164f4250e2207d818784b4d127bde35a7209",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1866",
+    "nodes": [
+      [
+        "kernel",
+        "normalization=0，last_dim_size≠2*(n-1)"
+      ],
+      [
+        "kernel",
+        "c2r 前未将末维截断或补零至 N/2+1"
+      ],
+      [
+        "kernel",
+        "hfft 方向未对输入取共轭"
+      ],
+      [
+        "kernel",
+        "NPU 直接按原长度变换复数输入"
+      ],
+      [
+        "kernel",
+        "4 点复数输入、last_dim_size=4 时 NPU 与 CPU 四值全异"
+      ],
+      [
+        "gate",
+        "同一复数张量在 CPU 与 NPU 逐元素比对"
+      ],
+      [
+        "kernel",
+        "样例补丁先调整末维至 N/2+1，仅对 hfft 取共轭"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "aten._fft_c2r 与 hfft（normalization=0，last_dim_size≠2*(n-1)）",
+        "original.mechanism",
+        "_exec_fft 在 c2r 模式下执行前没有按 out_sizes 把输入最后维截断或补零到 expected_size=out_sizes[last]/2+1"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "aten._fft_c2r 与 hfft（normalization=0，last_dim_size≠2*(n-1)）",
+        "original.mechanism",
+        "forward=false（hfft）方向也没有对输入取共轭"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "c2r 执行前没有把输入最后一维截断/补零到 out_sizes/2+1，hfft 方向也没有对输入取共轭，NPU 直接拿原长度复数输入做变换。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "于是 NPU 拿原长度的复数输入直接做变换。",
+        "original.behavior",
+        "4 点复数输入、last_dim_size=4，CPU 得到 [-1.1455,-0.0125,-0.5291,1.3803]，NPU 得到 [-0.6020,1.1085,-1.0726,0.2593]，四个元素全不一样，也没有任何报错或 NaN。"
+      ],
+      [
+        4,
+        5,
+        "检测",
+        "mitigation.detect",
+        "同一复数张量在 CPU/NPU 各调一次 aten._fft_c2r 逐元素比对（报告含 4 元素最小样例）"
+      ],
+      [
+        4,
+        6,
+        "规避",
+        "original.mechanism",
+        "报告者据此给出补丁（先 resize 到 expected_size，再对 hfft 取共轭），应用后最小样例的不一致消失"
+      ],
+      [
+        2,
+        6,
+        "规避",
+        "mitigation.fix",
+        "报告者的补丁在 c2r 前置截断/补零至 N/2+1 并对 hfft 取共轭后不一致消失"
+      ]
+    ],
+    "limit": "报告环境为 torch 2.8.0、torch_npu 2.8.0、CANN 8.3 RC1、ModelArts 910B4。N 指输出末维长度。同例 CUDA 与 CPU 一致，NPU 无报错或 NaN。报告者仅验证组合补丁消除了最小样例差异，未单独验证缺少共轭的影响。编目时 issue 已关闭，未见合并 PR，官方未给出修复结论。"
+  }
+}

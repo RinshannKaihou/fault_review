@@ -1,0 +1,164 @@
+{
+  "id": "TRN-0042",
+  "sha256": "40d0f36e4ba6ce35096affb87680ff3c0e0234d9d2f6134c4ffc8e060b63c250",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0042",
+    "nodes": [
+      [
+        "config",
+        "调用方传入与全局 MPU 组不同的显式进程组集合"
+      ],
+      [
+        "runtime",
+        "MTP 全量重算的 TE 与非 TE 路径均取全局 TP 组"
+      ],
+      [
+        "runtime",
+        "GPT MoE 的 padding_mask scatter 漏传组参数"
+      ],
+      [
+        "config",
+        "CrossAttention 构造 Q/KV 投影时未传显式进程组"
+      ],
+      [
+        "runtime",
+        "LLaVA embedding scatter 未传进程组"
+      ],
+      [
+        "runtime",
+        "attention 将共享集合的 CP 组覆写回构建时组"
+      ],
+      [
+        "runtime",
+        "集体通信静默混入其他 replica 的同形状数据"
+      ],
+      [
+        "runtime",
+        "4-rank 下 MTP 重算恢复 [0,1,12,13]"
+      ],
+      [
+        "forward",
+        "LLaVA 样本 A 变为 [0,1,0,1]"
+      ],
+      [
+        "metric",
+        "eval 首批吻合而第 2/3 批误差为 0.51/0.29"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "传入非全局的显式进程组集合时，MTP 重算、MoE padding_mask scatter、CrossAttention、LLaVA embedding 仍用全局组",
+        "original.mechanism",
+        "① MTP full-recompute 的 TE checkpoint 路径与非 TE `tensor_parallel/random.py` split/gather 都取 `get_tensor_model_parallel_group()` 而非 `self.tp_group`"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "cause.behavior",
+        "传入非全局的显式进程组集合时，MTP 重算、MoE padding_mask scatter、CrossAttention、LLaVA embedding 仍用全局组",
+        "original.mechanism",
+        "② GPT MoE `padding_mask` scatter 漏传 `group=`（gpt_model.py:369，同函数上方 hidden-state scatter 传了）"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "cause.behavior",
+        "传入非全局的显式进程组集合时，MTP 重算、MoE padding_mask scatter、CrossAttention、LLaVA embedding 仍用全局组",
+        "original.mechanism",
+        "③ `CrossAttention` 的 `linear_q/linear_kv` 构造不传 `tp_group/pg_collection`（stock T5 decoder spec 可达）"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "cause.behavior",
+        "传入非全局的显式进程组集合时，MTP 重算、MoE padding_mask scatter、CrossAttention、LLaVA embedding 仍用全局组",
+        "original.mechanism",
+        "④ `LLaVAModel` embedding scatter 无 group"
+      ],
+      [
+        0,
+        5,
+        "触发",
+        "cause.behavior",
+        "传入非全局的显式进程组集合时，MTP 重算、MoE padding_mask scatter、CrossAttention、LLaVA embedding 仍用全局组；attention 还把 cp 组覆写回 build-time 组。",
+        "original.mechanism",
+        "⑤ attention forward 把 `pg_collection.cp` **覆写回 build-time CP 组**且变异调用方共享的 collection"
+      ],
+      [
+        1,
+        6,
+        "导致",
+        "original.mechanism",
+        "五条路径静默回落到**全局 MPU 组**执行集体通信：① MTP full-recompute 的 TE checkpoint 路径与非 TE `tensor_parallel/random.py` split/gather 都取 `get_tensor_model_parallel_group()` 而非 `self.tp_group`",
+        "original.behavior",
+        "无 crash、无 NaN——重算激活 / SP all-gather / eval 分片拿到**别的 replica 的数据**"
+      ],
+      [
+        2,
+        6,
+        "导致",
+        "original.mechanism",
+        "② GPT MoE `padding_mask` scatter 漏传 `group=`（gpt_model.py:369，同函数上方 hidden-state scatter 传了）",
+        "original.mechanism",
+        "后果都是「同形状、混数据」"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "original.mechanism",
+        "③ `CrossAttention` 的 `linear_q/linear_kv` 构造不传 `tp_group/pg_collection`（stock T5 decoder spec 可达）",
+        "original.mechanism",
+        "后果都是「同形状、混数据」"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "④ `LLaVAModel` embedding scatter 无 group",
+        "original.behavior",
+        "无 crash、无 NaN——重算激活 / SP all-gather / eval 分片拿到**别的 replica 的数据**"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "⑤ attention forward 把 `pg_collection.cp` **覆写回 build-time CP 组**且变异调用方共享的 collection（df4996f9f 引入）。后果都是「同形状、混数据」"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.mechanism",
+        "后果都是「同形状、混数据」：4-rank repro 中 MTP 重算恢复 `[0,1,12,13]` 而非 `[0,1,2,3]`"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.mechanism",
+        "后果都是「同形状、混数据」：4-rank repro 中 MTP 重算恢复 `[0,1,12,13]` 而非 `[0,1,2,3]`；LLaVA 样本 A 变 `[0,1,0,1]`"
+      ],
+      [
+        6,
+        9,
+        "表现",
+        "original.mechanism",
+        "eval batch 2/3 输出误差 0.51/0.29 而 batch 1 吻合 1.2e-7——首 batch 掩盖。",
+        "original.behavior",
+        "无 crash、无 NaN——重算激活 / SP all-gather / eval 分片拿到**别的 replica 的数据**，错误随 batch 与路径组合静默滚动。"
+      ]
+    ],
+    "limit": "来源记载五条路径各附 CPU/Gloo 2–4 rank 自包含复现，本条快照未展开全部复现细节。eval 误差数值仅对应所述复现，随 batch 与路径组合而异。编目时检测和修复均待定。"
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "id": "TRN-0611",
+  "sha256": "a230b9cdb2e345ead25a858cb194ced856cc781ceb41acf32cb18c75d161ce12",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0611",
+    "nodes": [
+      [
+        "kernel",
+        "|diff_scale| 接近 FLT_MAX"
+      ],
+      [
+        "kernel",
+        "通道输入 x==batch_mean"
+      ],
+      [
+        "kernel",
+        "先乘后加产生两个本应精确相消的约 1e37 量级项"
+      ],
+      [
+        "kernel",
+        "fp32 舍入噪声淹没真实梯度"
+      ],
+      [
+        "optim",
+        "噪声梯度更新下游权重"
+      ],
+      [
+        "gate",
+        "构造同时满足两条件的用例与 fp64 参考对拍"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "当 |diff_scale| 接近 FLT_MAX 且 x==batch_mean 时两项均为 ~1e37 量级、数学上应精确相消",
+        "cause.behavior",
+        "主循环按『先乘后加』计算 multiplier*x 与 addend 首项两个 ~1e37 量级项再相加"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "当 |diff_scale| 接近 FLT_MAX 且 x==batch_mean 时两项均为 ~1e37 量级、数学上应精确相消（(batch_mean/sqrtVar)*(diff_scale/num)==-batch_mean*multiplier，代码注释自带推导），但 fp32 无法保真表示该量级中间结果，舍入噪声淹没真值，输出退化为噪声"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "主循环按『先乘后加』计算 multiplier*x 与 addend 首项两个 ~1e37 量级项再相加，fp32 无法保真表示该量级中间值，本应精确相消的两项相减成灾难性抵消，输出退化为噪声"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "无报错、无 NaN，只有特定输入关系的通道梯度静默全错，下游权重被噪声梯度更新。"
+      ],
+      [
+        3,
+        5,
+        "检测",
+        "mitigation.detect",
+        "构造 x==batch_mean 且大 diff_scale 用例与 fp64 参考对拍（Sterbenz 论证相近数相减精确）"
+      ]
+    ],
+    "limit": "适用于 Ascend 950 arch35 的 BNTrainingReduceGrad 逐 plane 与 R==1/R==2 合并路径，两个触发条件须同时成立，x!=batch_mean 常规用例正常。定位基于代码推导与 fp32 舍入性质，issue 未附设备侧对比日志。先差后乘的恒等重排方案 MR !13555 据回访记录于 2026-11-05 合入，发布版本未核实。"
+  }
+}

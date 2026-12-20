@@ -1,0 +1,122 @@
+{
+  "id": "TRN-0360",
+  "sha256": "69534a8c2b8e0531b89e37c0c8673797bd7ea7b150055de6972b4ccccb95fda0",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0360",
+    "nodes": [
+      [
+        "config",
+        "融合LI在CP>1走compress+KV-allgather分支"
+      ],
+      [
+        "kernel",
+        "上层将 q/k/weights 从 SBND 预转为 BSND"
+      ],
+      [
+        "kernel",
+        "算子按 SBND 解包并在内部转为 BSND"
+      ],
+      [
+        "kernel",
+        "S/B 互换，误读为 S_Q=1、B=1024"
+      ],
+      [
+        "kernel",
+        "批大小1024与 cmp_residual_k 的1不符"
+      ],
+      [
+        "runtime",
+        "metadata 预计算报错，训练中断"
+      ],
+      [
+        "gate",
+        "开融合 LI 前做 CP=1/CP=2 精度对齐"
+      ],
+      [
+        "metric",
+        "打印 q/k/weights 的 shape 与 layout"
+      ],
+      [
+        "config",
+        "关闭融合 LI 或将 CP 调为 1"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "开启融合 Lightning Indexer 算子、并在 CP>1 下走 compress + KV-allgather 分支时，fused_lightning_indexer_with_compress_kvallgather 在调用 npu_lightning_indexer 之前把 q/k/weights 从 [S,B,N,D] 预先转置成 [B,S,N,D]。",
+        "original.trigger_surface",
+        "融合 Lightning Indexer + CP>1 + compress/KV-allgather 分支 + 定长 BSND 输入 + mbs=1"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "在 CP>1 下走 compress + KV-allgather 分支时，fused_lightning_indexer_with_compress_kvallgather 在调用 npu_lightning_indexer 之前把 q/k/weights 从 [S,B,N,D] 预先转置成 [B,S,N,D]。",
+        "original.mechanism",
+        "但 npu_lightning_indexer 约定入参是 SBND，layout=\"BSND\" 指的是算子消费的目标布局，算子内部自己会 rearrange 到 BSND。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "重复转置使 S 与 B 互换：mbs=1 时单个 CP sub-chunk 是 [1024,1,N,D]，转置后是 [1,1024,N,D]，算子按 S_Q,B,N1,D = query.shape 解包得到 S_Q=1、B=1024",
+        "effect.detail",
+        "mbs=1、CP=2、S=4096 时 sub-chunk [1024,1,N,D] 被算子读成 B=1024"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "CP 的 compress+KV-allgather 分支先把 q/k/weights 从 SBND 转成 BSND 再调 npu_lightning_indexer，而该算子本身收 SBND 并在内部转 BSND，S 与 B 因此互换。",
+        "original.mechanism",
+        "算子按 S_Q,B,N1,D = query.shape 解包得到 S_Q=1、B=1024，于是给 metadata 传 batch_size=1024，而 cmp_residual_k 形状恒为 [1]"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "算子按 S_Q,B,N1,D = query.shape 解包得到 S_Q=1、B=1024，于是给 metadata 传 batch_size=1024，而 cmp_residual_k 形状恒为 [1]"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "于是给 metadata 传 batch_size=1024，而 cmp_residual_k 形状恒为 [1]，aclnnLightningIndexerV2Metadata 以 The batch_size of cmp_residual_k should match the valid batch size, but got 1 and 1024 失败。",
+        "original.behavior",
+        "DeepSeek-V4 类模型开融合 Lightning Indexer、CP=2 训练在算子 metadata 预计算阶段直接崩：RuntimeError: call aclnnLightningIndexerV2Metadata failed"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "开融合 LI 前先做 CP=1/CP=2 精度对齐；对传入 npu_lightning_indexer 的 q/k/weights 打印 shape 与 layout，确认上层没有再转置"
+      ],
+      [
+        1,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对传入 npu_lightning_indexer 的 q/k/weights 打印 shape 与 layout，确认上层没有再转置"
+      ],
+      [
+        5,
+        8,
+        "规避",
+        "original.behavior",
+        "同样的配置关掉融合算子、或把 CP 调成 1，都能正常跑；不开融合算子时 CP=1 与 CP=2 的精度是对齐的。"
+      ]
+    ],
+    "limit": "1024 对 1 的具体数值对应 DeepSeek-V4 类模型在 2 卡、TP1/PP1/EP1/CP2、定长 S=4096、BSND 输入路径、mbs=1 下的复现。CP=1 不走 KV-allgather 分支，关闭融合算子时 CP=1 与 CP=2 精度对齐。建议去掉上层预转置，直接传入 SBND，由算子内部转置。编目时 issue 已关闭，未附 MR 链接，未核实修复合入版本。"
+  }
+}

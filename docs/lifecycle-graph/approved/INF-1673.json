@@ -1,0 +1,111 @@
+{
+  "id": "INF-1673",
+  "sha256": "3af32db033993f8e995af6125a8e9b20ffcde92636b59d0e4a82ff84fde6c32b",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1673",
+    "nodes": [
+      [
+        "compiler",
+        "triton_experimental 对非 dense 的 i64 参数降档"
+      ],
+      [
+        "runtime",
+        "launcher 将视图物化为 contiguous 并改变 stride"
+      ],
+      [
+        "kernel",
+        "按编译期旧 stride 访问物化缓冲并错读"
+      ],
+      [
+        "kernel",
+        "最小复现中约 96% 的 int64 索引错误"
+      ],
+      [
+        "grad",
+        "scatter 后 value.weight.grad 最大偏差 0.0043"
+      ],
+      [
+        "gate",
+        "Longformer 训练经 12 层累计后精度检查失败（33.22）"
+      ],
+      [
+        "runtime",
+        "输出侧 empty_like 与回写也发生布局塌缩"
+      ],
+      [
+        "gate",
+        "检查转换缓冲与源参数的 stride 是否一致"
+      ],
+      [
+        "gate",
+        "对照 compiled 与 eager 的 i64 索引差异数"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "TE 在 kernel 参数边界做降档（boundary downcast）——codegen 把 *i64 签名改写为 *i32，launcher 侧用 Tensor.to(torch.int32) 转换数据。问题在 Tensor.to() 对非 non-overlapping-and-dense 布局会静默塌缩为 contiguous",
+        "original.mechanism",
+        ".to(int32) 无法零拷贝、按逻辑值重新填充，stride 由 (98304,16384,64,1) 变为 (196608,49152,64,1)"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "而 Triton kernel 的 load 公式按编译期记录的旧 stride（x0+16384*x1+98304*x2）编译，套在物化后的缓冲上寻址含义改变，读到错误位置。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "套在物化后的缓冲上寻址含义改变，读到错误位置。最小复现：int32 版 bad=0、int64 版 2359296 个元素中 2260992 个错误、out_max 589823 而非 1179647。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "错误索引经 scatter 放大到 value.weight.grad max_abs=0.0043"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "错误索引经 scatter 放大到 value.weight.grad max_abs=0.0043，12 层累计后表现为最终 accuracy 失败（指标 33.22）。",
+        "original.behavior",
+        "Longformer 用 triton_experimental 后端跑训练精度检查时 accuracy 指标掉到 33.22，远超容差"
+      ],
+      [
+        0,
+        6,
+        "导致",
+        "original.mechanism",
+        "正文指出输出侧 empty_like 与回写 tmp.to(src_dt) 也存在同根因的布局塌缩。",
+        "cause.behavior",
+        "kernel 参数边界把 *i64 降为 *i32 并用 Tensor.to(int32) 转换数据；重叠/非 dense 视图无法零拷贝被静默物化为 contiguous，stride 变化后仍按编译期旧 stride 寻址。"
+      ],
+      [
+        1,
+        7,
+        "检测",
+        "mitigation.detect",
+        "或检查 downcast 转换缓冲的 stride 是否与源参数一致"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对 as_strided 重叠视图 / gapped slice / broadcast 输入做 i64 索引生成，比较 compiled 与 eager 的 (out!=ref).sum()"
+      ]
+    ],
+    "limit": "约 96% 的错误率仅见于该重叠 as_strided 视图的 int64 最小复现，int32 对照为 0 错。原文亦列出 float64、gapped slice 和 expand，但未给出各自的错误率或输出侧布局塌缩的独立后果。两种检测方式可择一。编目时 issue 已关闭，正文未给出修复 PR，保持转换缓冲原始 stride 仅为预期方案。"
+  }
+}

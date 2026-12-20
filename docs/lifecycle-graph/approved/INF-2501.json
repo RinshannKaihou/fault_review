@@ -1,0 +1,94 @@
+{
+  "id": "INF-2501",
+  "sha256": "3d620ed68cf82b7dc0fe9216aed885a139cbf2bcf8c12b8199f39401adcafb38",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2501",
+    "nodes": [
+      [
+        "kernel",
+        "CTA 组循环处理多行"
+      ],
+      [
+        "kernel",
+        "非确定 collect 后缺少同步"
+      ],
+      [
+        "kernel",
+        "快 warp 提前覆写下一行共享内存"
+      ],
+      [
+        "kernel",
+        "慢 warp 写出错误 top-K 索引"
+      ],
+      [
+        "decode",
+        "采样偶尔选错 token"
+      ],
+      [
+        "kernel",
+        "ragged transform 得到坏行"
+      ],
+      [
+        "kernel",
+        "racecheck 检出跨行读写竞态"
+      ],
+      [
+        "gate",
+        "对拍发现错误索引"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "一个 CTA 组循环处理多行，非确定 collect pass 结束后没有 __syncthreads()，先完成的 warp 开始下一行 LoadToSharedOrdered 覆写 shared_ordered"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "非确定 collect 后无 __syncthreads：快 warp 提前开始下一行 LoadToSharedOrdered 覆写 shared_ordered"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "先完成的 warp 开始下一行 LoadToSharedOrdered 覆写 shared_ordered，仍在 collect 中读它的慢 warp 写出错误索引"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "偶发某一行返回一个错误的并列元素索引（300 种子约 8 个坏种子、每坏行一个错元素），采样因此偶尔选错 token"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.behavior",
+        "偶发某一行返回一个错误的并列元素索引（300 种子约 8 个坏种子、每坏行一个错元素），采样因此偶尔选错 token 或 ragged transform 得到坏行"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "original.mechanism",
+        "racecheck 对 top_k（bf16 B=512 V=8192 k=256、fp32 B=256 V=16384 k=512、bf16 B=40 V=65536 k=4096）与 top_k_ragged_transform（共享同一 kernel）报 1-2 hazards"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "original.behavior",
+        "偶发某一行返回一个错误的并列元素索引（300 种子约 8 个坏种子、每坏行一个错元素），采样因此偶尔选错 token 或 ragged transform 得到坏行；无崩溃无警告，只有 racecheck 或对拍能发现。"
+      ]
+    ],
+    "limit": "多行循环与非确定 collect 缺失同步是共同前提，确定性路径已有 barrier，不受影响。RTX 5070 Laptop（SM120）默认算法下仅 bf16 B=192 V=65536 k=4096 实测坏输出，涉及 8/300 种子、9/57600 行，每坏行一个错误 tie 元素，其余形状 0/300。ragged transform 仅明确报告 racecheck 报警，未单独证实坏行复现。行循环末尾补 __syncthreads() 仅经作者验证，编目时 PR 待维护者意见，未证实合入。"
+  }
+}

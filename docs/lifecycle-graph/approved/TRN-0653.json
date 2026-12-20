@@ -1,0 +1,111 @@
+{
+  "id": "TRN-0653",
+  "sha256": "0dc63a664fbbcf65436d04d66c5b210cf7027f9f2f9073128fd5d3d1c84583e4",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0653",
+    "nodes": [
+      [
+        "compiler",
+        "numel 整除 block，ceil(numel/核数) 不整除 block"
+      ],
+      [
+        "compiler",
+        "多轴提升生成逐轴循环、常量边界和广播形式 store"
+      ],
+      [
+        "compiler",
+        "load 生成时未标记 rsplit，误删尾块 mask"
+      ],
+      [
+        "compiler",
+        "分核改写只换循环边界，无法恢复 mask"
+      ],
+      [
+        "kernel",
+        "跨分片重复读取且末片越界"
+      ],
+      [
+        "compiler",
+        "partial-body 改写不匹配仍生成 workspace combine"
+      ],
+      [
+        "kernel",
+        "分核归约静默算错"
+      ],
+      [
+        "compiler",
+        "检查 rsplit 候选的尾块 mask 是否保留"
+      ],
+      [
+        "metric",
+        "编译结果与 eager 求和对账"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "全局 reduction numel 能整除 block，但 ceil(numel/核数) 未必整除 block——load 生成时尚未标记 rsplit，尾块 mask 被当作恒真删除",
+        "original.trigger_surface",
+        "numel 整除 block 但 ceil(numel/核数) 不整除 block，或多轴提升归约"
+      ],
+      [
+        1,
+        5,
+        "触发",
+        "original.mechanism",
+        "多轴提升生成逐轴循环、常量边界和广播形式 store，现有 partial-body 改写无法匹配，却仍生成 workspace combine，导致输出错误。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "load 生成时尚未标记 rsplit，尾块 mask 被当作恒真删除；后续分核改写只替换循环边界，无法恢复已删除的 load mask"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "后续分核改写只替换循环边界，无法恢复已删除的 load mask，造成跨分片重复读取和末片越界"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "effect.detail",
+        "torch.compile 下普通大尺寸 sum 实测 1048576.0 得 3625399.0（偏差 3.5 倍）、外轴 sum 4/4 元素错；无报错，仅数值对账可见。",
+        "original.mechanism",
+        "后续分核改写只替换循环边界，无法恢复已删除的 load mask，造成跨分片重复读取和末片越界（额外分配 65536 sentinel 区域稳定暴露 view 边界外读取）。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "多轴提升生成逐轴循环、常量边界和广播形式 store，现有 partial-body 改写无法匹配，却仍生成 workspace combine，导致输出错误。",
+        "original.behavior",
+        "无任何报错或 NaN，只有把编译结果与 eager 对账才能发现。全局规模能整除 block 也会触发（分核后每核尾块不整除即中招）；多轴归约同样错。"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "watch 分核 rsplit 候选的尾块 mask 保留。"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "编译结果与 eager 对账（sum/softmax 后求和定点检查）"
+      ]
+    ],
+    "limit": "两条路径均以 NPU 上 triton_experimental 后端 torch.compile 分核归约为前提，整除条件仅适用于尾块路径。编目时 !49242 仍为 open、未发布，拟在 load 生成前识别分核候选并保留 reduction mask，改写为当前核 hi 边界；partial-body 限定单个未映射归约轴，多轴回落普通归约。910B3 回归通过属五笔组合验证，未证明该 PR 单独验证通过或已合入。"
+  }
+}

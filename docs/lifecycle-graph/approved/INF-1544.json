@@ -1,0 +1,138 @@
+{
+  "id": "INF-1544",
+  "sha256": "d9cad3fbaa3bb4c024d9555d2d296984cc2315bfa13865e104ac430e02d7da96",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1544",
+    "nodes": [
+      [
+        "runtime",
+        "PD 分离 D 侧在真实前向间运行 execute_dummy_batch"
+      ],
+      [
+        "kv",
+        "dummy 与真实请求共用 block_table 和 slot_mapping"
+      ],
+      [
+        "kv",
+        "dummy 分支将 block_table 和 slot_mapping 清零"
+      ],
+      [
+        "runtime",
+        "DP all-reduce 与 save_kv_layer 在共享张量上竞态"
+      ],
+      [
+        "kv",
+        "connector 所需的真实映射被覆盖"
+      ],
+      [
+        "kv",
+        "DP all-reduce 干扰使 KV 数据损坏"
+      ],
+      [
+        "kv",
+        "connector 读取错误的 KV cache 位置"
+      ],
+      [
+        "kv",
+        "部分真实请求拿到他人或无效的 KV"
+      ],
+      [
+        "output",
+        "真实请求输出错乱"
+      ],
+      [
+        "runtime",
+        "aicore 执行超时报 507014"
+      ],
+      [
+        "gate",
+        "抓取 dummy 前后映射并对照关闭 dummy 后的 KV 传输"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "_dummy_run(for_dummy_batch=True) → _build_attention_metadata() → _get_block_table_and_slot_mapping() 在 for_dummy_batch 分支里直接对 blk_table_tensor 和 slot_mapping 做 fill_(0)"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "save_kv_layer 与 DP all-reduce 存在竞态，dummy batch 的 DP all-reduce 与 connector 的 save_kv_layer() 在共享张量上重叠"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "cause.behavior",
+        "_dummy_run 的 dummy 分支直接把共享 block_table/slot_mapping 清零，覆盖 connector 要用的真实映射"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "在 for_dummy_batch 分支里直接对 blk_table_tensor 和 slot_mapping 做 fill_(0)，把 connector 需要的真实值覆盖成 dummy 数据"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "dummy batch 的 DP all-reduce 与 connector 的 save_kv_layer() 在共享张量上重叠；(3) DP all-reduce 干扰导致 KV 数据损坏"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "被清零/污染的 block_table 让 connector 去读错误的 KV cache 位置"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.mechanism",
+        "DP all-reduce 干扰导致 KV 数据损坏",
+        "original.behavior",
+        "PD 分离（D 侧用 layerwise connector）跑一段时间后，某些请求会拿到别人的/无效的 KV"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "被清零/污染的 block_table 让 connector 去读错误的 KV cache 位置",
+        "original.behavior",
+        "PD 分离（D 侧用 layerwise connector）跑一段时间后，某些请求会拿到别人的/无效的 KV"
+      ],
+      [
+        7,
+        8,
+        "表现",
+        "original.behavior",
+        "某些请求会拿到别人的/无效的 KV：输出错乱或者直接卡在 aicore 超时上，报 507014"
+      ],
+      [
+        7,
+        9,
+        "表现",
+        "original.behavior",
+        "某些请求会拿到别人的/无效的 KV：输出错乱或者直接卡在 aicore 超时上，报 507014"
+      ],
+      [
+        2,
+        10,
+        "检测",
+        "mitigation.detect",
+        "抓 execute_dummy_batch 前后 block_table/slot_mapping 的内容，确认 dummy 之后是否被 fill_(0)；对照关掉 dummy batch 或让 dummy 不写元数据时的 KV 传输结果"
+      ]
+    ],
+    "limit": "本条限于 PD 分离 D 侧启用 execute_dummy_batch 且使用 MooncakeLayerwiseConnector 的场景。共享映射与 dummy 清零共同造成真实值被覆盖。dummy 自身不报错，后续请求才暴露异常。仅在与其它 PD 问题叠加时报告崩于 causal_conv1d_update_npu。编目时 issue 仍开放，无修复 PR；屏蔽 dummy 的 KV 写入、使用独立元数据缓冲、将 save_kv_layer 与 DP all-reduce 串行化均为建议。"
+  }
+}

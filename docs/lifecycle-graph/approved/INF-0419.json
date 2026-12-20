@@ -1,0 +1,91 @@
+{
+  "id": "INF-0419",
+  "sha256": "fc9dc8a6032dfd2817c0ae3399e9e7b53bf09ff5bd7fabe9d3aec85d7cbee96a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0419",
+    "nodes": [
+      [
+        "forward",
+        "Kimi-K3 约240K长上下文预填充"
+      ],
+      [
+        "forward",
+        "预填充后 logits 变为 NaN"
+      ],
+      [
+        "schedule",
+        "批内至少一个 prefill 时打包全部请求（含 decode）"
+      ],
+      [
+        "kv",
+        "共享 kernel launch 与状态缓存写回疑似感染新请求"
+      ],
+      [
+        "output",
+        "所有后续请求每步均为pad（id=0），无EOS直到max_tokens"
+      ],
+      [
+        "kv",
+        "跨请求感染随并发2→8增长并持续19小时直至重启"
+      ],
+      [
+        "runtime",
+        "带 logprobs 的请求导致 Rust frontend 退出"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.behavior",
+        "长上下文预填充后 logits 变 NaN → 所有后续请求每步返回 pad token（index 0）→ 退化输出 + 永不终止。",
+        "original.mechanism",
+        "vLLM 0.26.0 serving Kimi-K3，长上下文（~240K，远在模型 1M spec 内）预填充后，**所有后续请求**退化为每步返回单一重复退化 token（pad token id=0），永不出 EOS，每个请求跑到 `max_tokens`。"
+      ],
+      [
+        1,
+        3,
+        "可能",
+        "cause.behavior",
+        "疑似 kda.py:658：batch 含 prefill 时把全部请求（含 decode）打包进单次 prefill launch（共享 cu_seqlens），NaN 请求经共享 launch 与 state 写回感染其他请求。"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "original.mechanism",
+        "当一个 batch 含**哪怕一个 prefill** 时，该分支处理**全部请求**（含 decode），打包进单次 `_flashkda_prefill` / `chunk_kda_with_fused_gate` kernel launch（共享 `cu_seqlens`），为每个 sequence gather `initial_state`（`kda.py:692`）。",
+        "original.mechanism",
+        "一个 NaN 中毒的运行请求通过共享 kernel launch + `kda.py:732` 的 state cache writeback **永久感染**新请求——匹配观测到的 2→8 并发增长和 19 小时持续。"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.behavior",
+        "长上下文预填充后 logits 变 NaN → 所有后续请求每步返回 pad token（index 0）→ 退化输出 + 永不终止。",
+        "effect.detail",
+        "约 240K 长上下文预填充后，所有后续请求每步返回 pad token（id=0）、不出 EOS 直到 max_tokens"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.mechanism",
+        "一个 NaN 中毒的运行请求通过共享 kernel launch + `kda.py:732` 的 state cache writeback **永久感染**新请求——匹配观测到的 2→8 并发增长和 19 小时持续。",
+        "effect.detail",
+        "感染随并发从 2 增至 8，持续 19 小时直至重启"
+      ],
+      [
+        1,
+        6,
+        "表现",
+        "original.mechanism",
+        "已从生产系统证明 logits 为 NaN（`greedy_sample` 的 argmax over NaN → index 0；logprobs 请求杀死 Rust frontend，因为 rank `(logprobs >= sampled_logprob).sum(-1)` 只能在 sampled_logprob 为 NaN 时为 0——IEEE-754 下所有与 NaN 的比较为 false）。"
+      ]
+    ],
+    "limit": "生产观测限于 vLLM 0.26.0 服务 Kimi-K3。共享 kernel launch 与状态缓存写回传播 NaN 仍属推测，涉及 NaN 请求与其他请求同批且批内至少含一个 prefill，未证明必须有 decode 请求。首次产生 NaN 的环节未定位，未提供最小复现或已合入修复证据。"
+  }
+}

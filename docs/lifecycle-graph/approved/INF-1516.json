@@ -1,0 +1,123 @@
+{
+  "id": "INF-1516",
+  "sha256": "ffad546d33f48e9d6a3fb2effbc01e044125e247b1f5726fda1d0fa9f8575898",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1516",
+    "nodes": [
+      [
+        "config",
+        "copy_ 启用 internal_format_opapi"
+      ],
+      [
+        "runtime",
+        "带 format 的 HCCL recv 写回"
+      ],
+      [
+        "kernel",
+        "NZ 张量绕过 codegen 格式守卫进入 op_api"
+      ],
+      [
+        "kernel",
+        "op_api 的 D2D/H2D 缺少格式转换"
+      ],
+      [
+        "kernel",
+        "2×2 ND→NZ 仅覆盖 256 个元素中的前 4 个"
+      ],
+      [
+        "kernel",
+        "ND→NZ 静默保留第二行两个初始值 1.0"
+      ],
+      [
+        "runtime",
+        "NZ→ND 由 CANN 报 EZ1001 格式不一致"
+      ],
+      [
+        "kernel",
+        "NZ→NZ 同格式仍裸搬前缀并静默损坏"
+      ],
+      [
+        "gate",
+        "三种 NZ copy_ 组合与 CPU 参考比对"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "MR !40289 为 copy_ 在 op_plugin yaml 中添加 internal_format_opapi: True，使内部格式（NZ）tensor 跳过 codegen 的格式守卫直接进入 NPUNativeOpApiFunctions::copy_。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "触发场景为 HCCL send/recv 带 format 时框架内部写回 recv buffer。",
+        "original.trigger_surface",
+        "allow_internal_format=True + NZ 内部格式张量的 copy_ D2D/H2D（含 HCCL send/recv 带 format 的 recv 写回）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "MR !40289 给 copy_ 打开 internal_format_opapi 后绕过 codegen 格式守卫，而 op_api 的 copy_ 只在 D2H 补了格式保护，D2D/H2D 缺格式转换。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "现象 A：copy_(dst=NZ, src=ND) 时 aclnnInplaceCopy 按 ND 字节数（2×2=4 元素）拷贝，NZ 物理存储 16×16=256 元素，其余保留初始化值"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "2×2 ND→NZ 只按 numel 覆盖 NZ 物理存储开头，(1,0)/(1,1) 保留 1.0",
+        "original.behavior",
+        "函数不报错，但目标只有左上角一小块被更新，其余位置仍是初始化时的 1.0：2×2 输入只覆盖物理存储前 4 个元素，而 NZ 存储是 256 个元素。"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "original.mechanism",
+        "现象 B：copy_(dst=ND, src=NZ) 由 CANN 报 EZ1001 format 不一致"
+      ],
+      [
+        3,
+        7,
+        "导致",
+        "original.mechanism",
+        "现象 C：NZ→NZ 因同格式放行仍裸搬前缀，同样静默损坏。"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "打开 allow_internal_format 后构造 NZ 目标/源的三种 copy_ 组合，与 CPU 参考比对；NZ→NZ 同样要查"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "打开 allow_internal_format 后构造 NZ 目标/源的三种 copy_ 组合，与 CPU 参考比对；NZ→NZ 同样要查"
+      ],
+      [
+        7,
+        8,
+        "检测",
+        "mitigation.detect",
+        "打开 allow_internal_format 后构造 NZ 目标/源的三种 copy_ 组合，与 CPU 参考比对；NZ→NZ 同样要查"
+      ]
+    ],
+    "limit": "触发条件为 allow_internal_format=True 且 D2D/H2D copy_ 涉及 NZ 张量，包括带 format 的 HCCL send/recv 的 recv 写回。D2H 已有格式保护，A5 上因 IsAclnnOnly 该故障路径不生效。建议在 A2/A3 的 op_api copy_ 入口恢复格式守卫，任一输入为内部格式即回退 NPUNativeFunctions::copy_，均为 base format 才走 aclnn。编目时 issue 已关闭，方案合入与发布均未核实。"
+  }
+}

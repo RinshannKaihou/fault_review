@@ -1,0 +1,87 @@
+{
+  "id": "INF-1419",
+  "sha256": "d8412043b9ff63a2c8f5e817984d5f3f59bd05ea9e19fb8087638e10617078f3",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1419",
+    "nodes": [
+      [
+        "runtime",
+        "AscendStore 非分层传输"
+      ],
+      [
+        "kv",
+        "缩放块跨步 MLA 分量交错且 kernel 块比>1"
+      ],
+      [
+        "runtime",
+        "旧元数据将组件载荷乘 kernel 块比后连续拷贝"
+      ],
+      [
+        "kv",
+        "组件区间重叠且每逻辑块漏掉末尾5个物理槽（640 token）"
+      ],
+      [
+        "kv",
+        "池恢复后首层 MLA 隐藏状态相同但历史 KV 不同"
+      ],
+      [
+        "output",
+        "服务不报错但生成输出与正确恢复不同"
+      ],
+      [
+        "gate",
+        "恢复前后对比首层 MLA 隐藏状态与历史 KV"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "vllm-ascend 非 layerwise AscendStore KVPool 传输可损坏缩放块跨步 MLA 缓存：一个调度块含多个 kernel 块，每块内 NoPE/RoPE 分量被另一分量或 padding 交错分隔；旧元数据把每组件 payload 乘 kernel 块比后按一段连续区拷贝"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "一个调度块含多个 kernel 块，每块内 NoPE/RoPE 分量被另一分量或 padding 交错分隔；旧元数据把每组件 payload 乘 kernel 块比后按一段连续区拷贝，区间重叠且漏掉每逻辑块最后 5 个物理槽（640 token）。",
+        "original.trigger_surface",
+        "AscendStore 非 layerwise 传输 + 块跨步缩放 MLA 缓存 + kernel 块比>1；A3 Kimi-K3 实测"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "旧元数据把每组件 payload 乘 kernel 块比后按一段连续区拷贝，区间重叠且漏掉每逻辑块最后 5 个物理槽（640 token）。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "恢复后的 KV 内容静默错：漏掉每逻辑块尾部若干 token 的 KV、组件区间互相重叠。",
+        "original.mechanism",
+        "实测 A3 Kimi-K3 布局（5760-token 调度块 / 128-token kernel 块，比 45）：真实 17280-token 池恢复后第一 MLA 层收到相同 hidden states 但不同历史 KV、产出不同输出。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "服务不报错，模型用损坏的历史 KV 生成，输出与正确恢复不同。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "池恢复前后对比首层 MLA hidden states 与历史 KV"
+      ]
+    ],
+    "limit": "故障共同前提为非分层 AscendStore 传输、缩放块跨步 MLA 分量交错及 kernel 块比>1。漏槽数量对应 A3 Kimi-K3 块比45的实测布局。编目时 PR #19069/#19070 均 open，拟按物理块展开描述符并保留逻辑块跨步，layerwise 描述符及部分块路径未改。拟修复后的打包内容与旧池对象不兼容，总字节不变，需全端一起升级，并使用新缓存命名空间或 cache_salt，或使受影响条目失效。仅重启 worker 不会使持久池对象失效，无自动迁移。"
+  }
+}

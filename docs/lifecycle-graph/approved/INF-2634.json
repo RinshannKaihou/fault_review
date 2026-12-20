@@ -1,0 +1,87 @@
+{
+  "id": "INF-2634",
+  "sha256": "9eb667fec4c1b70b9d1d2efc33c21623ab533b4ef1eb9df8e1b352736bf90516",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2634",
+    "nodes": [
+      [
+        "kernel",
+        "float32 行主序张量沿末维归约"
+      ],
+      [
+        "kernel",
+        "dense W 分支在 tile 内仍用 FPU"
+      ],
+      [
+        "kernel",
+        "SrcA/SrcB 将 float32 截为 tf32"
+      ],
+      [
+        "kernel",
+        "行主序求和均值静默仅约 12 位有效精度"
+      ],
+      [
+        "gate",
+        "default 求和 K=32/64 超规范约 20–60 倍"
+      ],
+      [
+        "kernel",
+        "依赖该归约的归一化或 softmax 带入误差"
+      ],
+      [
+        "metric",
+        "CPU/float64 或换布局对照暴露误差"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "tt-metal ttnn.sum/ttnn.mean 对 float32 ROW_MAJOR 张量沿最后一维归约（use_rm_dense_w 路径）",
+        "cause.behavior",
+        "ROW_MAJOR dense W 归约路径在 tile 内仍用 FPU"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "ROW_MAJOR dense W 归约路径在 tile 内仍用 FPU，float32 进 SrcA/SrcB 被截成约 2^-12/项的 tf32"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "float32 值进入 SrcA/SrcB 时被截成 tf32（约 2^-12/项）",
+        "original.behavior",
+        "如果张量是 ROW_MAJOR 布局，结果只有约 12 位有效精度（相对误差 1.6e-4）"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "对 default 模式 float32 求和的界是 |err| <= 2K×2^-24×sum(|x|)（K=32 时 64 单位、K=64 时 128 单位），ROW_MAJOR 实测 3860/2736，超标约 20–60 倍，规范未区分布局。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.behavior",
+        "求和、均值、后续依赖归约的归一化/softmax 都会带着这个误差"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "original.behavior",
+        "不报错、不出现 NaN，只有和 CPU/float64 比对或换布局对照才能发现，换布局结果差三个数量级。"
+      ]
+    ],
+    "limit": "实测限于 Blackhole 功能模拟器，TILE 布局与 dim=0 归约不触发，HiFi4 与 fp32_dest_acc_en=True 无效。超标倍数仅适用于 default 模式行宽 32、64 的 float32 求和，未量化真实模型端到端影响。截至 2026-11-28 未见 PR，改走精确 float32 路径或先 tilize 仅为修复建议。"
+  }
+}

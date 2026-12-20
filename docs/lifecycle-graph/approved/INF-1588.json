@@ -1,0 +1,133 @@
+{
+  "id": "INF-1588",
+  "sha256": "6ae3ea46e75aead08e268dcccfdbfdc59fd50b18e3e472a29b035e3f7d77d6c3",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1588",
+    "nodes": [
+      [
+        "kernel",
+        "moe_init_routing_v3 执行量化路径"
+      ],
+      [
+        "kernel",
+        "MXFP4 且 cols 非 32 倍数时行字节数按 cols/32 整除丢余数"
+      ],
+      [
+        "kernel",
+        "逐行搬运时 scale 数据错位"
+      ],
+      [
+        "metric",
+        "量化输出精度稳定在约 33%"
+      ],
+      [
+        "kernel",
+        "量化结果错误时算子本身不报错"
+      ],
+      [
+        "kernel",
+        "静态量化全载按每核全部源行分配缓冲却逐行调用 Compute(1)"
+      ],
+      [
+        "kernel",
+        "小 cols 多核时 cols*rowLength 小于 64 字节"
+      ],
+      [
+        "kernel",
+        "64B 对齐写越界并踩踏相邻 UB 内存"
+      ],
+      [
+        "runtime",
+        "引发 AIV error"
+      ],
+      [
+        "gate",
+        "cols 非 32 倍数时核对 scale 逐行落点与量化输出"
+      ],
+      [
+        "gate",
+        "小 cols 多核时用 mssanitizer memcheck 查 UB 越界"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "moe_init_routing_v3 量化路径 + MXFP4 scale 且 cols 非 32 倍数",
+        "cause.behavior",
+        "MXFP4 的 scale 每行字节数用 cols/32 整数除法算，cols 非 32 倍数时余数被丢、逐行搬运起点漂移"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "MXFP4 的 scale 每行字节数用 cols / SCALE_FACTOR_WITH_X 整数除法计算，cols 不是 32 的倍数时丢失余数，逐行搬运时 scale 数据错位"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.mechanism",
+        "逐行搬运时 scale 数据错位，量化输出精度固定在约 33%"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.behavior",
+        "量化 scale 会逐行错位，量化输出精度稳定卡在 33% 左右——不是随机抖动，而是每行都偏",
+        "original.behavior",
+        "量化结果错的时候算子本身不报错。"
+      ],
+      [
+        0,
+        5,
+        "触发",
+        "original.trigger_surface",
+        "moe_init_routing_v3 量化路径 + MXFP4 scale 且 cols 非 32 倍数；或静态量化全载模板 + 小 cols/多核",
+        "original.mechanism",
+        "静态量化全载模板 ScatterOutXStaticQuant 逐行调用 Compute(1)，但 Init 中 buffer 按核覆盖的全部源行数分配"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.mechanism",
+        "静态量化全载模板 ScatterOutXStaticQuant 逐行调用 Compute(1)，但 Init 中 buffer 按核覆盖的全部源行数分配，cols 较小、核数较多时 cols*rowLength 小于 StoreAlign 的 64 字节对齐粒度，写入溢出 buffer、踩踏相邻 UB 内存"
+      ],
+      [
+        6,
+        7,
+        "触发",
+        "original.mechanism",
+        "cols 较小、核数较多时 cols*rowLength 小于 StoreAlign 的 64 字节对齐粒度，写入溢出 buffer、踩踏相邻 UB 内存"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "写入溢出 buffer、踩踏相邻 UB 内存，引发 AIV error"
+      ],
+      [
+        2,
+        9,
+        "检测",
+        "mitigation.detect",
+        "quantMode=0/9/13 下取 cols 非 32 倍数（如 33/48/65）核对 scale 逐行落点与量化输出"
+      ],
+      [
+        7,
+        10,
+        "检测",
+        "mitigation.detect",
+        "小 cols、多核场景加 mssanitizer memcheck 查 UB 越界"
+      ]
+    ],
+    "limit": "复现用例为 quantMode=0/9/13，非 32 倍数的 cols 示例为 33/48/65。越界需结合静态量化全载模板、小 cols、多核及 cols*rowLength 小于 64 字节的条件。golden 侧另有精确匹配误报、pre_compare 缺 return、view 导致 reshape 失败及 quant_mode=13 输出 padding 错误。编目时 issue 已关闭但正文未附修复 PR，scale 行字节数改对齐上取整、量化输出改用 ULP 判据均为期望方向，修复状态待定。"
+  }
+}

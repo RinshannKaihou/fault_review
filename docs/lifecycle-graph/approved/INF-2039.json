@@ -1,0 +1,127 @@
+{
+  "id": "INF-2039",
+  "sha256": "9228879f0afbad5a5ee1f6688db3e2ddd8a6d7a11a4de4705b7c408f2c073400",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2039",
+    "nodes": [
+      [
+        "kv",
+        "非 layerwise 保存将 join 完成视为保存成功"
+      ],
+      [
+        "kv",
+        "join 只等 task_done，不检查返回码且无超时"
+      ],
+      [
+        "kv",
+        "单 rank put 长尾使各 rank 等待进度不一"
+      ],
+      [
+        "kv",
+        "单 rank put 失败只记日志仍调用 task_done"
+      ],
+      [
+        "runtime",
+        "各 TP rank 进入 HCCL 集合通信的时序与序号分叉"
+      ],
+      [
+        "runtime",
+        "TP 组无进展并出现 HCCL 等待超时"
+      ],
+      [
+        "runtime",
+        "引擎死亡且全部 Prefill API 退出"
+      ],
+      [
+        "output",
+        "单 rank put 仅返回 -1 时请求仍为 200"
+      ],
+      [
+        "metric",
+        "统计各 TP rank 的 put 返回码与耗时"
+      ],
+      [
+        "metric",
+        "检查保存后各 rank 集合通信序号是否一致"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "表现",
+        "original.mechanism",
+        "把 Queue.join() 当成「KV 已保存成功」，实际上它只表示 task_done 被调用，既不带返回码也没有超时。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "request_queue.join() 只等 task_done 被调用，不检查 batch_put 返回码也没有超时；单 rank 慢或 put 失败后各 TP rank 在后续 HCCL 集合通信的时序与序号上分叉",
+        "original.mechanism",
+        "每个 TP rank 有独立的队列和线程、key 也按 rank 分片，因此单个 rank 的后端长尾或失败会让各 rank 在后续 HCCL 集合通信上以不同时间/不同序号进入。"
+      ],
+      [
+        0,
+        3,
+        "表现",
+        "original.mechanism",
+        "memcache_backend.py 的 store.batch_put_from_layers 失败只 logger.error 不返回；kv_transfer.py 的 m_store.put 后 task_done）把 Queue.join() 当成「KV 已保存成功」"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "每个 TP rank 有独立的队列和线程、key 也按 rank 分片，因此单个 rank 的后端长尾或失败会让各 rank 在后续 HCCL 集合通信上以不同时间/不同序号进入。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "每个 TP rank 有独立的队列和线程、key 也按 rank 分片，因此单个 rank 的后端长尾或失败会让各 rank 在后续 HCCL 集合通信上以不同时间/不同序号进入。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "cause.behavior",
+        "单 rank 慢或 put 失败后各 TP rank 在后续 HCCL 集合通信的时序与序号上分叉",
+        "original.behavior",
+        "几分钟后整个 TP 组三分钟无进展，接着 HCCL Notify Wait timeout（EI0002、507001），worker SIGABRT、EngineDeadError，所有 Prefill API 进程退出"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "报告者在隔离环境注入单 rank 220s 延迟并返回 -7，两次复现同一崩溃链：T+102s STUCK → T+180s SynchronizeExecutedTask 三分钟超时 → T+218s EI0002/507001 → T+230s EngineDeadError、4 个 Prefill API 全部退出（16 个 Decode API 与 MemCache 仍存活）"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.behavior",
+        "更隐蔽的是单 rank put 只返回 -1 时请求照样 200，保存失败被完全吞掉。"
+      ],
+      [
+        1,
+        8,
+        "检测",
+        "mitigation.detect",
+        "统计每个 TP rank 的 batch_put_from_layers 返回码与耗时"
+      ],
+      [
+        4,
+        9,
+        "检测",
+        "mitigation.detect",
+        "检查 save 完成后各 rank 的集合通信序号是否一致"
+      ]
+    ],
+    "limit": "限 AscendStore + MemCache 非 layerwise save。隔离环境单 rank 注入 220s 延迟并返回 -7 时两次复现崩溃，16 个 Decode API 与 MemCache 仍存活。仅返回 -1 时观察到请求仍为 200，未证明单独返回 -1 必然导致退出。编目时修复待定，#13119 仅恢复 join 屏障，仍缺少超时、保存结果和 TP 级失败共识。"
+  }
+}

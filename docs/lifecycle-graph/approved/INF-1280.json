@@ -1,0 +1,164 @@
+{
+  "id": "INF-1280",
+  "sha256": "febd033354ecb6fecc03abdb12831f29a06c24b9171c9d85659c5f52d81fda20",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1280",
+    "nodes": [
+      [
+        "kv",
+        "Lfm2卷积层与注意力层缓存布局不统一"
+      ],
+      [
+        "kv",
+        "束搜索每步按第0维重排各层KV"
+      ],
+      [
+        "kv",
+        "Lfm2束维索引越界"
+      ],
+      [
+        "decode",
+        "Lfm2束搜索因IndexError崩溃"
+      ],
+      [
+        "kv",
+        "在错误维度或缺少束轴的层上重排KV"
+      ],
+      [
+        "kv",
+        "错维或缺束轴时重排崩溃"
+      ],
+      [
+        "kv",
+        "批次维大于1时在解码步反转各层KV批次顺序"
+      ],
+      [
+        "kv",
+        "静默错排使束槽取得另一束的KV"
+      ],
+      [
+        "decode",
+        "受害束沿用另一束的历史继续生成"
+      ],
+      [
+        "output",
+        "静默串束后输出前后语义断裂"
+      ],
+      [
+        "forward",
+        "重排后受害束隐藏态跳到另一束轨迹"
+      ],
+      [
+        "metric",
+        "按束分离检测轨迹跳变"
+      ],
+      [
+        "metric",
+        "检测受害束与捐赠束的签名对齐"
+      ],
+      [
+        "metric",
+        "单序列聚合指标漏检串束"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "对混合模型（Lfm2：conv/short-conv 层与注意力层交错），每层 cache 不是统一的 `[batch,...]` 张量，因此 beam 维的 `index_select` 越界（`IndexError`）。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "beam search 每步通过 `key_cache[layer].index_select(0, beam_idx)` 按 beam 重新索引 KV；对混合模型（Lfm2：conv/short-conv 层与注意力层交错），每层 cache 不是统一的 `[batch,...]` 张量，因此 beam 维的 `index_select` 越界（`IndexError`）。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "因此 beam 维的 `index_select` 越界（`IndexError`）。",
+        "original.behavior",
+        "混合模型上 beam search 直接 `IndexError` 崩溃；"
+      ],
+      [
+        1,
+        4,
+        "可能",
+        "original.mechanism",
+        "beam search 每步通过 `key_cache[layer].index_select(0, beam_idx)` 按 beam 重新索引 KV；",
+        "original.mechanism",
+        "通用隐患：在错误维度上重排、或在缺少 beam 轴的层上重排，会崩溃，或**静默地**把错误的 KV 重排进某个 beam 槽。"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.mechanism",
+        "通用隐患：在错误维度上重排、或在缺少 beam 轴的层上重排，会崩溃，或**静默地**把错误的 KV 重排进某个 beam 槽。"
+      ],
+      [
+        4,
+        7,
+        "可能",
+        "original.mechanism",
+        "通用隐患：在错误维度上重排、或在缺少 beam 轴的层上重排，会崩溃，或**静默地**把错误的 KV 重排进某个 beam 槽。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.repro",
+        "在每个 **decode** 步（`hidden_states` seq len == 1）且 batch 维 > 1 时，对所有层的 `pkv.layers[i].keys` / `.values` 就地施加**反转的 batch 顺序**（即错误的 `beam_idx`）：每个 beam 的 KV 静默变成另一个 beam 的。"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.behavior",
+        "静默变体下某个 beam 继续用另一个 beam 的历史生成，输出前后语义断裂。"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.behavior",
+        "静默变体下某个 beam 继续用另一个 beam 的历史生成，输出前后语义断裂。"
+      ],
+      [
+        7,
+        10,
+        "表现",
+        "original.signature",
+        "某个 beam 的隐藏态路径在重排后突然跳到另一个 beam 的轨迹上。"
+      ],
+      [
+        10,
+        11,
+        "检测",
+        "original.signature",
+        "可捕获：trajectory 族的跳变检测，以及 cross-orthogonality / 签名余弦族（受害 beam 的签名与\"捐赠\" beam 对齐）。会漏检：单序列聚合指标——必须按 beam 维分开看才有信号。"
+      ],
+      [
+        10,
+        12,
+        "检测",
+        "original.signature",
+        "可捕获：trajectory 族的跳变检测，以及 cross-orthogonality / 签名余弦族（受害 beam 的签名与\"捐赠\" beam 对齐）。"
+      ],
+      [
+        10,
+        13,
+        "表现",
+        "original.signature",
+        "会漏检：单序列聚合指标——必须按 beam 维分开看才有信号。"
+      ]
+    ],
+    "limit": "Lfm2 主记录为混合缓存布局与按第0维重排共同引发的 IndexError，未证实该布局必然引发静默串束。静默变体另以 num_beams=2 反转各层 KV 的 batch 顺序构造，仅在 batch>1 的解码步激发，batch=1 时反转为恒等操作。未提供修复证据。"
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "id": "TRN-0874",
+  "sha256": "76b9698f5fad4e33bb2265c45b5f87b4f892ab25da254efd525dc3fc1d033b38",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0874",
+    "nodes": [
+      [
+        "config",
+        "UNION、blockShapeX=8、Q 为 TND、KV head=1"
+      ],
+      [
+        "config",
+        "原文称 headDim 非 16 对齐（待核实）"
+      ],
+      [
+        "kernel",
+        "多行搬运时 srcGap 按字节算，srcStride 以 32 字节块计"
+      ],
+      [
+        "kernel",
+        "DMA 跨行寻址错位"
+      ],
+      [
+        "kernel",
+        "除每块首行外 attention 输出整行错位且无报错"
+      ],
+      [
+        "metric",
+        "与参考实现精度比对失败"
+      ],
+      [
+        "forward",
+        "长序列稀疏注意力训练中首层起隐状态错误"
+      ],
+      [
+        "gate",
+        "固定 commit 对拍参考实现的 attentionOut"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "maskType=3（UNION）、blockShapeX=8、Q 布局 TND、KV head=1",
+        "original.mechanism",
+        "在 UNION 模式（maskType=3）、Q 布局 TND、KV head=1 的连续输出路径中，block_epilogue_rescale_o.hpp 的 CopyOToGm 每次 DMA 搬运多行，源步长 srcGap 被按字节计算，而 DataCopyPad 的 srcStride 单位是 32 字节数据块。"
+      ],
+      [
+        1,
+        3,
+        "可能",
+        "original.mechanism",
+        "headDim 非 16 对齐（80/96/112 等）时错误的源步长使 DMA 跨行寻址错位"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "epilogue CopyOToGm 多行批量搬运把 srcGap 按字节计算，而 DataCopyPad 的 srcStride 以 32 字节数据块为单位；headDim 非 16 对齐时 DMA 跨行寻址错位。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "错误的源步长使 DMA 跨行寻址错位，除首行外 O 输出全部异常",
+        "effect.detail",
+        "除每块首行外 attention 输出整行错位；其他布局或非 UNION 路径不触发，无报错。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "attention 输出除每个块的首行外整行错位，与参考实现精度比对失败"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.behavior",
+        "长序列稀疏注意力训练若用这些 headDim，前向隐状态从第一层起就是错的。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "固定 commit 对比 aclnnGenericBlockSparseAttention 与参考实现的 attentionOut，覆盖 headDim 非 16 对齐的 UNION TND 形状。"
+      ]
+    ],
+    "limit": "原文所列 headDim 80、96、112 均为 16 的倍数，与所称非 16 对齐矛盾，实际触发维度及对齐要求待核实。故障限所述 UNION TND 多行搬运路径，非 UNION、BNSD/BSND 或 KV head>1 的逐行路径不触发。issue 报告将 srcGap 改为 (embedRound-embed)/(32U/sizeof(ElementOutput)) 后精度恢复，编目时虽已关闭，合入版本与 PR 号未核实。低精度同型公式因 REDtype 恒为 float 暂不可达，CANN 版本及完整精度数据缺失。"
+  }
+}

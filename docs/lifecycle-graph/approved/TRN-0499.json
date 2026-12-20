@@ -1,0 +1,120 @@
+{
+  "id": "TRN-0499",
+  "sha256": "40018f0f2ba62a010406d705e0eb29e410116918bcee1d85fa768204ee692131",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0499",
+    "nodes": [
+      [
+        "config",
+        "TRL FSDP2 全量微调开启高效加载且需独立参考或教师模型"
+      ],
+      [
+        "ckpt",
+        "各节点除本地 rank0 外的权重填零等待广播"
+      ],
+      [
+        "runtime",
+        "TRL prepare_fsdp 仅调用 fully_shard 不广播"
+      ],
+      [
+        "ckpt",
+        "参考或教师模型各节点非本地 rank0 分片全零"
+      ],
+      [
+        "loss",
+        "参考 logprob、KL 惩罚或蒸馏目标按错误参考计算"
+      ],
+      [
+        "loss",
+        "训练静默产出偏置 loss"
+      ],
+      [
+        "policy",
+        "最终策略被静默拉偏"
+      ],
+      [
+        "metric",
+        "GRPO 的 ref logprob 项整体偏移"
+      ],
+      [
+        "gate",
+        "加载后比对参考模型 full_tensor() 与检查点权重"
+      ],
+      [
+        "metric",
+        "对比同配置 FSDP1 的 ref logprob"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "FSDP2 + fsdp_cpu_ram_efficient_loading: true（trl/accelerate_configs/fsdp2.yaml 内置配置）时，transformers 只在各节点本地 rank0 保留检查点权重、其余 rank 填零，期待后续 broadcast。",
+        "original.trigger_surface",
+        "trl FSDP2 路径 + fsdp_cpu_ram_efficient_loading（官方 fsdp2.yaml 默认开）+ 需要第二模型的角色（ref/teacher）；full fine-tuning"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "transformers 只在各节点本地 rank0 保留检查点权重、其余 rank 填零，期待后续 broadcast。",
+        "original.mechanism",
+        "于是 TRL 包装的每个模型在非本地 rank0 分片保留零：DPO/KTO/RLOO/在线 DPO 的参考模型（full fine-tuning，含 FSDP 下 precompute 模型）、GRPO beta>0 的参考、SDFT/SDPO 教师模型。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "但 TRL 的 prepare_fsdp 只调用 fully_shard——fully_shard 无 broadcast 语义（FSDP1 的 sync_module_states 有）。于是 TRL 包装的每个模型在非本地 rank0 分片保留零"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "参考模型或教师模型在每个节点除 rank0 外的分片是全零：参考 logprob、KL 惩罚、蒸馏目标都按错误参考计算"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "ref logprob/KL 按错误参考计算，静默产出偏置 loss；无 crash。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.behavior",
+        "参考 logprob、KL 惩罚、蒸馏目标都按错误参考计算，训练不报错、指标不直接显示参考错了（GRPO 里 ref logprob 项整体偏移），最终策略被静默拉偏。"
+      ],
+      [
+        4,
+        7,
+        "表现",
+        "original.behavior",
+        "参考 logprob、KL 惩罚、蒸馏目标都按错误参考计算，训练不报错、指标不直接显示参考错了（GRPO 里 ref logprob 项整体偏移）"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "加载后比对 ref 模型 full_tensor() 与 checkpoint 权重（issue 附最小复现断言）"
+      ],
+      [
+        4,
+        9,
+        "检测",
+        "mitigation.detect",
+        "对比 FSDP1 同配置 ref logprob"
+      ]
+    ],
+    "limit": "仅限 TRL FSDP2 开启 fsdp_cpu_ram_efficient_loading 且需独立参考或教师模型的全量微调，GRPO 限 beta>0。填零与包装时缺少广播共同造成零分片残留。Accelerate 准备策略模型时会广播，FSDP1 不受影响。编目回访时 issue 仍开放，PR #7997、#7998、#8002 均已关闭未合入，修复待定。包装前广播或配套 transformers#45649 的 meta 方案仅为建议。"
+  }
+}

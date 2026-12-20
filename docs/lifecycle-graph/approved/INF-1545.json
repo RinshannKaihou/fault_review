@@ -1,0 +1,153 @@
+{
+  "id": "INF-1545",
+  "sha256": "a647a70ed705b8b4ade307bc108418905cc2cd95cfa2076cf65882b6ad1485f5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1545",
+    "nodes": [
+      [
+        "kv",
+        "P 端截断后仍保留按原始 prompt 长度分配的块 ID"
+      ],
+      [
+        "kv",
+        "按实际 prompt 长度裁剪前先做 SWA 窗口裁剪"
+      ],
+      [
+        "kv",
+        "计算传输块 ID 时未按 prompt 长度裁剪 SWA 组"
+      ],
+      [
+        "kv",
+        "SWA 尾部裁剪选中未写入或陈旧的块"
+      ],
+      [
+        "kv",
+        "陈旧块 ID 作为 remote_block_ids 发往 D 端"
+      ],
+      [
+        "kernel",
+        "D 端 npu_sparse_attn_sharedkv 消费脏块"
+      ],
+      [
+        "kernel",
+        "第 0 层 attention 输出全 NaN"
+      ],
+      [
+        "forward",
+        "第 0 层自注意力隐状态变为 NaN"
+      ],
+      [
+        "decode",
+        "下游推测解码输出全 -1"
+      ],
+      [
+        "runtime",
+        "并发请求卡死"
+      ],
+      [
+        "output",
+        "并发时返回全 -1 或空内容"
+      ],
+      [
+        "gate",
+        "比对两种裁剪顺序所得的 SWA 块 ID"
+      ],
+      [
+        "gate",
+        "检查被消费块是否含 NaN 或大 BF16 值"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "当 P 端截断后仍留着按原始 prompt 长度分配的 block id 时，SWA 尾部 clip 会选中未写入或陈旧的尾部块"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "前者在按实际 prompt 长度裁剪 block id 之前就调用了 get_sw_clipped_blocks()",
+        "original.mechanism",
+        "当 P 端截断后仍留着按原始 prompt 长度分配的 block id 时，SWA 尾部 clip 会选中未写入或陈旧的尾部块"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "后者裁剪非 SWA 组却原样保留 SWA 组；当 P 端截断后仍留着按原始 prompt 长度分配的 block id 时，SWA 尾部 clip 会选中未写入或陈旧的尾部块"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "SWA 尾部 clip 会选中未写入或陈旧的尾部块，这些陈旧块 ID 作为 remote_block_ids 发到 D 端后被消费。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "陈旧 SWA 块 ID 作为 remote_block_ids 传给 D 端，npu_sparse_attn_sharedkv 消费脏块后第 0 层 attention 输出全 NaN"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "npu_sparse_attn_sharedkv 消费脏块后第 0 层 attention 输出全 NaN"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "经 npu_sparse_attn_sharedkv 之后 attention 输出全 NaN，target.layer0.self_attn 的隐状态随之 NaN"
+      ],
+      [
+        7,
+        8,
+        "可能",
+        "original.mechanism",
+        "target.layer0.self_attn 的隐状态随之 NaN，下游 speculative 输出可能全 -1"
+      ],
+      [
+        7,
+        9,
+        "表现",
+        "original.mechanism",
+        "PD 分离 serving 中，并发请求会在 decode 侧产出 NaN 隐状态后卡住；单请求通常不触发，并发才可复现。"
+      ],
+      [
+        6,
+        10,
+        "表现",
+        "original.behavior",
+        "PD 分离 + hybrid/SWA KV cache 的部署里，并发压测下偶尔有请求卡死不动，或者返回全是 -1 / 空内容；日志里 attention 层看不到明显异常输入（q、cache、block_table 都有限），只有 attention 输出变 NaN。"
+      ],
+      [
+        3,
+        11,
+        "检测",
+        "mitigation.detect",
+        "对 SWA 组比对 prompt trim 与 SW clip 的先后顺序（prompt_len=129、block_size=128 时旧顺序得 [102,103]、正确应为 [100,101]）"
+      ],
+      [
+        5,
+        12,
+        "检测",
+        "mitigation.detect",
+        "dump 被消费块检查是否含 NaN/大 BF16 值",
+        "original.mechanism",
+        "用户侧算子 dump 显示最后一个部分块本身是干净的，而前一个被消费的块含 NaN 和很大的 BF16 有限值"
+      ]
+    ],
+    "limit": "仅在 PD 分离 + hybrid/SWA KV cache 的并发场景复现，单请求通常不触发。两处裁剪错误共同作用于 P 端截断后仍保留原始分配块 ID 的情形。清零前一个脏块后 NaN 消失，未证明部分块算子本身有缺陷。编目时 issue 已关闭，仅计划提交 PR，未给编号或合入证据；建议所有 KV 组先按 P 端实际 prompt 长度裁剪，再对 SWA 做窗口 clip。"
+  }
+}

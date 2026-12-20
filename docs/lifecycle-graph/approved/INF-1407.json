@@ -1,0 +1,100 @@
+{
+  "id": "INF-1407",
+  "sha256": "fc2503c03bb119eab10fc9256e33be284262740c95a8dd5c98135351fea7fdc0",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1407",
+    "nodes": [
+      [
+        "runtime",
+        "同一 wrapper 连续 plan 不同批次且 host 领先 device"
+      ],
+      [
+        "runtime",
+        "plan 复用 pinned 缓冲并异步 H2D 后未同步"
+      ],
+      [
+        "runtime",
+        "下次 plan 在前次拷贝执行前覆写同一 pinned 缓冲"
+      ],
+      [
+        "kernel",
+        "前次内核读到撕裂或错误的计划信息"
+      ],
+      [
+        "kernel",
+        "前次 attention 输出错误但正常返回且无报错"
+      ],
+      [
+        "kernel",
+        "对应内核偶发运行数分钟"
+      ],
+      [
+        "gate",
+        "连续 plan 输出对照及 guard 前后差分"
+      ],
+      [
+        "runtime",
+        "每次 plan 前同步前次 H2D 拷贝事件"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "同一 wrapper 连续 plan 且 host 领先 device",
+        "original.mechanism",
+        "若 host 领先 device（前序 kernel 未完成），下一次 plan() 会在上一次拷贝执行前覆写同一 pinned buffer"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "flashinfer plan()（scheduler.cuh）把 plan 信息填进复用的 _pin_memory_int_workspace_buffer（pinned host 内存）并用 cudaMemcpyAsync 发起 H2D，事后无任何同步。若 host 领先 device（前序 kernel 未完成），下一次 plan() 会在上一次拷贝执行前覆写同一 pinned buffer"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "下一次 plan() 会在上一次拷贝执行前覆写同一 pinned buffer，前一次 plan 排队的 kernel 读到撕裂/错误的 plan info。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "effect.detail",
+        "FA2 paged prefill fp16：plan(A)/run(A)/立即 plan(B) 时 run(A) 读到 B 的 plan info，5/5 MISMATCH（max_abs_err 0.10~2.05）",
+        "original.behavior",
+        "前一次 run 的 attention 输出错（与参考 max_abs_err 0.1~2），有时对应 kernel 卡跑数分钟；输出仍正常返回、无报错。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "FA2 paged prefill fp16：plan(A)/run(A)/立即 plan(B) 时 run(A) 读到 B 的 plan info，5/5 MISMATCH（max_abs_err 0.10~2.05），偶发 kernel 跑数分钟"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "plan 后立即再 plan 的场景做输出对照；guard 前后差分；未评估"
+      ],
+      [
+        2,
+        7,
+        "规避",
+        "original.mechanism",
+        "无 guard 5/5 MISMATCH（max_abs_err 0.1022~2.046），偶发一次迭代耗时数分钟（kernel 行为异常）；--guard（每次 plan 前同步前次拷贝事件）5/5 OK。",
+        "original.behavior",
+        "等待前次 plan 的 H2D 完成后（guard）全部正确。"
+      ]
+    ],
+    "limit": "缓冲覆写需同时满足复用缓冲且异步拷贝后无同步、同一 wrapper 连续 plan 且 host 领先 device。SM86 上 FA2 auto、paged prefill fp16、Hq/Hkv/D=16/8/128、page 16、causal，借助 torch.cuda._sleep 让 device 落后，plan(A)→run(A)→立即 plan(B) 时无 guard 5/5 不匹配，启用 guard 5/5 通过。检测方案未评估。编目记录显示 main 3637083a3 仍存在该问题，issue 尚未关闭，无修复 PR。"
+  }
+}

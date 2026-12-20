@@ -1,0 +1,91 @@
+{
+  "id": "INF-1671",
+  "sha256": "e4a24fc03bc8168a6efdfe5ee8e455e80d7a2ec417bcae66f050fa2d6be36111",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1671",
+    "nodes": [
+      [
+        "compiler",
+        "triton_experimental 图模式存在可合并的非相邻迭代轴"
+      ],
+      [
+        "compiler",
+        "Max(1,e)->e 折叠放松合并条件"
+      ],
+      [
+        "compiler",
+        "can_merge_dims 允许合并部分非相邻轴"
+      ],
+      [
+        "compiler",
+        "reindex 按位置消费索引变量致错绑"
+      ],
+      [
+        "kernel",
+        "RoPE 前置内核按错误布局取数"
+      ],
+      [
+        "metric",
+        "图模式与 eager 整模型 cos 仅为 0.75"
+      ],
+      [
+        "gate",
+        "对照同一内核的 BNSD 连续与 mm 行主序输入"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "triton_experimental 图模式 + 存在非相邻迭代轴可合并的循环（如 RoPE 前置 slice/transpose 作用在 mm 输出的行主序视图上）",
+        "original.mechanism",
+        "can_merge_dims 允许合并不相邻的迭代轴"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "根因是 _install_fold_max1_in_loop_merge 用 Max(1,e)->e 折叠放松了合并测试的数学条件（本意让 conv 输出轴可合并），放松后部分不相邻轴对也通过数学测试"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "can_merge_dims 经 Max(1,e)->e 折叠放松后允许非相邻迭代轴合并，而 reindex() 按位置消费索引变量、只能表达相邻轴合并，索引变量被静默错绑。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "索引变量被错绑到错误位置，生成的 kernel 按错误输入 layout 读取数据。",
+        "original.behavior",
+        "单独把出错的 RoPE 前置 kernel 拿出来，喂连续布局的输入结果逐位正确，喂 matmul 输出的行主序视图则全错，说明 kernel 本身没算错，是它按错误的布局公式去取数。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "Llama-2-7b（fp16, bs=1, seq=512）图模式 vs eager 整模型 cos similarity 0.75；触发 kernel 为 RoPE 前置的 neg/slice/transpose（轴 s=512、n=32、d=64）。",
+        "original.behavior",
+        "单独把出错的 RoPE 前置 kernel 拿出来，喂连续布局的输入结果逐位正确，喂 matmul 输出的行主序视图则全错，说明 kernel 本身没算错，是它按错误的布局公式去取数。"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "图模式与 eager 跑同一模型比 cos similarity；对可疑 kernel 分别喂 contiguous 与 mm 行主序视图，若前者逐位对后者全错即索引按错误 layout 生成",
+        "original.mechanism",
+        "对照实验：同一 kernel 喂 BNSD-contiguous 输入 bitwise 全对，喂 mm 行主序输入全错，证明 kernel 数学正确、索引公式按错误 layout 生成。"
+      ]
+    ],
+    "limit": "共同触发条件为 triton_experimental 图模式及存在可合并非相邻迭代轴的循环。整模型 cos=0.75 来自 Llama-2-7b fp16、bs=1、seq=512 的图模式与 eager 对照，无报错或 NaN。同一内核在 BNSD 连续输入下逐位正确，在 mm 行主序输入下全错。编目时 PR #47232 为 open，未核实合入，建议在 can_merge_dims 开头加相邻轴守卫（b-a!=1 拒绝）。加守卫后的实验报告整模型 cos=1.000046、bitwise 确定。"
+  }
+}

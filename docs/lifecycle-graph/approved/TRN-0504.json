@@ -1,0 +1,138 @@
+{
+  "id": "TRN-0504",
+  "sha256": "9a3c0a013775eee6634e170eb8b36a8cc2f2be277c88c5cde7159fa079c11741",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0504",
+    "nodes": [
+      [
+        "config",
+        "Megatron DDP 的 MoE 训练单开专家 wgrad overlap"
+      ],
+      [
+        "grad",
+        "TE 将专家权重梯度计算延迟到 backward_dw"
+      ],
+      [
+        "grad",
+        "DDP 对专家权重误挂 autograd 钩子"
+      ],
+      [
+        "grad",
+        "专家 param.grad 永不清零"
+      ],
+      [
+        "grad",
+        "旧梯度下次迭代重复累加进 main_grad"
+      ],
+      [
+        "grad",
+        "专家权重梯度静默算错"
+      ],
+      [
+        "metric",
+        "同配置跨运行第 1 迭代正常、第 2 迭代起 grad norm 不同"
+      ],
+      [
+        "optim",
+        "长跑下专家权重按错误梯度更新"
+      ],
+      [
+        "gate",
+        "开关 overlap 逐步对比 grad_norm"
+      ],
+      [
+        "gate",
+        "检查专家 param.grad 是否跨迭代残留"
+      ],
+      [
+        "config",
+        "关闭专家 wgrad overlap 后恢复正常"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "--overlap-dispatch-backward-with-experts-wgrad 使 TE 分组专家线性层把权重梯度延迟到 backward_dw()"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "get_megatron_ddp_config 只拷 --delay-wgrad-compute（两选项互斥），故单开 overlap 选项时 DDP 对专家权重挂了 autograd 钩子"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "TE 对这些权重标 skip_backward_post_hook，backward_dw() 触发 register_wgrad_accumulation_and_reduce_hooks 注册的钩子。",
+        "cause.behavior",
+        "专家 wgrad overlap 使 DDP 挂 autograd 钩子而非 backward_dw 钩子：专家 param.grad 永不清零，旧梯度下次迭代再累加进 main_grad。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "get_megatron_ddp_config 只拷 --delay-wgrad-compute（两选项互斥），故单开 overlap 选项时 DDP 对专家权重挂了 autograd 钩子——param.grad 永不清零"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "param.grad 永不清零、旧梯度下次迭代再加进 main_grad"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "旧梯度重复进 main_grad，专家权重梯度错。",
+        "original.behavior",
+        "专家权重的梯度静默算错：上一次迭代的旧梯度不被清除、被再次累加进 main_grad。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "上一次迭代的旧梯度不被清除、被再次累加进 main_grad。表现是指纹式的非确定性——同一配置每次运行从第 2 个迭代起 grad norm 各不相同（第 1 迭代正常），训练不报错"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.behavior",
+        "长跑下专家权重按错误梯度更新。"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对比开/关该选项的逐步 grad_norm（第 1 迭代一致、第 2 迭代起分歧为指纹）"
+      ],
+      [
+        3,
+        9,
+        "检测",
+        "mitigation.detect",
+        "检查专家参数 param.grad 是否跨迭代残留"
+      ],
+      [
+        5,
+        10,
+        "规避",
+        "original.behavior",
+        "专家权重的梯度静默算错：上一次迭代的旧梯度不被清除、被再次累加进 main_grad。表现是指纹式的非确定性——同一配置每次运行从第 2 个迭代起 grad norm 各不相同（第 1 迭代正常），训练不报错；关闭该选项则恢复正常。"
+      ]
+    ],
+    "limit": "实测为 Nemotron 3 Nano、2 节点 GB200、EP8、HybridEP flex dispatcher。专家 wgrad overlap 与 --delay-wgrad-compute 互斥，梯度残留发生在 TE 延迟计算与 DDP 钩子错配的共同条件下。编目时 PR #8613 仍为 open，仅提议由 DDP 在 backward_dw 处注册专家梯度钩子，未确认合入。"
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "id": "TRN-0858",
+  "sha256": "8b72bf6d929444c8fdd780696b425ebcf6a44de923091240cf7a951013cf0a86",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0858",
+    "nodes": [
+      [
+        "config",
+        "多优化器实例重叠归约且流水线对齐开启"
+      ],
+      [
+        "grad",
+        "同一桶每步两轮归约并重复缩放梯度"
+      ],
+      [
+        "grad",
+        "非交错非首阶段及VPP全阶段梯度和范数尺度错误"
+      ],
+      [
+        "optim",
+        "非交错调度下全局范数裁剪混用不同阶段尺度"
+      ],
+      [
+        "optim",
+        "长跑收敛异常且日志难以定位"
+      ],
+      [
+        "metric",
+        "对照梯度范数并统计每桶归约次数"
+      ],
+      [
+        "runtime",
+        "计算流立即等待并暴露额外通信时间"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "多优化器实例（I≥2）、overlap_grad_reduce 与 PP 的 align_grad_reduce 同开时，同一 bucket 的 reduce-scatter 与实例间 all-reduce 每步各发两次。",
+        "original.mechanism",
+        "第二遍把 grad_data 再乘一次 gradient_scaling_factor，然后把分片已含归约结果的 buffer 再次 reduce-scatter（其他分片仍是本 rank 未归约的局部梯度）并跨实例 all-reduce。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "结果为 s²·((I+1)G-owner 项) 而非 s·G；默认 s=1/N 时约 (I+1)/N 倍，calculate_per_token_loss（s=1）约 I+1 倍。",
+        "effect.detail",
+        "多优化器实例I≥2、overlap_grad_reduce、PP/VPP+align_grad_reduce时，非交错调度除首stage外、VPP全stage梯度尺度错误；默认约(I+1)/N，calculate_per_token_loss约I+1倍，grad norm/clip混用不同尺度。"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.behavior",
+        "首 stage 仍正确，global-norm clipping 把不同尺度的 stage 混在一起",
+        "original.mechanism",
+        "非交错调度下除首 stage 外所有 stage 受影响，VPP 下所有 stage 受影响"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.behavior",
+        "训练不报错，但受影响 stage 的梯度和 grad norm 变成错误尺度：多优化器实例+PP 下每步更新约放大 (I+1) 倍、默认平均路径约 (I+1)/N；首 stage 仍正确，global-norm clipping 把不同尺度的 stage 混在一起，长跑收敛异常却难以从日志定位。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "对比多优化器实例开关前后的 grad norm；统计每步 bucket 的 reduce-scatter/all-reduce 次数"
+      ],
+      [
+        1,
+        6,
+        "导致",
+        "original.mechanism",
+        "CPU 复现显示第二遍会在 finalize_model_grads 内再发一轮集合通信，且 finish_grad_sync 立即让计算流等待，暴露额外通信时间。"
+      ]
+    ],
+    "limit": "适用限于所述多实例与 PP/VPP 配置，未证明长跑收敛异常必然复现；计算流等待有 CPU 复现支持，未量化额外通信开销。编目时 #10059 仍为未合入 Draft，#10032 共用 flag 的方案未核实。"
+  }
+}

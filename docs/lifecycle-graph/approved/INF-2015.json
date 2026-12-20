@@ -1,0 +1,74 @@
+{
+  "id": "INF-2015",
+  "sha256": "85cc620e90b4cac24bedc38547d116ccabd6ae2c3f49940978d9becc469ae7b1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2015",
+    "nodes": [
+      [
+        "kernel",
+        "all_gather_matmul_v2 的 tiling 检查子字节类型"
+      ],
+      [
+        "kernel",
+        "1000+位数编码被换算成零字节"
+      ],
+      [
+        "kernel",
+        "sizeOfSingleM 归零，两道 256MB 预拦截失效"
+      ],
+      [
+        "runtime",
+        "单次通信量超过 256MB 时在 HCCL/CCU 侧失败"
+      ],
+      [
+        "gate",
+        "单次通信量超 256MB 时断言 tiling 返回 GRAPH_FAILED"
+      ],
+      [
+        "gate",
+        "检查 1 字节及以上类型的超限通信仍被拦截"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "all_gather_matmul_v2 tiling 的 CheckHCCLSize；DT_FLOAT4_E2M1 / DT_INT4 等子字节 dtype + 超过 256MB 的单次通信量",
+        "original.mechanism",
+        "对小于 1 字节的类型该函数返回 1000+bit 数（DT_INT4 返回 1004）。代码 428 行判断 <1000 为假，走 else 分支 433-435 行计算 (1004-1000)/8=0"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "计算 (1004-1000)/8=0，于是 sizeOfSingleM=kValue×rankDim×0=0，437 行与 444 行的两道 256MB 预拦截（ALL_GATHER_HCCL_MEM_LIMIT）恒为假，函数实际等价于直接返回 GRAPH_SUCCESS。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "用 mxfp4/int4 权重跑 all_gather_matmul_v2、K×M 大到单次通信量超过 256MB 时，tiling 阶段不再报「x1 size must not exceed 256MB」而是一路成功，等到真正通信才在 HCCL/CCU 侧失败"
+      ],
+      [
+        2,
+        4,
+        "检测",
+        "mitigation.detect",
+        "对 DT_FLOAT4_E2M1/DT_INT4 输入构造超过 256MB 单次通信量的 K×M，断言 tiling 阶段返回 GRAPH_FAILED"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "对 DT_FLOAT4_E2M1/DT_INT4 输入构造超过 256MB 单次通信量的 K×M，断言 tiling 阶段返回 GRAPH_FAILED；并检查 1 字节及以上类型仍被拦截"
+      ]
+    ],
+    "limit": "运行期失败限定于 mxfp4/int4 权重且单次通信量超过 256MB 的场景。同文件另有两处正确换算口径，属于局部单位换算错误。编目时 issue 已关闭，修复 MR 未核实。"
+  }
+}

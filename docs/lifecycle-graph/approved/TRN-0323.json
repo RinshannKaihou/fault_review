@@ -1,0 +1,101 @@
+{
+  "id": "TRN-0323",
+  "sha256": "c1e4649cc2a10b71e86aef06f365da311ff4ffdd5c762a3c8bf4e7ad4765ac76",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0323",
+    "nodes": [
+      [
+        "config",
+        "FP16 训练使用链式优化器"
+      ],
+      [
+        "grad",
+        "backward 统一用首个优化器的 loss scale 放缩梯度"
+      ],
+      [
+        "optim",
+        "各优化器按自身 overflow 结果独立更新 scaler"
+      ],
+      [
+        "optim",
+        "仅一侧梯度溢出后两个 loss scale 分叉"
+      ],
+      [
+        "grad",
+        "后续步部分梯度按错误 scale 反缩放"
+      ],
+      [
+        "grad",
+        "64 步 EP2 实测 expert 梯度被多除 32 倍"
+      ],
+      [
+        "metric",
+        "监控各 scaler 的 scale 是否始终相等"
+      ],
+      [
+        "gate",
+        "核对反缩放后梯度与 backward scale 是否匹配"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "FP16 链式优化器（chained optimizers，如 dense+expert 双优化器、嵌套链）下，backward 用第一个优化器的 loss scale 放缩梯度"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "FP16 链式优化器（chained optimizers，如 dense+expert 双优化器、嵌套链）下，backward 用第一个优化器的 loss scale 放缩梯度，但每个优化器各自用自己看到的 overflow 结果更新自己的 scaler。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "每个优化器各自用自己看到的 overflow 结果更新自己的 scaler。只有 dense 或只有 expert 梯度溢出时，两个 scaler 的 scale 走向不同值"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.mechanism",
+        "backward 用第一个优化器的 loss scale 放缩梯度，但每个优化器各自用自己看到的 overflow 结果更新自己的 scaler。只有 dense 或只有 expert 梯度溢出时，两个 scaler 的 scale 走向不同值，之后的更新把部分模型按错误的 scale 反缩放（unscale）。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "只有 dense 或只有 expert 梯度溢出时，两个 scaler 的 scale 走向不同值，之后的更新把部分模型按错误的 scale 反缩放（unscale）。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "64 步 FP16 EP2 运行中原代码 dense/expert scale 达 32768/1048576（expert 梯度被多除 32）"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "监控各 scaler 的 scale 值是否始终相等"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 unscale 后梯度与 backward scale 对账。"
+      ]
+    ],
+    "limit": "错误反缩放以 backward 统一使用首个 scale 且各 scaler 已分叉为共同前提。单优化器不受影响。32768/1048576 和多除 32 倍为两卡 RTX 5090 上 64 步 FP16 EP2 的实测结果。编目时 PR #8249 仍为 open，未合入未发布，建议汇总所有优化器的 overflow 结果后统一更新 scaler。"
+  }
+}

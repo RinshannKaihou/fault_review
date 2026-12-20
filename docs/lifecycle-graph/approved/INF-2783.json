@@ -1,0 +1,111 @@
+{
+  "id": "INF-2783",
+  "sha256": "65650efca06758ea0e80023ed408f777df0356116067e923b28b0b29f2bdda8d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2783",
+    "nodes": [
+      [
+        "config",
+        "TP≥2开启HiSparse，上下文页全驻GPU且多层共享索引器"
+      ],
+      [
+        "schedule",
+        "同一步混批解码与ShardQ预填充"
+      ],
+      [
+        "kv",
+        "解码与分片前向均从共享物理索引第零行写入"
+      ],
+      [
+        "kv",
+        "首层分片覆盖解码刚写的索引行"
+      ],
+      [
+        "kv",
+        "后续各层解码误读另一请求新提示词的KV"
+      ],
+      [
+        "output",
+        "混批压测时回答静默串题"
+      ],
+      [
+        "metric",
+        "混批压测时长上下文准确率下降"
+      ],
+      [
+        "kv",
+        "逐步比对混批与单独解码的物理top-k索引"
+      ],
+      [
+        "output",
+        "对比关闭HiSparse时的输出"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "vLLM main f540f85790、TP≥2 + ShardQ、HiSparse 全上下文常驻、共享 indexer 的 DSA 模型（GLM-5.3 类）、同 step 混有 decode 与 prefill",
+        "original.mechanism",
+        "HiSparse 路径下两次都从 index group 共享的 physical_topk_indices 第 0 行开始写"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "cause.behavior",
+        "混批 ShardQ 时 decode 与 shard 两次 forward_mqa 都从共享 physical_topk_indices 第 0 行写；第一层 shard 覆盖 decode 行，后续层 decode 读到他人 top-k",
+        "original.mechanism",
+        "一个混有 decode 请求和 ShardQ prefill 的 step 里，每个稀疏 MLA 层会两次调用 forward_mqa"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "HiSparse 路径下两次都从 index group 共享的 physical_topk_indices 第 0 行开始写：第一层里后执行的 shard 调用覆盖 decode 刚写好的行"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "第一层里后执行的 shard 调用覆盖 decode 刚写好的行，后续 follower 层读这些行给 decode token 用，于是 decode 请求 attend 到新 prompt 的 KV"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "decode 请求在后续每一层都会读到另一个请求（新 prompt）的 KV。请求不报错、不崩溃，输出却静默变错；单独跑 decode 或关掉 HiSparse 就正常，混批压测时表现为回答串题、长上下文准确率下降。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.behavior",
+        "decode 请求在后续每一层都会读到另一个请求（新 prompt）的 KV。请求不报错、不崩溃，输出却静默变错；单独跑 decode 或关掉 HiSparse 就正常，混批压测时表现为回答串题、长上下文准确率下降。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "TP≥2 + HiSparse + ShardQ 混批 decode+prefill，逐步比对 decode 请求的物理 top-k 索引与单独 decode 的索引"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "或对比关闭 HiSparse 的输出",
+        "original.behavior",
+        "请求不报错、不崩溃，输出却静默变错；单独跑 decode 或关掉 HiSparse 就正常"
+      ]
+    ],
+    "limit": "部署条件与同一步混批须共同满足。1×NVIDIA L4 仅复现到索引组级，端到端需 TP≥2 且使用共享 indexer 的 DSA 检查点。单独解码或关闭 HiSparse 时正常。编目时 issue 开放且无 PR，让 shard 调用走私有转换仅为建议，尚无修复证据。"
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "id": "INF-1484",
+  "sha256": "a7ed4d458d09e56ea180296e5e8cc31bb55627ece879c84c8a7fb19946a37bca",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1484",
+    "nodes": [
+      [
+        "kernel",
+        "A3 在 bf16 目标张量上生成均匀随机数"
+      ],
+      [
+        "kernel",
+        "随机源与对数变换均受 bf16 粒度限制"
+      ],
+      [
+        "kernel",
+        "指数分布尾部小值缺失"
+      ],
+      [
+        "kernel",
+        "最小值约 3.9e-3，2 万样本仅约 128 个唯一值"
+      ],
+      [
+        "decode",
+        "exponential race 采样近似贪心，几乎总选 top1"
+      ],
+      [
+        "gate",
+        "对照检查指数随机数最小值与唯一值个数"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "非 Ascend950 路径先在目标张量上执行 self.uniform_(0.0, 1.0, generator) 再算 -log(1-u)/lambd，目标张量本身是 bf16，于是 uniform 随机源与后续变换都被压到 bf16 粒度"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "随机源与变换都落在 bf16 粒度，尾部小值缺失。"
+      ],
+      [
+        1,
+        3,
+        "表现",
+        "original.mechanism",
+        "uniform 随机源与后续变换都被压到 bf16 粒度",
+        "original.mechanism",
+        "实测 bf16 最小约 3.9e-3、20000 样本仅约 128 个唯一值，NPU fp32 与 CPU bf16 均正常。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "该分布缺陷会让基于 exponential race 的采样（如 torch.argmax(probs / q, dim=-1)）因为缺少足够小的随机数而几乎采不到低概率 token。",
+        "original.behavior",
+        "采样会退化成近似贪心：同样的 probs，被选中的几乎总是 top1 token，低概率 token 基本没有机会。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "A3 上 torch.empty(..., dtype=bfloat16).exponential_() 后看最小值与唯一值个数，与 NPU fp32 / CPU bf16 对照"
+      ]
+    ],
+    "limit": "仅限 A3 的 bf16 exponential_() 路径，NPU fp32、CPU bf16、Ascend950 不触发。交叉实验确认 npu_top_k_top_p_sample 本身正常。issue 建议用 fp32 临时张量生成 uniform 并计算后再 cast 回 bf16，或下沉到分布正确的底层 exponential 随机算子。编目时 issue 仍为 open，修复未核实。"
+  }
+}

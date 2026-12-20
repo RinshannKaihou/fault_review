@@ -1,0 +1,111 @@
+{
+  "id": "INF-1827",
+  "sha256": "b19e7adb00e07a6687aa8609cc6500a7d4c34a654633f046d85d61c37cce6804",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1827",
+    "nodes": [
+      [
+        "config",
+        "开启预取卸载且 1<step<M、M%step≠0"
+      ],
+      [
+        "runtime",
+        "refill 目标与当前模块槽位错配"
+      ],
+      [
+        "runtime",
+        "refill 提前覆盖未执行模块的静态缓冲"
+      ],
+      [
+        "output",
+        "服务不报错且正常出词"
+      ],
+      [
+        "metric",
+        "32/256 token id 不一致，logprob 最大差 1.70258"
+      ],
+      [
+        "metric",
+        "1024/256 token id 一致，logprob 最大差 0.00917"
+      ],
+      [
+        "gate",
+        "分进程逐 token 比对基线与卸载路径的 id 和 logprob"
+      ],
+      [
+        "gate",
+        "断言 refill 目标槽位等于刚释放的槽位"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "静态缓冲槽位按 slot = module_index % prefetch_step 分配，下一次 refill 的目标却按 next_index = (index + prefetch_step) % M 选取，隐含假设 next_index 与当前模块同槽；当有效 offload 模块数 M 满足 1 < prefetch_step < M 且 M % prefetch_step != 0 时该假设不成立。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "M%prefetch_step!=0 时不同槽，refill 覆盖未执行模块的缓冲。",
+        "original.mechanism",
+        "module1 执行完后旧公式把 module0 灌进 slot 0，而 module2 还没执行、仍需要 slot 0，于是静态缓冲在 module2 消费前被覆盖。"
+      ],
+      [
+        0,
+        3,
+        "表现",
+        "original.behavior",
+        "开启 prefetch offload 且 offload 模块数与 offload_prefetch_step 不整除时，服务不报错、能正常出词，但输出与不开 offload 的 baseline 不一致"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "未修复路径 32/256 负载出现 token id 不一致、chosen-token logprob 最大差 1.70258",
+        "original.behavior",
+        "这类差异看起来像采样噪声，实际是某个未执行模块的静态缓冲被 refill 提前覆盖"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.mechanism",
+        "1024/256 负载 token id 一致但 logprob 最大差 0.00917；",
+        "original.behavior",
+        "这类差异看起来像采样噪声，实际是某个未执行模块的静态缓冲被 refill 提前覆盖"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "original.behavior",
+        "只有在同进程外分别跑 baseline 与 offload 两路、逐 token 比对 id 与 logprob 时才能稳定发现。",
+        "mitigation.detect",
+        "对同一请求跑 baseline 与开启 prefetch offload 两路，逐 token 比对 id 与 chosen-token logprob"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "original.behavior",
+        "只有在同进程外分别跑 baseline 与 offload 两路、逐 token 比对 id 与 logprob 时才能稳定发现。",
+        "mitigation.detect",
+        "对同一请求跑 baseline 与开启 prefetch offload 两路，逐 token 比对 id 与 chosen-token logprob"
+      ],
+      [
+        1,
+        7,
+        "检测",
+        "mitigation.detect",
+        "或直接断言 refill 目标槽位等于刚释放的槽位"
+      ]
+    ],
+    "limit": "数值偏差仅在 Ascend 910B2C + Qwen3-0.6B eager、group=8、num_in_group=1、prefetch_step=2（M=3）上复现，通用 vLLM 仅确认源码级槽位冲突。候选方案在 next_index 与当前 index 不同槽时改选 index%prefetch_step，已在 vllm-ascend 8f8c56f/vllm 967c5c3 上验证 token 与 logprob 均与基线一致，编目时 issue 开放、方案未合入。"
+  }
+}

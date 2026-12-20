@@ -1,0 +1,118 @@
+{
+  "id": "INF-1445",
+  "sha256": "04544f5e0dec5006b279bd6b995ce283a372553e5d507c3902163e623aa56969",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1445",
+    "nodes": [
+      [
+        "compiler",
+        "各 TP rank 独立自调谐选中不同归约配置"
+      ],
+      [
+        "kernel",
+        "RMSNorm 平方和求和顺序不同"
+      ],
+      [
+        "forward",
+        "各 rank 的 router 输入低位分叉"
+      ],
+      [
+        "forward",
+        "分数近并列时各 rank 为同一 token 选择不同专家"
+      ],
+      [
+        "runtime",
+        "all-reduce 静默返回两个专家各半分片之和"
+      ],
+      [
+        "metric",
+        "实测约千分之一 token 在 69 层中至少一次专家翻转"
+      ],
+      [
+        "metric",
+        "各 rank 的专家行计数末尾不匹配"
+      ],
+      [
+        "gate",
+        "逐次跨 rank 比对路由输入、logits 与 topk_ids 哈希"
+      ],
+      [
+        "gate",
+        "对比各 rank 自调谐获选的归约配置"
+      ],
+      [
+        "config",
+        "两侧固定相同的 Inductor 归约配置"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "Inductor 保留多个归约 config 并在 load 时于每个 worker 进程独立基准测试——rank 间可选中不同 config（实测同 kernel rank0 R0_BLOCK=4096、rank1 8192），改变平方和求和顺序"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "改变平方和求和顺序→归一化输出→router 输入低位 bit 分叉"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "cause.behavior",
+        "求和顺序不同使输出分叉，近并列分数下各 rank 路由不同专家。",
+        "original.mechanism",
+        "router 输入低位 bit 分叉；router 分数近并列时 rank0 服务专家 A 的半份、rank1 专家 B 的半份"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "router 分数近并列时 rank0 服务专家 A 的半份、rank1 专家 B 的半份，all-reduce 返回二者之和（既非 A 也非 B 的函数），无错误无警告。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "实测 ~1.5e-5/token-layer，约 1e-3 token 在 69 层中至少一次专家翻转（55/1,104 次调用 topk_ids 分叉）"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "original.behavior",
+        "同一 token 在不同 rank 的专家行计数末尾出现 ~10 行量级不匹配。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "各 rank 对每次 select_experts 哈希 router 输入/router_logits/topk_ids 并 diff（issue 的 wrapper 方法，无集合通信）"
+      ],
+      [
+        0,
+        8,
+        "检测",
+        "mitigation.detect",
+        "或对比各 rank Inductor 归约 config 获胜者"
+      ],
+      [
+        0,
+        9,
+        "规避",
+        "mitigation.fix",
+        "规避（issue 实测验证）：inductor_compile_config 设 test_configs.force_filter_reduction_configs=true 两侧钉死同一归约 config 后 1,104/1,104 调用 0 分叉"
+      ]
+    ],
+    "limit": "实测为 MiMo-V2.6-Pro 跨节点 TP2，使用 vLLM 默认 torch.compile，TP 复制执行 fused_add_rms_norm 归约，专家按 TP 切分且无 EP。单节点未测量。结果依赖重启时的自调谐选择，两 rank 选中相同配置时未见分叉。编目时 issue 仍开放，未见上游修复。"
+  }
+}

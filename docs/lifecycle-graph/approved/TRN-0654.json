@@ -1,0 +1,142 @@
+{
+  "id": "TRN-0654",
+  "sha256": "076465873bb54e221de85b85f89b506b5bb232e88c675f4cf9d841f37c8f627b",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0654",
+    "nodes": [
+      [
+        "compiler",
+        "除法族缺规则使 truediv 落默认 finite 规则"
+      ],
+      [
+        "kernel",
+        "除法归约存在掩码外 lane"
+      ],
+      [
+        "kernel",
+        "掩码外 lane 填零产生 1/0=inf"
+      ],
+      [
+        "compiler",
+        "将掩码外的 inf 误判为 finite"
+      ],
+      [
+        "compiler",
+        "错删归约累加器的 tl.where 守卫"
+      ],
+      [
+        "compiler",
+        "fill 求解器误证 other=0.0 安全"
+      ],
+      [
+        "grad",
+        "掩码外的 0*inf=NaN 进入反向累加器"
+      ],
+      [
+        "grad",
+        "rank-0 除子的标量反向梯度为 NaN"
+      ],
+      [
+        "compiler",
+        "保留精确常量商推导，非精确 truediv 等取 _PAD_TOP"
+      ],
+      [
+        "compiler",
+        "fill 求解器可为除子选 other=-inf"
+      ],
+      [
+        "gate",
+        "逐样本重放并断言除子梯度 NaN，固定分块对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "_pad_transform 抽象格未覆盖除法族，truediv 落入默认规则「全操作数 finite → 结果 finite」；掩码外 lane 以 other=0.0 填充，1/0=inf 被误判 finite"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "triton_experimental 后端 torch.compile + 除法进入归约累加（__rdiv__ 等）；归约元素数 < R0_BLOCK（autotune 选 2 的幂块）时 pad lane 填 0 触发",
+        "original.mechanism",
+        "掩码外 lane 以 other=0.0 填充，1/0=inf 被误判 finite"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "truediv 落入默认规则「全操作数 finite → 结果 finite」；掩码外 lane 以 other=0.0 填充，1/0=inf 被误判 finite"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "1/0=inf 被误判 finite → 归约累加器的 tl.where 守卫被错删"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "1/0=inf 被误判 finite → 归约累加器的 tl.where 守卫被错删 / fill 求解器误证 other=0.0"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "cause.behavior",
+        "累加器守卫被错删，0*inf=NaN 入累加器。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "fill 求解器误证 other=0.0 → pad lane 的 0*inf=NaN 进入累加器。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "pad lane 的 0*inf=NaN 进入累加器。当 autotune 为 5 元素归约选 R0_BLOCK>5（R0_BLOCK=5 因非 2 的幂编译失败被跳过）时必然 NaN；R0_BLOCK=1 恰好正确——不稳定来源。独立最小内核实证：R0_BLOCK=1 正确，2/4/8/16/32 全 NaN。现象：样本 3 (5,)÷rank-0 的 rank-0 除子标量反向梯度 NaN",
+        "effect.detail",
+        "同进程序列下 (5,)÷rank-0 样本反向对 rank-0 除子的标量梯度为 NaN"
+      ],
+      [
+        0,
+        8,
+        "修复",
+        "mitigation.fix",
+        "修复 PR https://gitcode.com/Ascend/pytorch/merge_requests/49252 本批次快照 2026-11-09T13:44Z 已 merged（发布版本未核实）",
+        "original.mechanism",
+        "lattice 补除法族（精确常量商可证；truediv 非精确、reciprocal/rsqrt/log 非常量、fmod/pow 等 + 可从 finite pad 产生 inf/NaN 的 op 一律 _PAD_TOP"
+      ],
+      [
+        5,
+        9,
+        "修复",
+        "mitigation.fix",
+        "本批次快照 2026-11-09T13:44Z 已 merged（发布版本未核实）；修复内容：lattice 补除法族一律 _PAD_TOP，fill 求解器可为除子选 other=-inf",
+        "original.mechanism",
+        "fill 求解器可为除子负载安全选 other=-inf，0*(1/-inf)=-0.0 为和恒等"
+      ],
+      [
+        7,
+        10,
+        "检测",
+        "mitigation.detect",
+        "同批样本逐样本重放 + 对除子梯度 NaN 断言；R0_BLOCK 候选固定复现（R0_BLOCK=1 正确、2/4/8/16/32 全 NaN 可实证）。"
+      ]
+    ],
+    "limit": "限 NPU triton_experimental 后端 torch.compile 除法归约，默认 finite 规则与掩码外填零共同造成误判。5 元素归约选 R0_BLOCK>5 时必现，5 因非 2 的幂被跳过；独立最小内核实测 1 正确、2/4/8/16/32 全 NaN。同一样本单跑通过，跨进程复现率约 50%，取决于 autotune。修复在 2026-11-09T13:44Z 快照已合入，发布版本未核实，修复后冷/热混合多轮通过限 910B3/CANN 9.1.0 实测。排除另一根因 SympifyError。"
+  }
+}

@@ -1,0 +1,124 @@
+{
+  "id": "INF-0857",
+  "sha256": "005a5479dc90bc898ec8ca454e94363d2e24e8e046664ed5bacc6b62f87c3d7c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0857",
+    "nodes": [
+      [
+        "config",
+        "SM120 GLM-5.3-Flash topk=2048/kpool=4"
+      ],
+      [
+        "config",
+        "模型未收缩 index_topk"
+      ],
+      [
+        "forward",
+        "kpool 加池尾并对齐到 128 倍数后宽达 2176"
+      ],
+      [
+        "kernel",
+        "SM120 sparse-MLA 内核固定实例化宽度 2048"
+      ],
+      [
+        "config",
+        "有效宽度 2176 超出内核要求的 2048"
+      ],
+      [
+        "config",
+        "有有效宽度检查时启动被拒"
+      ],
+      [
+        "kernel",
+        "无检查时内核静默收到超宽 page table"
+      ],
+      [
+        "kernel",
+        "存在越界或错位风险"
+      ],
+      [
+        "config",
+        "手改 config.json 将 index_topk 调至 2044"
+      ],
+      [
+        "config",
+        "初始化时若溢出则收缩有效 topk 至 2045 并按拟合宽度校验"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + GLM-5.3-Flash（stock index_topk=2048/kpool=4）+ SM120/GB10 sparse-MLA（模型×平台组合触发）",
+        "cause.behavior",
+        "模型侧未相应收缩 index_topk"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "kpool indexer 把 top-k buffer 加池尾并 pad 到 128 倍数（2048→2176），而 SM120 sparse-MLA 内核按恰好 2048 宽实例化，模型侧未相应收缩 index_topk"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "cause.behavior",
+        "kpool indexer 把 top-k buffer 加池尾并 pad 到 128 倍数（2048→2176），而 SM120 sparse-MLA 内核按恰好 2048 宽实例化，模型侧未相应收缩 index_topk"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "kpool 加宽（+池尾+对齐）与后端固定 index 宽度（SM120 sparse 实例化 2048）两个常量域未对齐。",
+        "effect.detail",
+        "要求 2048、实得 2176"
+      ],
+      [
+        4,
+        5,
+        "触发",
+        "effect.detail",
+        "带 #53969 有效宽度检查时启动即被拒（要求 2048、实得 2176），需手改 config.json"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "effect.detail",
+        "无检查时内核静默收到超宽 page table，存在越界/错位风险"
+      ],
+      [
+        6,
+        7,
+        "可能",
+        "effect.detail",
+        "无检查时内核静默收到超宽 page table，存在越界/错位风险"
+      ],
+      [
+        5,
+        8,
+        "规避",
+        "original.behavior",
+        "启动拒绝（fail-loud，但要求用户手改 config.json 绕过）",
+        "original.mechanism",
+        "GLM-5.3-Flash 为 2045，select_k=511 pools，与社区手改 2044 等价"
+      ],
+      [
+        4,
+        9,
+        "修复",
+        "original.mechanism",
+        "修复在模型 init 时当 `index_topk + tail` 溢出 2048 宽 index 就取有效 `index_topk = 2048 − tail`（GLM-5.3-Flash 为 2045，select_k=511 pools，与社区手改 2044 等价）写回 config 并 log 一次；SM120 后端验证改查拟合宽度。",
+        "original.mechanism",
+        "2×DGX Spark 实测：未改 config 的 GLM-5.3-Flash-NVFP4 启动健康（763,494 token KV @131K），算术门 3/3 精确。"
+      ]
+    ],
+    "limit": "适用于 vLLM 的 GLM-5.3-Flash 出厂配置与 SM120/GB10 sparse-MLA 组合。有无宽度检查对应两种互斥表现，越界或错位仅为风险。修复方案仅记录在 2×DGX Spark 上实测 GLM-5.3-Flash-NVFP4，未手改配置即可健康启动，算术门 3/3 精确。来源未说明 PR 是否合入。"
+  }
+}

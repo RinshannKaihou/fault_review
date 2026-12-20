@@ -1,0 +1,83 @@
+{
+  "id": "INF-2868",
+  "sha256": "113e811a00f633c3f7bdc199f607ab31640d7015b67b17f0d805610b28962257",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2868",
+    "nodes": [
+      [
+        "kernel",
+        "FP32 分头时开启 K 转置"
+      ],
+      [
+        "kernel",
+        "K 路径设置 UnpackToSrc"
+      ],
+      [
+        "kernel",
+        "转置时从 SrcA 按 TF32 读取 K"
+      ],
+      [
+        "kernel",
+        "K 值低 13 位尾数被清零"
+      ],
+      [
+        "metric",
+        "复现中 4096/4096 个 K 值与参考不符"
+      ],
+      [
+        "forward",
+        "注意力分数轻微偏离"
+      ],
+      [
+        "metric",
+        "将 K 与参考逐位比较并对照 Q/V"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "在 float32 输入且 transpose_k_heads=True 时，K 路径在 nlp_create_qkv_heads_program_factory.cpp 设 UnpackMode::UnpackToSrc"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "设 UnpackMode::UnpackToSrc 以让 JIT 选 Tf32（其注释称避免 Float16_b），transpose_tile 从 SrcA 读取 K 时因此按 TF32（10 位尾数）处理"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "transpose_tile 从 SrcA 读取 K 时因此按 TF32（10 位尾数）处理，每个值低 13 位尾数被清零"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "复现 B=1,S=32,H=8,K=2,D=64 x=randn float32，输出 K 与参考 (out!=ref).sum()=4096/4096，逐位等于参考 int32 & ~0x1FFF"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "输出 K 张量的每个元素低 13 位尾数被清零，等价于先转 TF32 再算；Q、V 以及不转置 K 的调用都完全精确。模型里表现为 K 投影精度无声下降、attention 分数轻微偏离，不报错也无 NaN"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "把输出 K 与 reshape+permute 参考逐位比较（含 int32 位模式）；同时对照 Q/V 与 transpose_k_heads=False。"
+      ]
+    ],
+    "limit": "4096/4096 仅为所列随机输入的复现结果。bf16 输入或关闭 K 转置不触发。编目时 issue 仍开放，将 K 解包到 32 位 Dest 仅为修复建议，未证实已合入。"
+  }
+}

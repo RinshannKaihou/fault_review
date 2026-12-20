@@ -1,0 +1,96 @@
+{
+  "id": "TRN-0636",
+  "sha256": "8d5e326b4925bea0ae860cc31b0238c4326a0279c605308f03b84520027b1bdf",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0636",
+    "nodes": [
+      [
+        "kernel",
+        "A6 classic DN 尾块 s1RealSize≤32"
+      ],
+      [
+        "kernel",
+        "CV_RATIO==1 时 dstStride 固定为64"
+      ],
+      [
+        "kernel",
+        "vec 按 Align32(s1RealSize) 行距读取"
+      ],
+      [
+        "kernel",
+        "fixpipe 写入与 vec 读取行距不一致"
+      ],
+      [
+        "kernel",
+        "softmax 数据错位"
+      ],
+      [
+        "kernel",
+        "短序列注意力输出静默错误"
+      ],
+      [
+        "loss",
+        "训练经过该路径时 loss 无显式异常"
+      ],
+      [
+        "metric",
+        "TND 变长尾块用例对拍 CPU 参考"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "尾块 s1RealSize≤32 时 nSize=32≠s1BaseSize=64，fixpipe 写入行距与 vec 读取行距不一致 → softmax（max/sum/exp）数据错位。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "cube 侧 DN fixpipe CV_RATIO==1 分支 dstStride 写死 s1BaseSize，vec 侧以 m=Align32(s1RealSize)/CV_RATIO 为行距读取 bmm1 UB 瓦片；尾块 s1RealSize≤32 时 nSize=32≠s1BaseSize=64，fixpipe 写入行距与 vec 读取行距不一致"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "A6 DN 路径 fixpipe dstStride 写死 s1BaseSize，vec 侧按 Align32(s1RealSize)/CV_RATIO 行距读——尾块 s1RealSize≤32 时行距不一致，softmax 数据错位。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "fixpipe 写入行距与 vec 读取行距不一致 → softmax（max/sum/exp）数据错位。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "该短序列的注意力输出静默算错（softmax 数据错位），不报错；实测 batch0 的 250 长序列正确、batch1 的 1 长序列整行错。",
+        "effect.detail",
+        "TND varlen B=2、seq_q=[250,1]、seq_kv=[41,40]、d=192/dv=128、bf16 无 mask：输出从第 250 行（batch1 唯一输出行）起错误、batch0 前 250 行正确"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "训练前向/反向经过该路径的注意力输出被污染，loss 无显式异常。"
+      ],
+      [
+        5,
+        7,
+        "检测",
+        "mitigation.detect",
+        "TND varlen 且存在 s1 尾块（Align32(s1RealSize)<s1BaseSize）的用例对拍 CPU 参考；batch1 短序列行先错是判别特征"
+      ]
+    ],
+    "limit": "实测为 A6/ascend960dt 的 TND varlen、bf16、无 mask 用例，d=192 使 S1Base=64，无可选输入时走 classic DN，CV_RATIO==1 的尾块写入行距为64、读取行距为32。A5 CV_RATIO=2 无此问题。issue 建议 CV_RATIO==1 分支的 dstStride 跟随 nSize，classic DN 取 Align32(s1RealSize)，满块行为不变。编目批次未见关联修复 MR，合入状态未核实。"
+  }
+}

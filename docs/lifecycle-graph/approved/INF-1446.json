@@ -1,0 +1,136 @@
+{
+  "id": "INF-1446",
+  "sha256": "24f8f510b4b311bf2f5be8066ea97e16c82a452a894120228cfa7048925c0861",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1446",
+    "nodes": [
+      [
+        "kernel",
+        "GDN chunk 预填充使用 fp16 激活和约 1e6 的 fp32 初态"
+      ],
+      [
+        "kernel",
+        "chunk_delta_h 的 h 缓冲和两个 dot 操作数降为 fp16"
+      ],
+      [
+        "kernel",
+        "chunk_o 按 v 类型分配输出并在未归一化读出前降型"
+      ],
+      [
+        "kernel",
+        "chunk 公共 API 无条件将返回值转回 q 的 dtype"
+      ],
+      [
+        "kernel",
+        "chunk 输出 65536/65536 全非有限"
+      ],
+      [
+        "kv",
+        "循环状态损坏，final_state 非有限"
+      ],
+      [
+        "decode",
+        "后续解码继承损坏的循环状态"
+      ],
+      [
+        "output",
+        "持续生成垃圾内容"
+      ],
+      [
+        "gate",
+        "对照 fused_recurrent 并统计 chunk 输出 isfinite"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "chunk_delta_h.py 每块状态缓冲 h 按 k 的激活 dtype 分配，内核两个内部 tl.dot 把 fp32 状态（b_h1..4）与修正项 b_v 降到 fp16 再累加",
+        "effect.detail",
+        "fp16 激活 + fp32 状态（~1e6，fp16 上限 65504）下 chunk 路径输出 100% 非有限（65536/65536）、final_state 非有限"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "chunk_o.py 输出缓冲 o 按 v 激活 dtype 分配，tl.dot(b_q, transpose(b_h)) 对可能 fp32 的 b_h 先降型再算未归一化读出"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "chunk.py 的 chunk_gated_delta_rule 公共 API 无条件把返回值转回 q 的 dtype（正确 fp32 计算也会被撤销）。"
+      ],
+      [
+        0,
+        4,
+        "表现",
+        "original.mechanism",
+        "fp32 recurrent 参考 o_ref/final_state_ref 全有限断言通过；fp16 激活 + 同初态的 chunk 路径输出 65536/65536 全非有限、final_state 非有限"
+      ],
+      [
+        1,
+        4,
+        "可能",
+        "original.mechanism",
+        "内核两个内部 tl.dot 把 fp32 状态（b_h1..4）与修正项 b_v 降到 fp16 再累加",
+        "original.behavior",
+        "状态在块内计算中被降到 fp16（上限 65504），状态幅值增长到 ~1e6 后输出全部变 inf/NaN、循环状态损坏"
+      ],
+      [
+        2,
+        4,
+        "可能",
+        "original.mechanism",
+        "chunk_o.py 输出缓冲 o 按 v 激活 dtype 分配，tl.dot(b_q, transpose(b_h)) 对可能 fp32 的 b_h 先降型再算未归一化读出",
+        "original.mechanism",
+        "fp16 激活 + 同初态的 chunk 路径输出 65536/65536 全非有限、final_state 非有限"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.mechanism",
+        "chunk.py 的 chunk_gated_delta_rule 公共 API 无条件把返回值转回 q 的 dtype（正确 fp32 计算也会被撤销）。",
+        "original.mechanism",
+        "fp16 激活 + 同初态的 chunk 路径输出 65536/65536 全非有限、final_state 非有限"
+      ],
+      [
+        1,
+        5,
+        "导致",
+        "original.mechanism",
+        "内核两个内部 tl.dot 把 fp32 状态（b_h1..4）与修正项 b_v 降到 fp16 再累加",
+        "original.behavior",
+        "状态在块内计算中被降到 fp16（上限 65504），状态幅值增长到 ~1e6 后输出全部变 inf/NaN、循环状态损坏"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "后续解码继承损坏状态持续产出垃圾。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "后续解码继承损坏状态持续产出垃圾。"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "issue 附 kernel 级 repro（chunk vs fused_recurrent 对照，~20 行）；chunk 输出 isfinite 统计"
+      ]
+    ],
+    "limit": "L40S、vLLM 0.31.0 + Triton 复现，B,T,H,K,V=1,256,4,64,64，初态为 fp32 randn×1e6，fp16 上限 65504。同初态 fp32 recurrent 参考输出及终态全有限。float32 状态缓存不能防护此路径。未单独验证三处降型各自对输出异常的贡献，也未报告 bf16 下的同等结果。编目时仅 decode 侧已修，chunk 问题仍开放，建议在 chunk_delta_h、chunk_o、chunk.py 三处仅当 initial_state.dtype==float32 时按状态 dtype 物化，尚未实施。"
+  }
+}

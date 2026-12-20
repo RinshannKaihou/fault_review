@@ -1,0 +1,100 @@
+{
+  "id": "INF-2718",
+  "sha256": "1452886047fec579721153cefc6abae72b25a04e64f882b2ba04dc106d3e4066",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2718",
+    "nodes": [
+      [
+        "config",
+        "启用 DSpark 概率投机解码"
+      ],
+      [
+        "kernel",
+        "FP32 舍入越界可能落入零质量尾块"
+      ],
+      [
+        "kernel",
+        "尖锐 top_p 分布使残差质量全词表下溢为 0"
+      ],
+      [
+        "kernel",
+        "拒绝重采样零质量回退输出 token 0"
+      ],
+      [
+        "output",
+        "生成中途静默插入 token 0（<bos>）"
+      ],
+      [
+        "decode",
+        "TP>1 复制式顺序 draft 各 rank 可能采出不同 token"
+      ],
+      [
+        "forward",
+        "验证步 embedding 错位"
+      ],
+      [
+        "output",
+        "整段输出崩坏"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "可能",
+        "original.trigger_surface",
+        "DSpark `draft_sample_method=probabilistic`、temperature>0 且 top_p 使分布尖锐、vocab_size 非块大小整数倍",
+        "original.mechanism",
+        "`categorical_sample` 在 FP32 舍入使 `threshold >= sum(block_mass)`（或 `fine_prefix <= block_threshold`）时，`tl.minimum(tl.min(candidate_blocks), num_blocks-1)` 落到 `num_blocks-1`，可能是零质量尾块/填充块"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "DSpark `draft_sample_method=probabilistic`、temperature>0 且 top_p 使分布尖锐",
+        "original.mechanism",
+        "当 post-top_p 分布尖锐到 `target_prob == draft_prob == 1.0` 时残差质量全词表下溢为 0"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "`resample` 的 `_resample_kernel` 在拒绝分支不保存 `local_argmax/local_max`，当 post-top_p 分布尖锐到 `target_prob == draft_prob == 1.0` 时残差质量全词表下溢为 0，`_categorical_finalize_kernel` 的 `zero_mass_fallback` 输出 token 0。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "effect.detail",
+        "概率 draft 且 top_p 使分布尖锐时，Ascend 上生成中途静默插入 token 0（<bos>）"
+      ],
+      [
+        0,
+        5,
+        "可能",
+        "original.mechanism",
+        "顺序 draft 在各 rank 复制执行，浮点归约顺序差异导致同一步采出不同 draft token，后续 `VocabParallelEmbedding` 被污染。",
+        "original.behavior",
+        "TP>1 时不同 rank 可能采出不同 draft token，导致验证步的 embedding 错位，整段输出崩坏。TP=1、greedy draft 或未启用概率 draft 的配置不触发。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "TP>1 复制式顺序 draft 时各 rank 可能采出不同 draft token，导致验证步 embedding 错位、整段输出崩坏。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "TP>1 时不同 rank 可能采出不同 draft token，导致验证步的 embedding 错位，整段输出崩坏。"
+      ]
+    ],
+    "limit": "原文列出的硬件范围为 Ascend 950PR/910 系列，TP=1、greedy draft 或未启用概率 draft 的配置不触发。未证明落入零质量尾块必然输出 token 0。编目时 PR #24719 尚未合入，发布未核实。"
+  }
+}

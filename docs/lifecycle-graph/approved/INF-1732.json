@@ -1,0 +1,98 @@
+{
+  "id": "INF-1732",
+  "sha256": "c8aef2a969508de6b5c5638f6de818bf077ece6b7992f08522508900f0ec2f66",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1732",
+    "nodes": [
+      [
+        "kernel",
+        "NPU 对百万级元素执行 fp16 cumsum"
+      ],
+      [
+        "kernel",
+        "aclnn Cumsum 内部直接用 fp16 累加"
+      ],
+      [
+        "kernel",
+        "累计和超 65504 后饱和在 2048 左右且无 inf"
+      ],
+      [
+        "metric",
+        "序列中后段与 CPU 或 CUDA 的偏差随累积和增大"
+      ],
+      [
+        "gate",
+        "3717120 元素对照中与 CPU 参考的 allclose 为 False"
+      ],
+      [
+        "kernel",
+        "掩码累积等计算的错值传入后续步骤"
+      ],
+      [
+        "gate",
+        "对比直接 fp16 与 fp32 累加转回 fp16 的饱和情况"
+      ],
+      [
+        "kernel",
+        "先升至 fp32 执行 cumsum 后转回 fp16"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "fp16 torch.cumsum + 百万级元素（累计和超 65504）",
+        "original.mechanism",
+        "torch.cumsum 在 fp16 上直接走 CANN 的 aclnn Cumsum kernel，kernel 内部以 float16 累加"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "kernel 内部以 float16 累加，累计和超过 fp16 上限 65504 后进入饱和，输出停在 2048 左右而不是溢出成 inf。"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.behavior",
+        "得到一条在 2048 处被削平的长平台，没有 inf、没有告警；与 CPU 或 CUDA 的 cumsum 结果在序列中后段整体偏离，累积和越大偏差越大"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.mechanism",
+        "报告给出 3717120 元素的对照脚本：CPU 侧 cumsum(inp.float()).half() 得 min=0.3340、max=inf、inf_count=3,586,185；NPU 直接 fp16 得 min=0.3340、max=2048.0000、inf_count=0，allclose(rtol=1e-3, atol=1e-5) 为 False"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.behavior",
+        "做 fp16 掩码累积、概率前缀和、位置累加这类计算时，后续步骤直接吃到错值。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "fp16 长序列 cumsum 与 cumsum(x.float()).half() 对比，看是否出现饱和平台而不是 inf"
+      ],
+      [
+        1,
+        7,
+        "规避",
+        "mitigation.fix",
+        "规避：cumsum 前 upcast 到 fp32 再转回 fp16",
+        "original.mechanism",
+        "先在 NPU 上 .float() 再 cumsum 后转回 fp16 则与 CPU 参考一致。"
+      ]
+    ],
+    "limit": "报告环境为 torch_npu 2.7.1、CANN 8.x、Ascend 910B。2048 左右的平台来自该输入对照，未证明所有 fp16 输入均在此值饱和。编目时 issue 仍为 open，手动升精度已在该对照中验证有效，未确认上游修复。"
+  }
+}

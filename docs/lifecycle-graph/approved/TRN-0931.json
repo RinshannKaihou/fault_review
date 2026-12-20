@@ -1,0 +1,76 @@
+{
+  "id": "TRN-0931",
+  "sha256": "86e435a37bf768270b22720a8e02cd9c0e11d6ca06d35f9dd16eafb90320b30a",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "TRN-0931",
+    "nodes": [
+      [
+        "config",
+        "CUDA bf16、大专家行数的 grouped bias 反向"
+      ],
+      [
+        "config",
+        "EP2/EP4 使每专家行数增至 2/4 倍"
+      ],
+      [
+        "grad",
+        "repeat_interleave 反向以 bf16 累加专家行梯度"
+      ],
+      [
+        "grad",
+        "新行贡献被舍入丢失，bias.grad 偏小"
+      ],
+      [
+        "optim",
+        "expert bias 的 Adam 一阶矩随 EP 缩小"
+      ],
+      [
+        "optim",
+        "不同 EP 配置训练出的 expert bias 不一致"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "torchtitan gpt_oss GptOssGroupedLinear._expand_grouped_bias，CUDA bf16，专家行数较大（8192 行/专家）且启用 EP（EP2/EP4）；torch 2.16 + cu132。",
+        "original.mechanism",
+        "反向时 repeat_interleave 把每专家的 R 行梯度在 bf16 内累加回该专家的 bias。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "EP 会改变每个专家 owner 持有的行数：EP2/EP4 时每个专家拿到 2/4 倍行，累加更长、丢失更多。",
+        "original.mechanism",
+        "行数一大，先累加出的值量级变大，后续新行的贡献在 bf16 舍入下被丢掉，导致 bias.grad 偏小。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "反向时 repeat_interleave 把每专家的 R 行梯度在 bf16 内累加回该专家的 bias。行数一大，先累加出的值量级变大，后续新行的贡献在 bf16 舍入下被丢掉，导致 bias.grad 偏小。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "用 torchtitan 训练 GPT-OSS 这类带 routed-expert bias 的 MoE 时，专家 bias 的梯度在 bf16 下被截断：行数越多、EP 越大，bias 梯度越小，EP4 时 Adam 一阶矩只剩无 EP 的约三分之一。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "行数越多、EP 越大，bias 梯度越小，EP4 时 Adam 一阶矩只剩无 EP 的约三分之一。训练不报错、loss 可能只是略差，但不同 EP 配置训出的模型 expert bias 明显不同，换卡数复现不了同一结果；"
+      ]
+    ],
+    "limit": "结论限于所列 CUDA bf16 与 torch/torchtitan 版本；单卡数值仅测 8 专家×8192 行、256 维输入，EP 数据来自 8×H200 一步检查；长期 loss 影响未定量，fp32/Kahan 累加在编目时仅为建议且未见 PR。"
+  }
+}

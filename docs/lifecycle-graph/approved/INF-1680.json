@@ -1,0 +1,129 @@
+{
+  "id": "INF-1680",
+  "sha256": "cf65261d87207b686c50e813a0a56d999a1d061da705eacb93b1955fca54af69",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1680",
+    "nodes": [
+      [
+        "kernel",
+        "WholeReduceMax 的 mask 写死 64"
+      ],
+      [
+        "kernel",
+        "UbFactorDimy<64 时归约跨两行越界读"
+      ],
+      [
+        "kernel",
+        "尾块 proDimsx=1 时行 max 读出 INT_MAX 级残留"
+      ],
+      [
+        "kernel",
+        "proDimsx=2 时相邻两行 max 被合并"
+      ],
+      [
+        "kernel",
+        "尾块 scale 放大至 3e10 级"
+      ],
+      [
+        "kernel",
+        "outLocal 内 scaleOut 偏移<blockCount*64"
+      ],
+      [
+        "kernel",
+        "Brcb 借道 outLocal 广播时覆写 scaleOut"
+      ],
+      [
+        "kernel",
+        "x[1,320] 的 CopyOut 写出错误值 -3.7462"
+      ],
+      [
+        "kernel",
+        "x[15,64] 的 scaleOut 异常且 y 有147/480项不一致"
+      ],
+      [
+        "kernel",
+        "x[1,320] 的 scaleOut 异常且 y 有55/160项不一致"
+      ],
+      [
+        "gate",
+        "H=64 或小 token 数时比对 scaleOut 并核对 y"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "DynamicQuant 阶段 WholeReduceMax 的 mask 写死 64，当 UbFactorDimy < 64（如 H=64 → 32）时第二阶段归约每个 repeat 跨 2 行读取并越界"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "第二阶段归约每个 repeat 跨 2 行读取并越界：kernel printf 实测（x[15,64]、9 组、尾块 proDimsx=1）行 max 读出 INT_MAX 级垃圾值"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "第二阶段归约每个 repeat 跨 2 行读取并越界：kernel printf 实测（x[15,64]、9 组、尾块 proDimsx=1）行 max 读出 INT_MAX 级垃圾值，最终 scale 为 3e10 级错误值；proDimsx=2 时相邻两行 max 被合并（NPU[2i]=NPU[2i+1]=max(g[2i],g[2i+1])）"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "kernel printf 实测（x[15,64]、9 组、尾块 proDimsx=1）行 max 读出 INT_MAX 级垃圾值，最终 scale 为 3e10 级错误值"
+      ],
+      [
+        4,
+        8,
+        "表现",
+        "original.mechanism",
+        "kernel printf 实测（x[15,64]、9 组、尾块 proDimsx=1）行 max 读出 INT_MAX 级垃圾值，最终 scale 为 3e10 级错误值",
+        "effect.detail",
+        "Atlas A2 + CANN 9.1.0、x=int32[15,64]、9 组、swiglu_mode=3、dynamic：scaleOut 为垃圾值、y 147/480 元素不一致"
+      ],
+      [
+        5,
+        6,
+        "触发",
+        "original.mechanism",
+        "行 scale 广播链路 Brcb(outLocal, scaleOut, blockCount) + Copy 借道 outLocal 中转，而 scaleOut = outLocal[UbSingleOutSize_/4]，当该偏移小于 blockCount*64（如 UbFactorDimx=1、outDimy=160 → 偏移 40 < 64）时 Brcb 写 outLocal[0,64) 直接覆盖 scaleOut 本身"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "Brcb 写 outLocal[0,64) 直接覆盖 scaleOut 本身：实测 x[1,320] 归约正确（行 max=254.069）、scaleOut 计算正确（2.0005）、广播后 Div 除数正确，但 CopyOut 写出的 scale 仍为垃圾（-3.7462）"
+      ],
+      [
+        6,
+        9,
+        "表现",
+        "original.mechanism",
+        "Brcb 写 outLocal[0,64) 直接覆盖 scaleOut 本身：实测 x[1,320] 归约正确（行 max=254.069）、scaleOut 计算正确（2.0005）、广播后 Div 除数正确，但 CopyOut 写出的 scale 仍为垃圾（-3.7462），y 55/160 元素不一致。"
+      ],
+      [
+        8,
+        10,
+        "检测",
+        "mitigation.detect",
+        "groupIndex 非空 + quantMode=dynamic + H=64（UbFactorDimy=32）或小 token 数时比对 scaleOut；看 y 是否有成片不一致。"
+      ],
+      [
+        9,
+        10,
+        "检测",
+        "mitigation.detect",
+        "groupIndex 非空 + quantMode=dynamic + H=64（UbFactorDimy=32）或小 token 数时比对 scaleOut；看 y 是否有成片不一致。"
+      ]
+    ],
+    "limit": "实测环境为 Atlas A2（ascend910b）、CANN 9.1.0，限定于 dequant_swiglu_quant 的 DSK 路径，groupIndexOptional 非空、quantMode=dynamic、int32 多分组。检测以分组动态量化为前提。x[1,320] 例归约、scaleOut 初算及广播后 Div 除数均正确，未证明 y 偏差由错误除数引起。编目时 issue 已关闭，PR #9119 合入未核实，拟将 mask 改为 min(UbFactorDimy,64)，广播改用单条 BroadCast 避开 outLocal 中转。原文记录修改后两用例 ATK 均通过 100%，H=192 回归通过。"
+  }
+}

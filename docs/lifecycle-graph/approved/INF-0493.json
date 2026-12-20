@@ -1,0 +1,94 @@
+{
+  "id": "INF-0493",
+  "sha256": "562927c0f39c909a779ef052a51eb5c7793df761938ccfd5626d76b80c962fdd",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0493",
+    "nodes": [
+      [
+        "kernel",
+        "cuDNN GEMM 计划所需空间超过共享工作区的 32 MiB"
+      ],
+      [
+        "runtime",
+        "graph 捕获中途 resize_ 释放旧存储并搬址"
+      ],
+      [
+        "runtime",
+        "已入队 launch 与此前捕获的 graph 仍解引用旧地址"
+      ],
+      [
+        "runtime",
+        "缓存分配器立即将旧地址复用给无关张量"
+      ],
+      [
+        "kernel",
+        "GEMM 读取陈旧工作区内容并静默算错"
+      ],
+      [
+        "runtime",
+        "持续负载下数分钟内崩溃或挂起"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "每条 cuDNN GEMM execute 路径在执行计划要求更大空间时对共享 32 MiB workspace 调 `tensor.resize_()`——`resize_()` 释放旧 storage 并把 buffer 搬到新地址",
+        "original.mechanism",
+        "一个 cuDNN FP8 plan 比 32 MiB 多要 256 字节、增长发生在 9 张 piecewise graph 已捕获 8 张的中途"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "`resize_()` 释放旧 storage 并把 buffer 搬到新地址；已入队的 launch 与**此前捕获的 CUDA graph** 仍解引用旧地址"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "`resize_()` 释放旧 storage 并把 buffer 搬到新地址；已入队的 launch 与**此前捕获的 CUDA graph** 仍解引用旧地址，caching allocator 立即将旧地址复用给无关张量。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "已入队的 launch 与**此前捕获的 CUDA graph** 仍解引用旧地址，caching allocator 立即将旧地址复用给无关张量。",
+        "original.behavior",
+        "此前为静默错误计算（stale workspace 内容参与 GEMM）"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "旧地址被 allocator 复用，GEMM 先静默读到陈旧内容",
+        "original.behavior",
+        "此前为静默错误计算（stale workspace 内容参与 GEMM）"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.mechanism",
+        "已入队的 launch 与**此前捕获的 CUDA graph** 仍解引用旧地址，caching allocator 立即将旧地址复用给无关张量。",
+        "original.behavior",
+        "sustained 负载下数分钟内 crash（SIGSEGV / GPU coredump）或 wedge"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "旧地址被 allocator 复用，GEMM 先静默读到陈旧内容，sustained 负载下数分钟内 SIGSEGV/GPU coredump 或 wedge。"
+      ]
+    ],
+    "limit": "两类异常的共同前提是旧指针仍被解引用且旧地址已被复用。静默算错先于崩溃或挂起，两者的直接因果未证实。本条仅记录 SM120 NVFP4/FP8 混合精度实测触发，其他配置复现情况未知。编目时 vLLM PR #52553 仍开放，捕获前在预热阶段将工作区预扩容至高水位的方案未证实合入。"
+  }
+}

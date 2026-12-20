@@ -1,0 +1,107 @@
+{
+  "id": "INF-1899",
+  "sha256": "1dde5a8b74f3a5430bb8615558e29348f09367e9685e2cebe47661fe200d5374",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1899",
+    "nodes": [
+      [
+        "batch",
+        "__getitem__ 直接返回 self 持有的未拷贝 dict"
+      ],
+      [
+        "batch",
+        "batch(1) 原地扩展同一 dict 的嵌套层级"
+      ],
+      [
+        "batch",
+        "label.mask 维度随取样逐轮膨胀"
+      ],
+      [
+        "batch",
+        "多线程下前两条标签形状增长不同步"
+      ],
+      [
+        "batch",
+        "下游按固定形状组批时无法组成 batch"
+      ],
+      [
+        "batch",
+        "下游按固定形状组批时静默喂入错形状标签"
+      ],
+      [
+        "gate",
+        "逐条检查嵌套字段维度并对照多进程模式"
+      ],
+      [
+        "batch",
+        "__getitem__ 对返回的 dict 做深拷贝"
+      ],
+      [
+        "runtime",
+        "采用多进程模式在子进程中复制对象"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "GeneratorDataset 的自定义数据源在 __getitem__ 里直接返回绑定在 self 上的 dict（如 self._label = {'mask': np.zeros((1,))}），没有做拷贝。batch 算子对返回的嵌套结构原地扩展，而被扩展的正是用户对象本身持有的同一个 dict",
+        "original.trigger_surface",
+        "GeneratorDataset（random-accessible 自定义数据集）+ __getitem__ 返回自身属性 dict + batch(1)，单线程/多线程（非多进程）"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "于是每取一条样本，同一个 dict 的嵌套层级就再加一层：Tensor(shape=[1]) → [1,1] → [1,1,1] …，5 条样本后 label.mask 的形状变成 [1,1,1,1,1,1]。"
+      ],
+      [
+        1,
+        3,
+        "表现",
+        "original.mechanism",
+        "num_parallel_workers=4、python_multiprocessing=False 的多线程模式同样失败（前两条 [1,1]、[1,1,1,1,1] 还出现不同步）"
+      ],
+      [
+        2,
+        4,
+        "可能",
+        "original.behavior",
+        "下游按固定 shape 组 batch 的模型会因此组不出 batch 或静默喂进错形状的标签。"
+      ],
+      [
+        2,
+        5,
+        "可能",
+        "original.behavior",
+        "下游按固定 shape 组 batch 的模型会因此组不出 batch 或静默喂进错形状的标签。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "逐条打印 batch 后嵌套字段的 shape，若维度数随迭代次数递增即命中；与多进程模式对比可快速确认"
+      ],
+      [
+        0,
+        7,
+        "规避",
+        "mitigation.fix",
+        "issue 给出的规避是在 __getitem__ 中对返回的 dict 做 copy.deepcopy，隔离自定义数据集数据与框架数据；"
+      ],
+      [
+        1,
+        8,
+        "规避",
+        "original.mechanism",
+        "多进程模式成功，因为在子进程里对象被复制。"
+      ]
+    ],
+    "limit": "仅记录 MindSpore 2.x 的 GeneratorDataset + batch(1)，单线程及 num_parallel_workers=4、python_multiprocessing=False 的多线程均复现。5 条样本中 label.mask 从初始 [1] 膨胀至 [1,1,1,1,1,1]，data 字段正常。多进程或 deepcopy 后正常，未报告下游模型实测结果。编目时 issue 已关闭，关闭原因未核实，框架侧未见修复。"
+  }
+}

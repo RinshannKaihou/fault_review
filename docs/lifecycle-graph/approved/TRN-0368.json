@@ -1,0 +1,98 @@
+{
+  "id": "TRN-0368",
+  "sha256": "73423f69bf2ce33b5166e2e0285d9dc4578c51ce7757af8fb78783e616ad4bc3",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0368",
+    "nodes": [
+      [
+        "kernel",
+        "BCE 反向的 target 或 weight 小于 self 且需广播"
+      ],
+      [
+        "kernel",
+        "aclnn 层 CheckShape 只校验可广播性而未展开输入"
+      ],
+      [
+        "kernel",
+        "TBE 仅广播 grad_output，未广播 target 和 weight"
+      ],
+      [
+        "kernel",
+        "按 self 元素数越界读取相邻显存"
+      ],
+      [
+        "grad",
+        "BCE 反向返回成功但梯度有 4/8~7/8 元素错误"
+      ],
+      [
+        "grad",
+        "同一输入换显存布局后梯度结果改变"
+      ],
+      [
+        "gate",
+        "训练前用小张量 CPU 对照反向结果并检查广播形状"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "资料声明 target/weightOptional 可广播到 self",
+        "original.mechanism",
+        "aclnn 层 CheckShape（aclnn_binary_cross_entropy_backward.cpp:143-155）用 OP_CHECK_BROADCAST_AND_INFER_SHAPE 只校验可广播性（不可广播正确 161002）但不把输入 expand 到 self 形状再下发。"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "资料声明 target/weightOptional 可广播到 self，但 opp/built-in/.../ops_legacy/binary_cross_entropy_grad.py 只 tbe.broadcast(grad_output, shape)，val1=tbe.vsub(x,y) 的 y=target 与 vmul(weight,result) 均未广播；"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "aclnn CheckShape 只校验可广播性不 expand，下游 TBE 动态内核只 broadcast grad_output，target/weight 按元素总数读取越界。",
+        "original.mechanism",
+        "形状小的输入按 self 元素数读取读到声明范围外相邻显存。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "下游 TBE 动态内核只 broadcast grad_output，target/weight 按元素总数读取越界。",
+        "original.mechanism",
+        "形状小的输入按 self 元素数读取读到声明范围外相邻显存。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "实测（A2 910B2、CANN 9.2.0-beta.2）：target=[1x4]/[1x1]/[2x1] 或 weight 同构时 rc=0、输出与闭式 out=g*w*(x-t)/(x*(1-x)) 对照 4/8~7/8 元素不符，fp32 最大超容差 1.8e6 倍，fp16/bf16 同错；",
+        "original.behavior",
+        "NPU 上 BCE 反向梯度大部分元素静默错误（超容差可达百万倍量级），且因读相邻显存、同输入换显存布局结果会变；训练不报错但梯度方向错误。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.behavior",
+        "且因读相邻显存、同输入换显存布局结果会变；"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "训练前用小张量 CPU 对照 BCE 反向；检查 target/weight 是否为广播形状。"
+      ]
+    ],
+    "limit": "实测限于 A2 910B2、CANN 9.2.0-beta.2 的 ops_legacy TBE 动态内核路径，aclnn 未展开与内核未补广播共同造成越界。所测形状下 fp32 最大超容差 1.8e6 倍，fp16/bf16 同错。2026-10-31 回访时修复 MR !13119 仍为 open，非 RegBase 路径采用 BroadcastTo 展开后下发，A/B 用例 LD_PRELOAD 验证 A~E 全 PASS，RegBase 门控跳过，未证实合入。"
+  }
+}

@@ -1,0 +1,131 @@
+{
+  "id": "INF-1665",
+  "sha256": "adaeba17b9dcf44d2281409bae29de2122aebad81994ae88429a1d8bfda546b4",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1665",
+    "nodes": [
+      [
+        "kernel",
+        "950PR 上运行 arch35 损失算子内核"
+      ],
+      [
+        "kernel",
+        "三算子 sum/mean 跨核合并用标量 Kahan"
+      ],
+      [
+        "kernel",
+        "p=±inf 时 comp 变 NaN 而 total 仍为 inf"
+      ],
+      [
+        "kernel",
+        "下一分片用受污染的补偿项使 total 变 NaN"
+      ],
+      [
+        "kernel",
+        "多核归约应得 inf 却输出 NaN"
+      ],
+      [
+        "loss",
+        "下游损失值异常"
+      ],
+      [
+        "gate",
+        "含 ±inf 的 sum/mean 归约对比单核与多核结果"
+      ],
+      [
+        "kernel",
+        "MultilabelMarginLoss 的 partials 按核数分配"
+      ],
+      [
+        "kernel",
+        "合并读满 64 车道而越界读到 UB 残留值"
+      ],
+      [
+        "kernel",
+        "残留含 ±inf/NaN 时合并出现 NaN"
+      ],
+      [
+        "kernel",
+        "单核或小核数下约 1/12 概率结果错误"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "硬件 Ascend 950PR（arch35 / DAV_3510），CANN 9.2.0，ops-nn master，涉及 MSELossV2 / PoissonNllLoss / MultilabelMarginLoss 的 arch35 kernel。缺陷一：reduction=sum/mean 的跨核合并用标量 Kahan 补偿求和"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "跨核合并用标量 Kahan 补偿求和 y = p - comp; t = total + y; comp = (t - total) - y; total = t;——当 p=±inf 时 comp = inf - inf = NaN，total 本身还是 inf 但补偿项已被污染"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "当 p=±inf 时 comp = inf - inf = NaN，total 本身还是 inf 但补偿项已被污染，下一分片 y = p - NaN = NaN 使 total 变 NaN"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "下一分片 y = p - NaN = NaN 使 total 变 NaN；单核时循环只跑一次、被污染的 comp 之后不再使用，所以单核不复现，核数 1→2 就是暴露阈值。",
+        "effect.detail",
+        "950PR（arch35）+ CANN 9.2.0：reduction=sum/mean 且输入含 ±inf 时输出 NaN（应 inf），单核不复现、核数 1→2 即暴露"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "输出就变成 NaN 而不是 inf——明明是“和无穷大”却报成“不是数”，下游 loss 直接坏掉"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "sum/mean 归约输入里放 ±inf，与 usedCoreNum=1 的结果对比；单核通过不能当验收（缺陷在核数≥2 才出现）。"
+      ],
+      [
+        0,
+        7,
+        "触发",
+        "original.mechanism",
+        "硬件 Ascend 950PR（arch35 / DAV_3510），CANN 9.2.0，ops-nn master，涉及 MSELossV2 / PoissonNllLoss / MultilabelMarginLoss 的 arch35 kernel。",
+        "original.mechanism",
+        "缺陷二：MultilabelMarginLoss 的 partials 缓冲区仅按 usedCoreNum*wsCoreStride 分配（4 核时 32 float）"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "MultilabelMarginLoss 的 partials 缓冲区仅按 usedCoreNum*wsCoreStride 分配（4 核时 32 float），而合并逻辑一次读满 VL=64 车道，DataCopyPad 只搬入 usedCoreNum 个槽，多出的车道取到 UB 残留值"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "合并逻辑一次读满 VL=64 车道，DataCopyPad 只搬入 usedCoreNum 个槽，多出的车道取到 UB 残留值，残留含 ±inf/NaN 时 inf+(-inf)=NaN 现形"
+      ],
+      [
+        9,
+        10,
+        "表现",
+        "original.mechanism",
+        "多出的车道取到 UB 残留值，残留含 ±inf/NaN 时 inf+(-inf)=NaN 现形，表现为单核/小核数下约 1/12 概率结果错误。"
+      ]
+    ],
+    "limit": "记录环境为 Ascend 950PR、CANN 9.2.0、ops-nn master。MSELossV2、PoissonNllLoss、MultilabelMarginLoss 的 sum/mean 跨核 Kahan 缺陷单核不复现，核数从 1 增至 2 即可暴露。单侧 inf 或两侧异号 inf 应得 inf，同位双 inf 或输入含 nan 应得 nan。partials 越界读仅见于 MultilabelMarginLoss，单核或小核数下也可发生。编目时 issue 已关闭，PR 9662 合入状态未核实。"
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "id": "INF-1701",
+  "sha256": "8debc2a7c9550d02afb5d89e76ac9d3afd1e7d033865c29fd929f15254f52b80",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1701",
+    "nodes": [
+      [
+        "kernel",
+        "Sk>=512 时 AIC+AIV 混合内核四级跨核流水达满深度"
+      ],
+      [
+        "kernel",
+        "Fixpipe 以 SPLIT_M 将 int32 写入 UB"
+      ],
+      [
+        "kernel",
+        "疑似 Fixpipe 与 Cast 交互，UB 状态对向量单元不完全可见"
+      ],
+      [
+        "kernel",
+        "疑似跨核事件等待恢复后 Cast 的 repeat 计数残留"
+      ],
+      [
+        "kernel",
+        "kvSeqLoop>=3 时 AIV Cast 转 float 全 NaN"
+      ],
+      [
+        "forward",
+        "softmax 输入与 attention 输出随之全 NaN"
+      ],
+      [
+        "gate",
+        "按 Sk 分档比对 Cast 输出并用全零输入跳过 Cast 作对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "触发",
+        "original.trigger_surface",
+        "CATLASS_GLOBAL mix kernel（AIC+AIV）+ 4-deep cross-core pipeline + Fixpipe SPLIT_M 写入 UB 的 int32 经 Cast 转 float，Sk>=512",
+        "cause.behavior",
+        "4-deep cross-core pipeline 达满深度后（kvSeqLoop>=3），AIV 侧 Cast<float,int32_t> 转换 Fixpipe（SPLIT_M）写入 UB 的 int32 数据，输出全为 NaN。"
+      ],
+      [
+        1,
+        4,
+        "触发",
+        "cause.behavior",
+        "4-deep cross-core pipeline 达满深度后（kvSeqLoop>=3），AIV 侧 Cast<float,int32_t> 转换 Fixpipe（SPLIT_M）写入 UB 的 int32 数据，输出全为 NaN。"
+      ],
+      [
+        2,
+        4,
+        "可能",
+        "original.mechanism",
+        "推测 Cast Vector 指令在 cross-core mix kernel 下与 Fixpipe 的 SPLIT_M 双目标写入（dualDstCtl=1）存在交互，UB 的 pipeline stage/cache 状态未对 Vector 单元完全可见",
+        "cause.behavior",
+        "AIV 侧 Cast<float,int32_t> 转换 Fixpipe（SPLIT_M）写入 UB 的 int32 数据，输出全为 NaN。"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.mechanism",
+        "或 Cast 的 repeat 计数在 cross-core event 等待恢复后残留状态。",
+        "cause.behavior",
+        "AIV 侧 Cast<float,int32_t> 转换 Fixpipe（SPLIT_M）写入 UB 的 int32 数据，输出全为 NaN。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "Sk>=512（>=4 个）时 Cast 输出全 NaN，softmax 输入与 attention 输出随之全 NaN"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "按 kvSeqLoop 逐档放开（Sk=128/256/512/1024）比对 Cast 输出；用全零输入跳过 Cast 做对照"
+      ]
+    ],
+    "limit": "上述流水与写入条件共同适用。Sk=128/256 通过，Sk>=512 失败；非零 int32 输入经 Cast 写独立 buffer 仍复现，CAST_ROUND 与 CAST_NONE 均 NaN，全零输入跳过 Cast 时全部 shape 通过。两种机制均待证，编目时 issue 已关闭，未见修复或已验证的 PipeBarrier/Fixpipe 规避方案。"
+  }
+}

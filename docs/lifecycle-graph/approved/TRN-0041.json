@@ -1,0 +1,129 @@
+{
+  "id": "TRN-0041",
+  "sha256": "e7f94ab2243a9c5d8dc49e8c572595146f02ad178ad2ac58a0133fda1e6ca600",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0041",
+    "nodes": [
+      [
+        "config",
+        "plain DDP 下开启 liger"
+      ],
+      [
+        "forward",
+        "compute_loss 在未包装模型上前向"
+      ],
+      [
+        "forward",
+        "DDP.forward 从不执行"
+      ],
+      [
+        "grad",
+        "reducer 未准备反向传播"
+      ],
+      [
+        "grad",
+        "reducer hooks 早退且从不归约"
+      ],
+      [
+        "grad",
+        "每个 rank 仅保留本地梯度"
+      ],
+      [
+        "metric",
+        "2×H100 下 25/25 参数梯度跨 rank 不同"
+      ],
+      [
+        "runtime",
+        "N 卡 DDP 退化为 N 个独立单卡跑"
+      ],
+      [
+        "resume",
+        "保存检查点仅为 rank 0 权重"
+      ],
+      [
+        "metric",
+        "无报错或警告且收敛表象正常"
+      ],
+      [
+        "gate",
+        "分布式测试漏检梯度失同步"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "开 liger 时 compute_loss 在未包装模型上前向，仅 ZeRO-3/FSDP 走 redirect；plain DDP 下 DDP.forward 不执行，reducer hooks 早退、从不 all-reduce。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "`compute_loss` 在 **unwrapped model** 上跑 loss，只对 ZeRO-3/FSDP 走 `_forward_redirection`——plain DDP 下两个条件都不成立，`DistributedDataParallel.forward()` 从不执行"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "`DistributedDataParallel.forward()` 从不执行 → `Reducer::prepare_for_backward()` 不被调用"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "`Reducer::prepare_for_backward()` 不被调用 → `expect_autograd_hooks_` 保持 false，reducer 的 autograd hooks 全部早退、**从不 all-reduce**"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "reducer 的 autograd hooks 全部早退、**从不 all-reduce**，每个 rank 保留本地梯度。"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "2×H100 实测：liger 开 → 25/25 参数跨 rank 梯度不同（max_abs_diff 1.265e-01）；liger 关 → 0/25（Qwen3-0.6B 310/310 同结论）。"
+      ],
+      [
+        5,
+        7,
+        "导致",
+        "original.mechanism",
+        "reducer 的 autograd hooks 全部早退、**从不 all-reduce**，每个 rank 保留本地梯度。",
+        "original.behavior",
+        "N-GPU DDP 跑退化成 N 个独立单卡跑（各 `per_device_train_batch_size`）"
+      ],
+      [
+        7,
+        8,
+        "表现",
+        "original.behavior",
+        "N-GPU DDP 跑退化成 N 个独立单卡跑（各 `per_device_train_batch_size`），保存的 ckpt 只是 rank 0 的"
+      ],
+      [
+        7,
+        9,
+        "表现",
+        "original.behavior",
+        "无 error、无 warning——N-GPU DDP 跑退化成 N 个独立单卡跑（各 `per_device_train_batch_size`），保存的 ckpt 只是 rank 0 的；收敛表象正常、有效数据量与多样本语义全部失效。"
+      ],
+      [
+        5,
+        10,
+        "表现",
+        "original.mechanism",
+        "分布式测试 `test_dpo` 参数化 `ddp` 但从不传 `--use_liger_kernel`，且只断言 exit 0——静默失同步恰好骗过。"
+      ]
+    ],
+    "limit": "触发需安装 liger-kernel、开启 `use_liger_kernel=True` 且使用 plain DDP。已知受影响版本包括 v1.10.0–v1.12.0，实测环境为 2×H100。维护者补测显示，DPO 在当时 main 路径直接加 DDP-aware guard 会抛 `NotImplementedError`，迁至 chunked 路径后加同一 guard 实测跨 rank 梯度不同的参数为 0/310，未确认修复合入。KTO 本体可走 redirect，chunked logprob 本身不归约是独立缺口，不能外推 DPO 的验证结果。"
+  }
+}

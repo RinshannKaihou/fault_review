@@ -1,0 +1,159 @@
+{
+  "id": "INF-1634",
+  "sha256": "4894d3f27c0f6a29b4f8943f2ff7eb24b270e138a13dffb301544d91801b4b2f",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1634",
+    "nodes": [
+      [
+        "compiler",
+        "persistent 重写追加 3 个 grid 参数"
+      ],
+      [
+        "runtime",
+        "make_launcher 仅按 signature 打包实参"
+      ],
+      [
+        "compiler",
+        "编译器从二进制参数表删除被折叠实参"
+      ],
+      [
+        "runtime",
+        "launcher 比二进制 ABI 多打包一个实参"
+      ],
+      [
+        "runtime",
+        "折叠实参之后的每个参数前移 4 字节"
+      ],
+      [
+        "kernel",
+        "3 个 grid 参数错位，首个误读为 196"
+      ],
+      [
+        "kernel",
+        "SAM 原地 softmax 外层 trip 从 48 变为 9408"
+      ],
+      [
+        "kernel",
+        "原地 softmax 重复处理 196 倍后收敛到均匀分布"
+      ],
+      [
+        "metric",
+        "注意力概率相对 rms 误差约 52%，逐元素最大差 0.49"
+      ],
+      [
+        "forward",
+        "后续 32 个 encoder 块级联产生 NaN"
+      ],
+      [
+        "gate",
+        "torchbench 判定 fail_accuracy"
+      ],
+      [
+        "metric",
+        "日志未显示参数错位迹象"
+      ],
+      [
+        "gate",
+        "比对 launcher 的 slot 数与二进制实际参数个数"
+      ]
+    ],
+    "edges": [
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "make_launcher 只按 signature 判断是否占位，而编译器把非常量却被 value-fold 的实参从二进制参数表删掉；两表不一致后，被折叠参数之后的每个实参整体前移 4 字节。",
+        "original.mechanism",
+        "二进制 ABI 是 (ptr, xnumel)，launcher 却按 (ptr, xnumel, r0_numel) 打包"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "编译器把被 value-fold 的实参折进 kernel body 并从参数表里删掉，但 signature 里仍留具体类型如 i32，两表因此不一致——二进制 ABI 是 (ptr, xnumel)，launcher 却按 (ptr, xnumel, r0_numel) 打包"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "二进制 ABI 是 (ptr, xnumel)，launcher 却按 (ptr, xnumel, r0_numel) 打包，被折叠实参之后的每个参数整体前移一个 4 字节字。"
+      ],
+      [
+        0,
+        5,
+        "触发",
+        "original.mechanism",
+        "persistent-kernel 重写（AutoBlockifyParallelLoop）在运行期参数之后追加 3 个 grid 参数，正好被挤位：@36 处 launcher 塞 r0_numel=196，二进制读成第一个注入 grid 参数"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "被折叠实参之后的每个参数整体前移一个 4 字节字。",
+        "original.mechanism",
+        "在运行期参数之后追加 3 个 grid 参数，正好被挤位：@36 处 launcher 塞 r0_numel=196，二进制读成第一个注入 grid 参数"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "@36 处 launcher 塞 r0_numel=196，二进制读成第一个注入 grid 参数，外层 trip 变成 g5*g6*g7=196*48*1=9408 而非 48。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "effect.detail",
+        "sam：3 个注入 grid 参数错位，外层 trip 变 196×48×1=9408（应 48），原地 softmax 反复处理收敛到均匀",
+        "original.behavior",
+        "错值来自原地 softmax 被重复处理 196 倍后收敛到均匀分布"
+      ],
+      [
+        7,
+        8,
+        "表现",
+        "original.behavior",
+        "错值来自原地 softmax 被重复处理 196 倍后收敛到均匀分布",
+        "original.behavior",
+        "attention probability 的相对 rms 误差约 52%，逐元素最大差 0.49"
+      ],
+      [
+        7,
+        9,
+        "导致",
+        "effect.detail",
+        "原地 softmax 反复处理收敛到均匀，逐元素最大差约 0.49，后续 32 个 encoder 块级联成 NaN"
+      ],
+      [
+        7,
+        10,
+        "表现",
+        "original.behavior",
+        "SAM（ViT-H）在 NPU 上走 torch.compile 后精度崩：attention probability 的相对 rms 误差约 52%，逐元素最大差 0.49，后续 32 个 encoder 块把它级联成 NaN，torchbench 直接 fail_accuracy",
+        "original.behavior",
+        "错值来自原地 softmax 被重复处理 196 倍后收敛到均匀分布"
+      ],
+      [
+        4,
+        11,
+        "表现",
+        "original.behavior",
+        "从日志里看不出任何参数错位的痕迹。"
+      ],
+      [
+        3,
+        12,
+        "检测",
+        "mitigation.detect",
+        "比对 launcher 打包的 slot 数与二进制实际参数个数（hermetic A/B 可直接调 make_launcher 检查是否多出字段）"
+      ]
+    ],
+    "limit": "本例共同前提为 triton_experimental 后端、persistent 重写追加 grid 参数及存在被 value-fold 但未标 constexpr 的实参。launcher 仍打包该实参与编译器删参共同造成错位。trip 从 48 变为 9408 仅见于本条 SAM（ViT-H）原地 softmax 案例，三次运行结果位级一致，同模型 eager 正常。PR #2387 建议归一化 constants 的 1-tuple 键并在两处打包点跳过被折叠下标，编目时仍为 open，未发布。"
+  }
+}

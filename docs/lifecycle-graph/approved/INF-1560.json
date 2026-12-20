@@ -1,0 +1,105 @@
+{
+  "id": "INF-1560",
+  "sha256": "afe10fd3e7b339cdcab393aac957fb78ca140abc32cbaa2771ab05b5a09c40ff",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1560",
+    "nodes": [
+      [
+        "kernel",
+        "三处 MTE3 写 workspace 后未等待完成"
+      ],
+      [
+        "kernel",
+        "Cube matmul 抢先读取 workspace"
+      ],
+      [
+        "kernel",
+        "首次调用抢读新分配的零内存致部分帧为零"
+      ],
+      [
+        "kernel",
+        "后续调用抢读到残留正确数据时竞态被掩盖"
+      ],
+      [
+        "gate",
+        "单跑能过而批跑偶现失败且失败用例轮换"
+      ],
+      [
+        "gate",
+        "每轮换输入批跑，检查失败用例轮换及零帧"
+      ],
+      [
+        "gate",
+        "逐次调用并与 CPU 参考比 max_diff"
+      ],
+      [
+        "kernel",
+        "三处写后读前插入 MTE3_S 的 SetFlag/WaitFlag"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "cause.behavior",
+        "StftPlanMul 与 SplitWindows 经 MTE3 把 plan×window、splitWindow 写入 workspace 后未等写完成，Cube matmul 立即读取",
+        "original.mechanism",
+        "MTE3（UB→GM 异步拷贝，Vector 流水线）与 Cube matmul（读 GM）之间的流水线竞态，三处同款"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "首次调用时 workspace 是新分配内存（内容为 0），matmul 抢先读到未写入数据 → 输出帧为 0"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "后续调用 workspace 残留上次正确数据，竞态被掩盖，因此表现为偶现、单跑与批跑不同。"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.behavior",
+        "STFT 在 Ascend950 上批跑精度测试时偶现失败，同一批里失败的用例还每次不一样：单跑能过、批跑挂；把 NPU 输出和 CPU 一比，某些行的尾部帧整段是 0，其它位置数值完全正常。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "后续调用 workspace 残留上次正确数据，竞态被掩盖，因此表现为偶现、单跑与批跑不同。",
+        "effect.detail",
+        "Ascend950PR 上 atk 批跑 5 用例通过率约 60%，失败用例轮换"
+      ],
+      [
+        4,
+        5,
+        "检测",
+        "mitigation.detect",
+        "多轮批跑并每轮换输入，观察失败用例是否轮换、输出中是否出现整帧为 0"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "首次调用/新进程更易命中，逐次调用并与 CPU 参考比 max_diff"
+      ],
+      [
+        0,
+        7,
+        "修复",
+        "mitigation.fix",
+        "三处 workspace 写后、matmul 读前插 HardEvent::MTE3_S 的 SetFlag/WaitFlag；Ascend950PR 实测修复后 10 轮×5 用例 50/50 PASS、25 次逐次调用与 CPU 一致（max_diff<1e-4），合入状态未核实"
+      ]
+    ],
+    "limit": "Ascend950PR 上首次分配 workspace 或新进程首次调用时更易命中，并非必现。修复前批跑 5 用例通过率约 60%。同步方案实测 10 轮×5 用例全过，25 次逐次调用与 CPU 一致（max_diff<1e-4）。编目时 issue 已关闭，合入状态未核实。"
+  }
+}

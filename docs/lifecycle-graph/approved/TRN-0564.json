@@ -1,0 +1,155 @@
+{
+  "id": "TRN-0564",
+  "sha256": "c1eb2d4c49e347767562d644af5d3fede50b6e1c7e4a4e635fef83e7ef5bfadb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0564",
+    "nodes": [
+      [
+        "config",
+        "Ascend 950 上 BN3D 训练归约使用 FP16"
+      ],
+      [
+        "kernel",
+        "短行 N≤64、R0=1 时直接累加无补偿"
+      ],
+      [
+        "kernel",
+        "跨核相消时分核仅传 FP32 部分和丢失补偿量"
+      ],
+      [
+        "kernel",
+        "BN3DTrainingReduce 求和或平方和精度损失"
+      ],
+      [
+        "gate",
+        "短行 53×5 固定输入超三方 L1 RMSE 比值门槛"
+      ],
+      [
+        "metric",
+        "相消求和 NPU=-1、CPU/GPU=-0.998046875"
+      ],
+      [
+        "forward",
+        "BN 归一化使用失准的均值和方差"
+      ],
+      [
+        "loss",
+        "训练 loss 无报错但偏离参考"
+      ],
+      [
+        "gate",
+        "FP16 正负对称相消输入对拍 GPU"
+      ],
+      [
+        "gate",
+        "短行 N∈[53,64] 做 RMSE 比值回归"
+      ],
+      [
+        "kernel",
+        "短行复用 TwoSum 补偿路径"
+      ],
+      [
+        "kernel",
+        "分核用 K=8 平方和双链并传主值和补偿量至根核"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "CANN BN3DTrainingReduce + FP16 + Ascend 950 + 短行(N≤64,R0=1)或跨核相消输入",
+        "cause.behavior",
+        "FP16 短行（N≤64、R0=1）直接累加无补偿"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "cause.behavior",
+        "分核路径只传 FP32 部分和、补偿量在根核合并前丢失——跨核相消输入下求和/平方和精度塌陷",
+        "original.trigger_surface",
+        "CANN BN3DTrainingReduce + FP16 + Ascend 950 + 短行(N≤64,R0=1)或跨核相消输入"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "BN3DTrainingReduce 在 Ascend 950 上的 FP16 短行平方和与分核归约精度损失。短行分支 N≤64、R0=1 时直接累加，53×5 固定输入稳定超三方 L1 RMSE 比值门槛"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "分核路径只传 FP32 部分和、补偿量在根核合并前丢失——跨核相消输入下求和/平方和精度塌陷"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "短行分支 N≤64、R0=1 时直接累加，53×5 固定输入稳定超三方 L1 RMSE 比值门槛"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.mechanism",
+        "分核路径只传 FP32 部分和，补偿量在根核合并前丢失，同 shape 相消输入（[2,1,4682181,2]，前 65536 元素 1、中段 -1、首元 2^-9）NPU=-1、CPU/GPU=-0.998046875。"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "original.mechanism",
+        "BN3DTrainingReduce 是视觉 BN3D 训练归约算子，训练侧统计量（mean/var）直接受害。",
+        "original.behavior",
+        "短行（每核元素 ≤64）与跨核相消输入（正负对称、和接近 0）的均值/方差统计量精度显著差于 GPU（RMSE 比值超判据 2~3 倍，相消求和差 2e-3 量级）；BN 归一化用错统计量"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "BN 归一化用错统计量，训练 loss 无报错但数值偏离参考，FP32/BF16 正常。"
+      ],
+      [
+        2,
+        8,
+        "检测",
+        "mitigation.detect",
+        "FP16 相消输入（±1 对称）对拍 GPU"
+      ],
+      [
+        1,
+        9,
+        "检测",
+        "mitigation.detect",
+        "短行 N∈[53,64] RMSE 比值回归"
+      ],
+      [
+        1,
+        10,
+        "修复",
+        "mitigation.fix",
+        "merged：短行复用 TwoSum 补偿、分核 K=8 双链并传主值+补偿量",
+        "original.mechanism",
+        "修复：短行复用 TwoSum 补偿路径、分核 K=8 平方和双链、每核主值+补偿量一起传根核"
+      ],
+      [
+        2,
+        11,
+        "修复",
+        "mitigation.fix",
+        "merged：短行复用 TwoSum 补偿、分核 K=8 双链并传主值+补偿量",
+        "original.mechanism",
+        "修复：短行复用 TwoSum 补偿路径、分核 K=8 平方和双链、每核主值+补偿量一起传根核"
+      ]
+    ],
+    "limit": "本条记录的异常限于 Ascend 950 FP16 短行或跨核相消路径，FP32/BF16 正常。仓内 Golden 平方和另有独立参考累加误差。编目时修复 MR 已合入，发布版本未核实；扩展 32 条冻结输入 30 PASS/2 FAIL，形状 (1,1,1048575) 和 (1,4,1048575) 的平方和 1 ULP 既有误差基线同错，仍未解决。"
+  }
+}

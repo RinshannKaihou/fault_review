@@ -1,0 +1,122 @@
+{
+  "id": "INF-2674",
+  "sha256": "b7c244f98d496262fa772560bd3c5ceeb5b4205b46bd6ddf1448469baa2b8887",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2674",
+    "nodes": [
+      [
+        "kernel",
+        "输入或输出为非连续行列切片或带偏移视图"
+      ],
+      [
+        "kernel",
+        "忽略真实 stride/offset 按打包偏移读写"
+      ],
+      [
+        "kernel",
+        "误读切片前的 padding 或相邻列"
+      ],
+      [
+        "kernel",
+        "调用无报错但输出出现错值"
+      ],
+      [
+        "kernel",
+        "结果写到切片边界之外"
+      ],
+      [
+        "kv",
+        "vLLM 忽略 head stride 时污染 KV 缓存"
+      ],
+      [
+        "kernel",
+        "部分非 16B 对齐偏移视图触发地址未对齐错误"
+      ],
+      [
+        "runtime",
+        "部分非 16B 对齐偏移视图污染 CUDA 上下文"
+      ],
+      [
+        "metric",
+        "sglang moe_sum 用 canary 检出切片外改写"
+      ],
+      [
+        "kernel",
+        "改用连续拷贝后同一调用结果正确"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "输入或输出是列切片、行切片、带 storage_offset 的视图，或非 16B 对齐的 offset 视图；连续张量不触发。",
+        "cause.behavior",
+        "这些 CUDA/Triton kernel 直接用 data_ptr 和打包偏移，不检查 is_contiguous 也不读取真实 stride/offset；非连续切片被按连续布局读写。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "当调用方传入 base[:, :128]、base[::2, :] 这类列/行切片或带非零 offset 的视图时，kernel 会把切片前的 padding 或相邻列当成数据读入"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "kernel 启动时直接取 input.data_ptr()/output.data_ptr() 并按「连续、打包」的偏移公式读写，既不检查 is_contiguous()，也不读取 tensor.stride()/storage_offset()。",
+        "original.behavior",
+        "把非连续的列切片（如 base[:, :128]）或带 offset 的视图直接传给这些自定义 kernel 时，调用成功、无报错，但输出与连续拷贝的结果差得很远"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.mechanism",
+        "kernel 会把切片前的 padding 或相邻列当成数据读入，并把结果写到切片边界之外。"
+      ],
+      [
+        1,
+        5,
+        "导致",
+        "original.mechanism",
+        "涉及 vLLM 的 reshape_and_cache(_flash)（忽略 head stride、污染 KV cache）"
+      ],
+      [
+        0,
+        6,
+        "触发",
+        "original.behavior",
+        "部分非 16B 对齐的 offset 视图直接触发 CUDA misaligned address 并污染 context。"
+      ],
+      [
+        0,
+        7,
+        "触发",
+        "original.behavior",
+        "部分非 16B 对齐的 offset 视图直接触发 CUDA misaligned address 并污染 context。"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "original.behavior",
+        "sglang moe_sum 的 canary 检测到输出切片外被改写（max_abs_diff 102.188）"
+      ],
+      [
+        1,
+        9,
+        "规避",
+        "original.behavior",
+        "把非连续的列切片（如 base[:, :128]）或带 offset 的视图直接传给这些自定义 kernel 时，调用成功、无报错，但输出与连续拷贝的结果差得很远",
+        "original.behavior",
+        "连续拷贝后同一调用全部正确。"
+      ]
+    ],
+    "limit": "连续张量不触发。本条汇总四个推理栈的多个自定义 kernel，未逐一给出完整复现环境与受影响形状，错值幅度、越界写及地址错误不能外推到全部算子。按真实 stride 索引或在入口用 TORCH_CHECK 拒绝非连续或未对齐输入仅为修复方向，编目时合入未核实。"
+  }
+}

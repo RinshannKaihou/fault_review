@@ -1,0 +1,142 @@
+{
+  "id": "TRN-0708",
+  "sha256": "d11c69655d830b3a8db8369d5f5cbd1bfdb5990ef6aaf57c2a643dcae36792b1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0708",
+    "nodes": [
+      [
+        "forward",
+        "lm_head 单独计算 logits"
+      ],
+      [
+        "forward",
+        "CUDA graph 回放中 norm 无 FSDP hook"
+      ],
+      [
+        "runtime",
+        "lm_head/norm 组步间停留 FORWARD 态"
+      ],
+      [
+        "sync",
+        "流式设备填充的 LoRA adapter-only 权重加载"
+      ],
+      [
+        "runtime",
+        "加载时预取流的 all-gather 不等待当前流填充分片"
+      ],
+      [
+        "sync",
+        "lm_head/norm 从未初始化分片聚合权重"
+      ],
+      [
+        "rollout",
+        "后续每个 rollout 输出全垃圾"
+      ],
+      [
+        "reward",
+        "rollout 奖励降至 0"
+      ],
+      [
+        "metric",
+        "训练端与生成端 logprob 差为 -0.96"
+      ],
+      [
+        "sync",
+        "小规模验证中 lm_head/norm 在多次加载间漂移"
+      ],
+      [
+        "metric",
+        "每次同步后监控生成端与训练端对数概率差（阈值远小于 1）"
+      ],
+      [
+        "gate",
+        "加载后抽查 lm_head/norm 与训练端权重一致性"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "generator 用 lm_head 单独算 logits、norm 在 CUDA graph replay 内跑（无 FSDP hook），[norm,lm_head]（或 tied [tok_embeddings,norm,lm_head]）组在步间停留 FORWARD 态。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "generator 用 lm_head 单独算 logits、norm 在 CUDA graph replay 内跑（无 FSDP hook），[norm,lm_head]（或 tied [tok_embeddings,norm,lm_head]）组在步间停留 FORWARD 态。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "FORWARD 态下 unshard() 的 all-gather 在 FSDP prefetch stream 执行，仅在 root pre-forward（FSDPCommContext.get_all_gather_streams）等当前流——不等 load 排在当前流上的填充分片设备工作。"
+      ],
+      [
+        3,
+        5,
+        "触发",
+        "original.mechanism",
+        "流式设备填充的 LoRA adapter-only load（#5844，冻结参数拷回重分配分片）触发：Muse Spark 816B（generator DP4×TP4×EP16、Dist-MoE、FULL CUDA graphs）第三次权重同步起 lm_head/norm 从未初始化分片 gather"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "FORWARD 态下 unshard() 的 all-gather 在 FSDP prefetch stream 执行，仅在 root pre-forward（FSDPCommContext.get_all_gather_streams）等当前流——不等 load 排在当前流上的填充分片设备工作。",
+        "original.mechanism",
+        "流式设备填充的 LoRA adapter-only load（#5844，冻结参数拷回重分配分片）触发：Muse Spark 816B（generator DP4×TP4×EP16、Dist-MoE、FULL CUDA graphs）第三次权重同步起 lm_head/norm 从未初始化分片 gather"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "第三次及以后的权重同步把 lm_head/norm 从未初始化的分片 gather 出来——后续每个 rollout 输出全垃圾"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.behavior",
+        "后续每个 rollout 输出全垃圾（reward 掉到 0、trainer/generator logprob 差 -0.96），无崩溃无报错"
+      ],
+      [
+        5,
+        8,
+        "表现",
+        "original.behavior",
+        "第三次及以后的权重同步把 lm_head/norm 从未初始化的分片 gather 出来——后续每个 rollout 输出全垃圾（reward 掉到 0、trainer/generator logprob 差 -0.96）"
+      ],
+      [
+        3,
+        9,
+        "表现",
+        "original.trigger_surface",
+        "流式设备填充的权重 load（LoRA adapter-only）+ FULL CUDA graphs",
+        "original.behavior",
+        "小规模验证中 lm_head/norm 在多次 load 间被观察到漂移。"
+      ],
+      [
+        8,
+        10,
+        "检测",
+        "mitigation.detect",
+        "每次权重同步后对 generator/trainer logprob 差监控（阈值远小于 1）"
+      ],
+      [
+        5,
+        11,
+        "检测",
+        "mitigation.detect",
+        "load 后抽查 lm_head/norm 与 trainer 权重一致"
+      ]
+    ],
+    "limit": "两个前向条件共同作用于 FSDP 分片组（含 tied 组）。已确认 FULL CUDA graphs 下流式设备填充的 LoRA adapter-only load 触发竞态，编目时阻塞式 fetch 暂无竞态，未排除其他异步填充路径。第三次权重同步起出现异常及 logprob 差 -0.96 均为 Muse Spark 816B（DP4×TP4×EP16、Dist-MoE）的观测结果。编目时修复 PR 仍 open，建议在 reshard 前执行 complete_fsdp_grouped_forward，已有验证结果但未确认合入。"
+  }
+}

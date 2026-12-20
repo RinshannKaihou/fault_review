@@ -1,0 +1,124 @@
+{
+  "id": "INF-2725",
+  "sha256": "3482705a0312834e0868958ed8f98291c00dfa6215b278757694d5b358f11aaf",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2725",
+    "nodes": [
+      [
+        "quant",
+        "类级 scaled_data_ptrs 从不清空"
+      ],
+      [
+        "load",
+        "direct reload 原地覆写未归一化权重且地址不变"
+      ],
+      [
+        "load",
+        "layerwise reload 跳过 Hadamard 模块且地址不变"
+      ],
+      [
+        "load",
+        "同进程重建模型且复用旧 data_ptr"
+      ],
+      [
+        "quant",
+        "data_ptr 命中集合误判已归一化并跳过缩放"
+      ],
+      [
+        "quant",
+        "reload 后权重范数偏大 sqrt(N) 倍"
+      ],
+      [
+        "forward",
+        "前向 Hadamard 少乘 1/sqrt(N)"
+      ],
+      [
+        "metric",
+        "logits 与 warm 基线明显偏离"
+      ],
+      [
+        "output",
+        "输出整体错乱且长生成出现重复或乱码"
+      ],
+      [
+        "runtime",
+        "重新启动进程恢复正常"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "导致",
+        "cause.behavior",
+        "类级 scaled_data_ptrs 以 data_ptr 记录已归一化缓冲且从不清空；reload 原地覆写同地址权重后仍被判已归一化，process_weights_after_loading 跳过 1/sqrt(N) 缩放。"
+      ],
+      [
+        1,
+        4,
+        "触发",
+        "original.mechanism",
+        "direct reload 模式把 checkpoint 里的未归一化 Hadamard 矩阵原地 copy_ 进同一块 partition.data 存储，data_ptr 不变；",
+        "original.mechanism",
+        "重载后再次执行 process_weights_after_loading 时，data_ptr 已命中集合，归一化被跳过，所有变换矩阵保持未缩放。"
+      ],
+      [
+        2,
+        4,
+        "触发",
+        "original.mechanism",
+        "layerwise reload 模式又把 HadamardTransform 放进 SKIP_MODULES，data_ptr 同样不变。重载后再次执行 process_weights_after_loading 时，data_ptr 已命中集合，归一化被跳过，所有变换矩阵保持未缩放。"
+      ],
+      [
+        3,
+        4,
+        "触发",
+        "original.mechanism",
+        "作者还指出同进程释放模型后再实例化、CUDA caching allocator 复用同一地址时，冷启动也会被误判为已归一化。",
+        "original.mechanism",
+        "process_weights_after_loading 只在 data_ptr 不在集合时才执行 partition.data.div_(sqrt(partition.data.size(0)))。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "重载后再次执行 process_weights_after_loading 时，data_ptr 已命中集合，归一化被跳过，所有变换矩阵保持未缩放。",
+        "original.signature",
+        "reload 后 Hadamard partition.data 的范数相对冷启动偏大 sqrt(N) 倍；以 N=16 复现时冷启动 0.25、reload 后 1.0。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "重载后再次执行 process_weights_after_loading 时，data_ptr 已命中集合，归一化被跳过，所有变换矩阵保持未缩放。",
+        "effect.detail",
+        "reload_weights（direct/layerwise）或同进程反复实例化模型且复用同一data_ptr（含CUDA caching allocator复用地址）后，随机Hadamard变换少乘1/sqrt(N)，N=4096偏差64倍；无报错但输出整体错乱，重启恢复。"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.behavior",
+        "但每次前向的 Hadamard 变换少乘 1/sqrt(N)（N=4096 时相当于放大 64 倍）。结果表现为量化模型输出整体错乱、logits 与 warm 基线明显偏离，长生成出现重复或乱码；"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.behavior",
+        "但每次前向的 Hadamard 变换少乘 1/sqrt(N)（N=4096 时相当于放大 64 倍）。结果表现为量化模型输出整体错乱、logits 与 warm 基线明显偏离，长生成出现重复或乱码；"
+      ],
+      [
+        8,
+        9,
+        "规避",
+        "original.behavior",
+        "结果表现为量化模型输出整体错乱、logits 与 warm 基线明显偏离，长生成出现重复或乱码；重新启动进程才能恢复。"
+      ]
+    ],
+    "limit": "限使用 compressed-tensors 随机 Hadamard 变换且旧地址仍在集合中的情形。同进程重建模型须复用同一 data_ptr。实测环境为 vLLM 698c955d、PyTorch 2.14.1+cu126、RTX A6000，其他版本未核实。编目时 issue 为 open，未见修复 PR，按模型实例清空或重建集合、reload 后强制重算归一化均为未核实建议。"
+  }
+}

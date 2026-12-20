@@ -1,0 +1,146 @@
+{
+  "id": "INF-1632",
+  "sha256": "7c3f9e4e6d405a10b18c913e2bb6207a8812e4e15bac82ec1c3cba16ba76c7b6",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1632",
+    "nodes": [
+      [
+        "decode",
+        "只传 top_p、不传 top_k，命中 tiling key 2"
+      ],
+      [
+        "kernel",
+        "漏调 GetUserWorkspace，softMaxGm 绑定偏移 0"
+      ],
+      [
+        "kernel",
+        "数据区与 16MB 系统保留区重叠"
+      ],
+      [
+        "kernel",
+        "软同步时 Phase-1 数据覆盖 SyncAll 的 GM flag"
+      ],
+      [
+        "kernel",
+        "硬同步时写入系统保留区属未定义行为"
+      ],
+      [
+        "kernel",
+        "某个核始终等不到 flag 而挂死"
+      ],
+      [
+        "kernel",
+        "Phase-2 在 Phase-1 写完前读取"
+      ],
+      [
+        "kernel",
+        "生成错误的 top-p 掩码"
+      ],
+      [
+        "decode",
+        "采样分布被静默改变"
+      ],
+      [
+        "output",
+        "回复内容看似正常但有误，服务不报错"
+      ],
+      [
+        "kernel",
+        "打印 softMaxGm 基址，正常为 workspace+16MB"
+      ],
+      [
+        "gate",
+        "固定 seed 和 prompt 比对 top_p 采样输出与参考实现"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "apply_top_k_top_p_custom 的 tiling key 2（只传 top_p、不传 top_k），任意 batch 形状",
+        "original.mechanism",
+        "直接把 workspace 当数据区起点（偏移 0），没有调用 GetUserWorkspace(workspace) 跳过设备 workspace 前段的系统保留区；kernel 入口 apply_top_k_top_p_custom.cpp:38-42 在 key 2 分支原样透传 workSpace"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "kernel 把 softMaxGm 绑到原始 workspace 偏移 0，没调 GetUserWorkspace 跳过 host 预留的 16MB 系统保留区；于是数据区与 SyncAll 读写的系统区地址重叠。",
+        "original.mechanism",
+        "结果 softMaxGm 落在 16MB 系统/软同步保留区，与本应位于偏移 16MB 的用户数据区错位"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "apply_top_p_custom.h:283 的 SyncAll() 在软同步模式下正是靠该保留区的 GM flag 同步各核，于是 Phase-1 写入的 softmax 中间结果与同步 flag 地址重叠。",
+        "effect.detail",
+        "软同步 SoC 上数据覆盖 SyncAll 的 GM flag，表现为挂死或 Phase-2 提前读"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.behavior",
+        "即使硬同步路径不复用该 flag 区，向框架系统保留区写数据本身也是未定义行为。"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.behavior",
+        "在 SyncAll 走 GM flag 的 SoC（A2/A3）上，可能出现某个核永远等不到 flag 而挂死，或 Phase-2 在 Phase-1 没写完就读取"
+      ],
+      [
+        3,
+        6,
+        "可能",
+        "original.behavior",
+        "在 SyncAll 走 GM flag 的 SoC（A2/A3）上，可能出现某个核永远等不到 flag 而挂死，或 Phase-2 在 Phase-1 没写完就读取"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "或 Phase-2 在 Phase-1 没写完就读取，给出错误的 top-p 掩码——采样分布被静默改掉"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.behavior",
+        "给出错误的 top-p 掩码——采样分布被静默改掉，输出内容看着还算正常但已经不对"
+      ],
+      [
+        8,
+        9,
+        "表现",
+        "original.behavior",
+        "采样分布被静默改掉，输出内容看着还算正常但已经不对",
+        "effect.detail",
+        "产出错误的 top-p 掩码与采样分布，服务不报错。"
+      ],
+      [
+        2,
+        10,
+        "检测",
+        "mitigation.detect",
+        "在 kernel 侧打印 softMaxGm 基址，正常应为 workspace+16MB（系统保留区之后）而不是 0"
+      ],
+      [
+        8,
+        11,
+        "检测",
+        "mitigation.detect",
+        "对固定 seed/固定 prompt 比对 top_p 采样输出与参考实现"
+      ]
+    ],
+    "limit": "任意 batch 形状的 tiling key 2 调用均存在布局错位。挂死或提前读是使用 GM flag 的软同步 SoC（A2/A3）上的可能后果，硬同步路径未证实同样后果。编目时 issue open，仅建议内核调用 GetUserWorkspace(workspace) 后再绑定 softMaxGm，host 侧用 GetLibApiWorkSpaceSize() 替代硬编码的 16MB，未核实是否已修复。"
+  }
+}

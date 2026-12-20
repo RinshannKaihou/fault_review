@@ -1,0 +1,118 @@
+{
+  "id": "INF-2112",
+  "sha256": "f2505abe724a2ef9c137f639cb2e07ba514a221faf54bc01afe8191e14037c58",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2112",
+    "nodes": [
+      [
+        "config",
+        "共享专家与 dispatch 不重叠"
+      ],
+      [
+        "forward",
+        "提前释放 gate_out、up_out、activated"
+      ],
+      [
+        "runtime",
+        "reduce-scatter 输出复用已释放的缓冲地址"
+      ],
+      [
+        "kernel",
+        "算子倒数第二步直写邻居输出"
+      ],
+      [
+        "kernel",
+        "因传入持久中间量跳过起始 barrier，输出并非持久"
+      ],
+      [
+        "forward",
+        "共享专家随后读到被覆写或未同步的状态"
+      ],
+      [
+        "forward",
+        "第二次前向起 shared_output 每次出错且错值不同"
+      ],
+      [
+        "metric",
+        "traced 测试中回放与 eager 前向不匹配"
+      ],
+      [
+        "metric",
+        "连续两次 bf16 eager 前向对比 shared_output PCC"
+      ],
+      [
+        "config",
+        "开启共享专家与 dispatch 重叠作对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        5,
+        "触发",
+        "original.mechanism",
+        "overlap 关闭时共享专家紧随其后运行，读到被覆写/未同步状态。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "TtSharedExpert.forward 在跨 4 个 TP 列的 reduce_scatter_minimal_async 之前释放 gate_out、up_out、activated；reduce-scatter 的新输出分配在它们之上（日志显示缓冲地址恰从 gate_out 地址开始）；"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "cause.behavior",
+        "forward 在 reduce_scatter 前释放 gate_out/up_out/activated，新输出分配在其上；算子直写邻居输出且因持久中间量跳过起始 barrier（输出并非持久）；共享专家随后读到覆写状态。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "该算机倒数第二步直接写入每个邻居的输出，且因传入持久中间量而跳过起始 barrier（use_barrier_sem = barrier_semaphore.has_value() && !using_persistent_buffers，但输出并不持久）；3) overlap 关闭时共享专家紧随其后运行，读到被覆写/未同步状态。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "因传入持久中间量而跳过起始 barrier（use_barrier_sem = barrier_semaphore.has_value() && !using_persistent_buffers，但输出并不持久）；3) overlap 关闭时共享专家紧随其后运行，读到被覆写/未同步状态。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "cause.behavior",
+        "算子直写邻居输出且因持久中间量跳过起始 barrier（输出并非持久）；共享专家随后读到覆写状态。",
+        "effect.detail",
+        "第一次前向正确（PCC 0.9996），之后每次 shared_output 错（PCC 0.48~0.87 且逐次不同）；trace replay 与 eager 不匹配。"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.mechanism",
+        "之后每次前向返回错误 shared_output（PCC 0.48~0.87、每次运行不同）；traced 测试表现为 trace replay 与 eager 前向不匹配。"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "同一 eager bf16 前向连跑两次对比 shared_output PCC；第二次起 PCC 掉到 0.48~0.87 即命中；"
+      ],
+      [
+        6,
+        9,
+        "检测",
+        "mitigation.detect",
+        "第二次起 PCC 掉到 0.48~0.87 即命中；开 overlap_shared_expert_with_dispatch 对照。"
+      ]
+    ],
+    "limit": "限于 8x4 Blackhole Galaxy 上的 Kimi K3 MoE 关闭共享专家与 dispatch 重叠时，包括强制关闭重叠的 traced PCC 测试及 PREFILL_OVERLAP_SHARED_EXPERT=0 的 prefill。首次前向正确（PCC 0.9996），纯 bf16 eager 连跑两次即可复现，FP8 与 tracing 非诱因。默认开启重叠的 prefill、Kimi K2.7、GLM 5.3 不受影响。编目时 issue 仍开放，修复待定。"
+  }
+}

@@ -1,0 +1,161 @@
+{
+  "id": "INF-1087",
+  "sha256": "2adf5597137c85c47ec947824f41b1bbdbe4471679ac1edc63dfcc802c338027",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1087",
+    "nodes": [
+      [
+        "config",
+        "hybrid + PP≥2 + MTP + 前缀缓存 + ≥3 并发"
+      ],
+      [
+        "kv",
+        "上下文一次捕获块表与逐步重收集的批次序错配"
+      ],
+      [
+        "runtime",
+        "异步调度下非末 rank 晚 pp_size 步后处理，映射陈旧"
+      ],
+      [
+        "kernel",
+        "align 核按批次行号误读写其他请求块"
+      ],
+      [
+        "runtime",
+        "sm_121 非法访存崩溃"
+      ],
+      [
+        "kernel",
+        "sm_80 越界读落在映射内，静默出错"
+      ],
+      [
+        "kv",
+        "循环状态被毒化且永不恢复"
+      ],
+      [
+        "forward",
+        "logits 出现 NaN"
+      ],
+      [
+        "decode",
+        "采样器确定性输出 token 1023"
+      ],
+      [
+        "output",
+        "sm_80 上 14–33% 请求循环输出与提示无关的 token 1023"
+      ],
+      [
+        "metric",
+        "sm_80 上 acceptance 从 50% 降至 26%"
+      ],
+      [
+        "metric",
+        "sm_80 未发出 NaN 报警"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + hybrid 模型 + PP≥2 + MTP + prefix caching + ≥3 并发（拓扑×spec×负载三重触发；sm_80 静默/sm_121 crash）",
+        "original.mechanism",
+        "context 捕获（`initialize_from_forward_context` 幂等、只捕获一次）与 V2 runner 绑定的**逐步 gathered** `input_block_tables`（batch 序、每步重收集）生命周期错配"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + hybrid 模型 + PP≥2 + MTP + prefix caching + ≥3 并发",
+        "original.mechanism",
+        "异步调度 + PP 下非末 rank 的 postprocess 在 batch 收集之后 `pp_size` 步才运行——其 batch 映射已陈旧。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "MambaSpecDecodeGPUContext 只捕获一次 block table，align kernel 却按每步重收集的 batch 序取行；PP 下非末 rank 晚 pp_size 步后处理，读写别的请求的块"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "align copy kernel 以 `bt_row_idx = batch_idx` 解析行，异步调度 + PP 下非末 rank 的 postprocess 在 batch 收集之后 `pp_size` 步才运行——其 batch 映射已陈旧。",
+        "cause.behavior",
+        "PP 下非末 rank 晚 pp_size 步后处理，读写别的请求的块"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "sm_121 显形为 illegal access（响）、sm_80 越界读落在映射内（静默）。",
+        "effect.detail",
+        "sm_121 表现为 illegal access 崩溃"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.mechanism",
+        "sm_121 显形为 illegal access（响）、sm_80 越界读落在映射内（静默）。",
+        "cause.behavior",
+        "PP 下非末 rank 晚 pp_size 步后处理，读写别的请求的块"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "sm_80 越界读落在映射内（静默）。",
+        "original.mechanism",
+        "错误读写使 recurrent state 被毒化且**永不恢复**（NaN logits → 采样器确定性吐 1023）"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "错误读写使 recurrent state 被毒化且**永不恢复**（NaN logits → 采样器确定性吐 1023）"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "NaN logits → 采样器确定性吐 1023"
+      ],
+      [
+        8,
+        9,
+        "表现",
+        "original.mechanism",
+        "错误读写使 recurrent state 被毒化且**永不恢复**（NaN logits → 采样器确定性吐 1023）",
+        "effect.detail",
+        "14–33% 请求退化为 prompt 无关的常量 token 1023 循环，acceptance 50%→26%；sm_80 静默"
+      ],
+      [
+        5,
+        10,
+        "表现",
+        "original.behavior",
+        "sm_80 **静默常量循环 + acceptance 塌陷**（无 crash、无 NaN 报警，NaN 只存在于 logits 内部被采样器吸收）。",
+        "effect.detail",
+        "14–33% 请求退化为 prompt 无关的常量 token 1023 循环，acceptance 50%→26%；sm_80 静默"
+      ],
+      [
+        7,
+        11,
+        "表现",
+        "original.behavior",
+        "sm_80 **静默常量循环 + acceptance 塌陷**（无 crash、无 NaN 报警，NaN 只存在于 logits 内部被采样器吸收）。"
+      ]
+    ],
+    "limit": "本条复现中 MTP 单独与 PP 单独均未触发，需满足所列组合条件。sm_80 静默且无崩溃，sm_121 非法访存崩溃，未证明状态毒化导致崩溃。编目时检测与修复均待定。"
+  }
+}

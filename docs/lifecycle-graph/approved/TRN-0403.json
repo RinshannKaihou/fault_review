@@ -1,0 +1,148 @@
+{
+  "id": "TRN-0403",
+  "sha256": "e5c5e16e829acecb474c17178b46946fd9e8b0c59999d7cd161de626e26975dc",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0403",
+    "nodes": [
+      [
+        "config",
+        "多模态 GRPO 启用 Liger 和 ZeRO-3"
+      ],
+      [
+        "batch",
+        "同一步混合纯文本和图像样本"
+      ],
+      [
+        "forward",
+        "钩子先在所有 rank 生成嵌入，lambda 却用原始输入再调模型"
+      ],
+      [
+        "forward",
+        "图像 rank 两次进入视觉编码器，文本 rank 只进入一次"
+      ],
+      [
+        "runtime",
+        "文本 rank 已进入下一集合通信，各 rank 通信序列错位"
+      ],
+      [
+        "runtime",
+        "默认超时 18000000 秒下首步静默挂起"
+      ],
+      [
+        "runtime",
+        "超时设为 7200 秒时 watchdog 两小时后中止训练"
+      ],
+      [
+        "metric",
+        "四个 rank 的通信序号相同但张量大小两两分组"
+      ],
+      [
+        "config",
+        "关闭 Liger 内核恢复训练"
+      ],
+      [
+        "metric",
+        "首步后核对各 rank 的视觉编码器调用次数"
+      ],
+      [
+        "metric",
+        "检查 watchdog 的 NumelIn 差异模式"
+      ],
+      [
+        "config",
+        "缩短 ddp_timeout 进行冒烟测试"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "ms-swift GRPO 多模态训练（--use_liger_kernel true + --deepspeed zero3，torch 生态）：GRPOTrainer.compute_loss 的 Liger 路径调 _forward_redirection(model, unwrapped_model, lambda..., **model_inputs)",
+        "cause.behavior",
+        "Liger 前向重定向：hook 先在所有 rank 转好 inputs_embeds，lambda 又用原始 pixel_values 再跑一次，vision encoder 被 rank 间不一致地执行两遍。"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.mechanism",
+        "混合 text/image batch 下：image rank 两次进 vision encoder（NumelIn 442368/NumelOut 1769472=1152x3x2x16x16 patch_embed 权重），text rank（NumelIn 24，小对象 gather）已前进到下一步 collective，各 rank collective 序列错位。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "文本样本经 _get_inputs_embeds_hf 用 dummy 图跑 vision encoder，每个 rank 都跑一遍）；lambda 忽略 hook 产出的 kwargs，compute_liger_loss→_get_last_hidden_state 用原始 model_inputs（仍含 pixel_values）再调内层模型——vision encoder 第二次执行。",
+        "effect.detail",
+        "混合 text/image batch 下 image rank 两次进 vision encoder、text rank 已前进，默认超时下静默挂起"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "image rank 两次进 vision encoder（NumelIn 442368/NumelOut 1769472=1152x3x2x16x16 patch_embed 权重），text rank（NumelIn 24，小对象 gather）已前进到下一步 collective，各 rank collective 序列错位。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "各 rank collective 序列错位。默认 ddp_timeout=18000000s 无限等待静默挂起",
+        "original.behavior",
+        "一个 step 同时含纯文本和图像样本时，第一个训练 step 就卡死不动——不报错、不退出（默认超时约 208 天）"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "各 rank collective 序列错位。默认 ddp_timeout=18000000s 无限等待静默挂起；--ddp_timeout 7200 时 NCCL watchdog 2 小时后 abort（4 rank watchdog 日志 SeqNum=76799 相同、参数大小两两分组）。"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.mechanism",
+        "--ddp_timeout 7200 时 NCCL watchdog 2 小时后 abort（4 rank watchdog 日志 SeqNum=76799 相同、参数大小两两分组）。"
+      ],
+      [
+        5,
+        8,
+        "规避",
+        "original.behavior",
+        "第一个训练 step 就卡死不动——不报错、不退出（默认超时约 208 天），日志停在某个 allgather；设短超时后 2 小时 abort，watchdog 显示不同 rank 卡在同一个 allgather 序号但张量大小不同（一组在搬 vision encoder 权重、另一组已往下走），关掉 use_liger_kernel 立即恢复。"
+      ],
+      [
+        3,
+        9,
+        "检测",
+        "mitigation.detect",
+        "首 step 后 rank 间 vision encoder 调用计数对账"
+      ],
+      [
+        4,
+        10,
+        "检测",
+        "mitigation.detect",
+        "watchdog NumelIn 差异模式识别",
+        "original.mechanism",
+        "image rank 两次进 vision encoder（NumelIn 442368/NumelOut 1769472=1152x3x2x16x16 patch_embed 权重），text rank（NumelIn 24，小对象 gather）已前进到下一步 collective，各 rank collective 序列错位。"
+      ],
+      [
+        4,
+        11,
+        "检测",
+        "mitigation.detect",
+        "小 ddp_timeout 冒烟。",
+        "original.mechanism",
+        "各 rank collective 序列错位。默认 ddp_timeout=18000000s 无限等待静默挂起；--ddp_timeout 7200 时 NCCL watchdog 2 小时后 abort"
+      ]
+    ],
+    "limit": "本条故障以多模态 GRPO 同时启用 Liger 和 ZeRO-3、同一步混合纯文本与图像样本为共同前提。缩短超时仅使通信错位显现，关闭 Liger 是已验证的规避方式。编目记录中 issue 于 2026-10-22 仍开放，无修复 PR。"
+  }
+}

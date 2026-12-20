@@ -1,0 +1,117 @@
+{
+  "id": "INF-2100",
+  "sha256": "5041fa26404177e158b5089e190f3ad9497cab8209e3461fa39dfc5eaa705d95",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2100",
+    "nodes": [
+      [
+        "kernel",
+        "aclnnSinkhorn 传入非连续输出 p"
+      ],
+      [
+        "kernel",
+        "CheckParams 未检查 p 连续性"
+      ],
+      [
+        "kernel",
+        "接口返回 0 且无报错"
+      ],
+      [
+        "kernel",
+        "fp32 cost 分支直接以非连续 p 为内核输出"
+      ],
+      [
+        "kernel",
+        "忽略 p 的 strides 按连续布局写入"
+      ],
+      [
+        "kernel",
+        "按转置视图读取 p 时矩阵内容错位"
+      ],
+      [
+        "kernel",
+        "fp16/bf16 分支经连续临时张量和 ViewCopy 搬运"
+      ],
+      [
+        "kernel",
+        "fp16/bf16 非连续输出 p 内容正确"
+      ],
+      [
+        "gate",
+        "对照连续缓冲并比较两种读法的 L1 误差"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "aclnnSinkhorn 输出参数 p 传非连续 Tensor 时不拒绝、返回 0",
+        "original.mechanism",
+        "CheckParams 只有 CheckNotNull 与 CheckDtypeValid、无 p 连续性检查。"
+      ],
+      [
+        1,
+        2,
+        "表现",
+        "cause.behavior",
+        "CheckParams 对 p 连续性无检查，文档声明不支持却不拒绝。",
+        "original.mechanism",
+        "aclnnSinkhorn 输出参数 p 传非连续 Tensor 时不拒绝、返回 0"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.behavior",
+        "给 aclnnSinkhorn 传转置等非连续的输出张量 p 且 cost 是 fp32：接口返回成功，但结果按连续布局写进了底层存储",
+        "cause.behavior",
+        "fp32 分支把非连续 p 直接当 kernel 输出按连续布局写"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "fp32 分支 l0op::Sinkhorn(costContiguous, tol, p, ...) 直接把非连续 p 当 kernel 输出（kernel 按连续布局写、strides 完全忽略）"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "给 aclnnSinkhorn 传转置等非连续的输出张量 p 且 cost 是 fp32：接口返回成功，但结果按连续布局写进了底层存储，从 p 读出来的矩阵内容错位"
+      ],
+      [
+        0,
+        6,
+        "触发",
+        "original.mechanism",
+        "同样非连续 p 的 fp16/bf16 路径处理正确。",
+        "original.mechanism",
+        "非 fp32 分支先 AllocTensor 连续 pCast 计算再 Cast + l0op::ViewCopy(pOut, p) 按 strides 搬运因此正确"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "非 fp32 分支先 AllocTensor 连续 pCast 计算再 Cast + l0op::ViewCopy(pOut, p) 按 strides 搬运因此正确",
+        "original.behavior",
+        "同样的 p 换 fp16/bf16 输入却正确。"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对输出 p 用转置视图调用并与连续缓冲对照；两读法（尊重/忽略 strides）L1 误差对比定位。",
+        "original.mechanism",
+        "按偏移 A=i*stride0+j*stride1（尊重）与 B=i*C+j（忽略）两种解释从存储读出算 L1，只有 A≈0 为正确、只有 B≈0 为静默错值"
+      ]
+    ],
+    "limit": "文档声明 p 不支持非连续。复现环境为 910B2、CANN 9.2.0、ops-math HEAD 3e45432d，连续 fp32 cost 为 [4,4]，转置 p 的 strides=[1,4]，另有 fp16 同步对照。编目时 issue 仍开放，未见修复 MR；在 CheckParams 拒绝非连续 p 或为 fp32 分支补 ViewCopy 均为待落实建议。"
+  }
+}

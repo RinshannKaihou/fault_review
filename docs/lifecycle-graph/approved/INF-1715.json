@@ -1,0 +1,115 @@
+{
+  "id": "INF-1715",
+  "sha256": "c97b1958b4b4c4a7acc05c599555885e8aca716f6230f6c58a4a747555b03e0c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1715",
+    "nodes": [
+      [
+        "kernel",
+        "CPU op plugin 数学算子接收 float64 入参"
+      ],
+      [
+        "grad",
+        "complex64/complex128 走 Log/Log2/Log10 反向"
+      ],
+      [
+        "kernel",
+        "GetFloatInput 系列将 float64 截为 float32"
+      ],
+      [
+        "grad",
+        "Log/Log2/Log10 复数链式求导未取共轭"
+      ],
+      [
+        "kernel",
+        "数学算子结果仅有 float32 精度且无报错或 NaN"
+      ],
+      [
+        "grad",
+        "复数梯度方向错误且与参考实现不一致"
+      ],
+      [
+        "gate",
+        "按类型对照浮点相对误差或 Log 解析梯度"
+      ],
+      [
+        "kernel",
+        "按存储类型读取后提升并返回 double 或 vector<double>"
+      ],
+      [
+        "grad",
+        "Log/Log2/Log10 复数梯度改用共轭"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "CPU op plugin 后端，float64/double 入参",
+        "cause.behavior",
+        "GetFloatInput 系列接口以 float 为返回类型读取算子浮点入参，float64 输入在接口层就被截断成 float32"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "complex64/complex128 输入走 Log/Log2/Log10 反向",
+        "original.mechanism",
+        "grad_math_ops.cc 里 Log/Log2/Log10 的复数梯度：原实现没有用共轭参与链式求导"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "float64 入参在接口层被截成 float32 再参与计算，double 输入因此拿不到应有的精度。",
+        "original.behavior",
+        "在 CPU op plugin 路径上用 float64 跑数学算子，结果精度只有 float32 水平，和 PyTorch 的 double 结果差得比预期多，但没有报错也没有 NaN"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "原实现没有用共轭参与链式求导，复数输入的反向结果与 PyTorch 不一致。",
+        "original.behavior",
+        "复数 Log/Log2/Log10 做反向时梯度方向不对，训练里表现为这些算子的梯度始终对不上参考实现。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "用 float64 输入跑 op plugin 路径的数学算子，比较 float32 与 float64 结果的相对误差"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "complex 场景直接用 Log 的解析梯度做对照"
+      ],
+      [
+        2,
+        7,
+        "修复",
+        "mitigation.fix",
+        "接口返回类型统一为 double/vector<double>，按实际存储类型读取后提升",
+        "original.mechanism",
+        "修复把返回类型统一成 double，并按实际存储类型读取后提升。"
+      ],
+      [
+        3,
+        8,
+        "修复",
+        "mitigation.fix",
+        "grad_math_ops.cc 抽 IsComplexType，Log/Log2/Log10 复数梯度改用共轭"
+      ]
+    ],
+    "limit": "两条故障链彼此独立。精度异常明确描述于 CPU op plugin 路径，未证实 Ascend、GPU 上有相同表现。编目时 issue 已关闭并载明修复及复数 ST 补充，未给出合入或发布状态。"
+  }
+}

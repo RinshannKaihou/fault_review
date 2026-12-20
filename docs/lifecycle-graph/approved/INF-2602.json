@@ -1,0 +1,67 @@
+{
+  "id": "INF-2602",
+  "sha256": "a7047481df32c03f45055f319a3348e0af277d57a7d043eb8935bd928ca579f1",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "INF-2602",
+    "nodes": [
+      [
+        "config",
+        "fp32 state 且 Dk%16∈1..8"
+      ],
+      [
+        "kernel",
+        "DataCopyPad 留下行内空隙"
+      ],
+      [
+        "kernel",
+        "DataCopy 将含空隙整行读入计算"
+      ],
+      [
+        "kernel",
+        "空隙残留 NaN 时 out 出 NaN"
+      ],
+      [
+        "gate",
+        "initcheck 报未初始化读"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "aclnnRecurrentGatedDeltaRule，state 为 FLOAT32、Dk%16∈1..8（Dk=65 等），T/Nv 任意；Dk=64 或 bf16 state 不触发。",
+        "original.mechanism",
+        "CopyInState 的 DataCopyPad 只写每行 alignKState(72) 个元素，dstStride 直接跳到 alignK_(80)，行内第 72..79 共 8 个 float（32B）从未被写"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "CopyInState 用 DataCopyPad 只写每行 alignKState 个元素，dstStride 跳到更大的 alignK_，行内 32B 对齐空隙从未写，随后整行 DataCopy 进入计算。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "紧接着 DataCopy(stateInUb, stateLocal, alignK_*curSingleV) 把含空隙的整行读进 MatVecMul → ReduceSum。",
+        "effect.detail",
+        "空隙残留 NaN 时零输入 out 出 NaN（200 次 72–77 次）"
+      ],
+      [
+        2,
+        4,
+        "检测",
+        "mitigation.detect",
+        "对 Dk%16≠0 的 fp32 state 用例跑 mssanitizer --tool=initcheck，查看 recurrent_gated_delta_rule_arch22.h:246 是否报未初始化读",
+        "original.mechanism",
+        "用同源 --cce-enable-sanitizer 插桩 kernel 跑 mssanitizer --tool=initcheck 报 uninitialized read of size 2080（=8 float×65 行），栈顶即该行"
+      ]
+    ],
+    "limit": "复现限于 Atlas A2 910B2/CANN 9.3.0，Dk=64 或 bf16 state 不触发；NaN 依赖 UB 残留，有限旧值常被掩掉。编目时 issue open、无修复 PR，修复建议未核实。"
+  }
+}

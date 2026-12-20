@@ -1,0 +1,137 @@
+{
+  "id": "INF-1409",
+  "sha256": "32da522c27d9b33ac47203c2e5ed8d0b5611c8df065fbb7a426775293a78b1d2",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1409",
+    "nodes": [
+      [
+        "input",
+        "fast-prefill 请求准入守卫只检查真值"
+      ],
+      [
+        "input",
+        "completions 请求 echo=true 且 logprobs=0"
+      ],
+      [
+        "input",
+        "chat 请求 echo=true 继承默认 top_logprobs=0"
+      ],
+      [
+        "input",
+        "chat 请求显式设置 prompt_logprobs=0"
+      ],
+      [
+        "input",
+        "合法 prompt_logprobs=0 绕过拒绝"
+      ],
+      [
+        "output",
+        "V2 HTTP 200 各 prompt logprob 静默偏差数十 nat"
+      ],
+      [
+        "output",
+        "评分、蒸馏数据和排序下游收到静默错值"
+      ],
+      [
+        "runtime",
+        "V1 命中兜底断言"
+      ],
+      [
+        "runtime",
+        "V1 EngineCore 崩溃并返回 500"
+      ],
+      [
+        "runtime",
+        "V1 服务 /health 503 全体客户端失去服务"
+      ],
+      [
+        "gate",
+        "同模型双服务器对照 prompt logprob"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "导致",
+        "original.mechanism",
+        "AsyncLLM.add_request（vllm/v1/engine/async_llm.py）以 `params.prompt_logprobs` truthy 判断拒绝；但 prompt_logprobs=0 是合法值（只要该 token 自身 logprob、无备选），为 falsy 直接放行。"
+      ],
+      [
+        1,
+        4,
+        "触发",
+        "original.mechanism",
+        "隐式设置该值的三条路由同样绕过：/v1/completions echo=true+logprobs=0；",
+        "original.trigger_surface",
+        "--kv-sharing-fast-prefill + (prompt_logprobs=0 | completions echo=true+logprobs=0 | chat echo=true)"
+      ],
+      [
+        2,
+        4,
+        "触发",
+        "original.mechanism",
+        "隐式设置该值的三条路由同样绕过：/v1/completions echo=true+logprobs=0；/v1/chat/completions echo=true（top_logprobs 默认 0 被继承为 prompt_logprobs）；"
+      ],
+      [
+        3,
+        4,
+        "触发",
+        "original.mechanism",
+        "隐式设置该值的三条路由同样绕过：/v1/completions echo=true+logprobs=0；/v1/chat/completions echo=true（top_logprobs 默认 0 被继承为 prompt_logprobs）；/v1/chat/completions 显式 prompt_logprobs=0。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "V2 model runner（CUDA 默认）HTTP 200 且每个 prompt logprob 错误（偏离数十 nat，响应无任何标记）",
+        "cause.behavior",
+        "prompt_logprobs=0 合法值绕过，V2 继续输出错误 prompt logprob"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "需要 prompt logprob 质量的下游（评分、蒸馏数据、排序）会拿到静默错值。"
+      ],
+      [
+        4,
+        7,
+        "导致",
+        "original.mechanism",
+        "V1 runner（VLLM_USE_V2_MODEL_RUNNER=0）命中 gpu_model_runner.py 的兜底 `assert not self.num_prompt_logprobs`，EngineCore 死亡、/health 503 全体客户端受害。",
+        "cause.behavior",
+        "prompt_logprobs=0 合法值绕过，V2 继续输出错误 prompt logprob，V1 命中断言崩溃"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "命中 gpu_model_runner.py 的兜底 `assert not self.num_prompt_logprobs`，EngineCore 死亡、/health 503 全体客户端受害。",
+        "original.behavior",
+        "V1 runner 则直接 EngineCore 崩溃 500，整个服务 /health 503 不可用。"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.behavior",
+        "V1 runner 则直接 EngineCore 崩溃 500，整个服务 /health 503 不可用。",
+        "effect.detail",
+        "V1 EngineCore 死亡、所有客户端失去服务"
+      ],
+      [
+        5,
+        10,
+        "检测",
+        "mitigation.detect",
+        "同模型双服务器（带/不带 --kv-sharing-fast-prefill）对照 prompt logprob"
+      ]
+    ],
+    "limit": "记录针对 vLLM 0.31.0 启用 --kv-sharing-fast-prefill 的服务，复现使用 gemma-4-E2B-it 双服务器、48GB 单卡对照。V2 为 CUDA 默认，V1 设置 VLLM_USE_V2_MODEL_RUNNER=0。prompt_logprobs=1 在两个 runner 上均正确返回 400。编目时修复待定。"
+  }
+}

@@ -1,0 +1,109 @@
+{
+  "id": "INF-2606",
+  "sha256": "9d88d523ae657a1370cd8c93db50f535c0463a929e5cc2f212a345495d19500c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2606",
+    "nodes": [
+      [
+        "config",
+        "CANN 9.3/910B4 启用 triton_experimental"
+      ],
+      [
+        "compiler",
+        "int64 豁免仅含 RNG 与 aten.div.*_mode"
+      ],
+      [
+        "compiler",
+        "未豁免 abs 的指针与计算类型同降 int32"
+      ],
+      [
+        "kernel",
+        "超范围 int64 静默截成低 32 位"
+      ],
+      [
+        "kernel",
+        "编译后 abs 将 2^40 算成 0、2^31 算成 -2147483648"
+      ],
+      [
+        "forward",
+        "截断值用作索引时取错值或错位写入"
+      ],
+      [
+        "compiler",
+        "编译过程未给出诊断"
+      ],
+      [
+        "gate",
+        "仅检查能否编译的 smoke 测试漏检"
+      ],
+      [
+        "gate",
+        "大整数用例逐元素对比 eager 与 torch.compile"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "CANN 9.3、Ascend 910B4，torch_npu 2.16.0.dev、TORCHINDUCTOR_NPU_BACKEND=triton_experimental；torch.abs 等不在 _npu_int64_exempt 名单内、且结果需保留超过 int32 范围值的 int64 算子。",
+        "original.mechanism",
+        "其它算子的 fx_node 不在名单内时，kernel 的指针与 compute type 一起被降到 int32。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "豁免判据 _npu_int64_exempt 只覆盖 RNG 类算子与 aten.div.Tensor_mode / aten.div.Scalar_mode（且要求 val.dtype==int64）；其它算子的 fx_node 不在名单内时，kernel 的指针与 compute type 一起被降到 int32。",
+        "cause.behavior",
+        "abs 等结果本身需携带大整数的算子不在名单内，指针与 compute type 一并降到 int32，超出范围的值静默截断。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "其它算子的 fx_node 不在名单内时，kernel 的指针与 compute type 一起被降到 int32。对 torch.abs(int64) 这类结果本身必须携带大整数值的算子，超过 int32 的输入按 32 位读、输出再按 32 位写回，等价于取低 32 位。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "effect.detail",
+        "torch.abs(int64) 在 torch.compile 下：[INT64_MIN, 2^40, 2^31] → [0, 0, -2147483648]，eager/CPU 正确；2^31-1、5、7 正确，规律为取低 32 位，无编译诊断。"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.behavior",
+        "只要数值超过 2^31，编译版本会把它们静默截成低 32 位：2^40 变 0、2^31 变负的 -2147483648，下游按错误索引取值或写入错误位置。"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "effect.detail",
+        "2^31-1、5、7 正确，规律为取低 32 位，无编译诊断。"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "mitigation.detect",
+        "对含 2^31/2^40/INT64_MIN 的 int64 张量分别跑 eager 与 torch.compile，逐元素比较；只做能否编译的 smoke 测试测不出。"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对含 2^31/2^40/INT64_MIN 的 int64 张量分别跑 eager 与 torch.compile，逐元素比较；只做能否编译的 smoke 测试测不出。"
+      ]
+    ],
+    "limit": "仅实测 CANN 9.3、Ascend 910B4、torch_npu 2.16.0.dev 的 triton_experimental 后端下 torch.abs(int64) 的数值差异，样例中可用 int32 表示的值均正确。其他算子与版本未逐项验证，下游错误访问以截断值实际用于索引为前提，未直接复现。编目时 issue open，修复待定。"
+  }
+}

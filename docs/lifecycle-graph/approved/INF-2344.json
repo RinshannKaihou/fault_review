@@ -1,0 +1,129 @@
+{
+  "id": "INF-2344",
+  "sha256": "3aa644fb4f6e544558778152d5cd8c22e5f0b86f825231db3fac441cbcf7b16a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2344",
+    "nodes": [
+      [
+        "schedule",
+        "推测解码批内请求的 decode 长度不齐"
+      ],
+      [
+        "forward",
+        "indexer 打包 q 后仍按 token 序传入权重"
+      ],
+      [
+        "forward",
+        "indexer 按批最大解码长度设置短请求因果界"
+      ],
+      [
+        "kernel",
+        "首个短请求之后的每个 token 读错权重行"
+      ],
+      [
+        "forward",
+        "短请求漏掉含自身位置的末尾 max_decode_len - d_b 个 key"
+      ],
+      [
+        "kernel",
+        "indexer logits 数值错误"
+      ],
+      [
+        "forward",
+        "indexer 选错 top-k KV 行"
+      ],
+      [
+        "forward",
+        "稀疏注意力关注错行"
+      ],
+      [
+        "output",
+        "无任何报错且输出质量下降"
+      ],
+      [
+        "gate",
+        "对照混批与逐请求独立运行的 indexer top-k 行集合"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "ragged 批（某请求 0<decode_len<max_decode_len）时 builder 置 requires_padding=True，indexer 用 pack_seq_triton 打包 q，但两输入不匹配：(1) weights 保持 token 序传 weights[:B*max_decode_len]",
+        "original.mechanism",
+        "缺陷在 host 侧 metadata/输入切片（与 ROCm 版本无关）。"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.behavior",
+        "推测解码（MTP 类）批内请求 draft 长度不齐（有请求比最长者短）时，sparse attention 的 indexer 给每个 draft token 配错的检索权重与因果边界",
+        "original.mechanism",
+        "因果界按 batch 最大值：行 j 得 L_b - max_decode_len + 1 + j，而正确为 L_b - d_b + 1 + j（d_b 为该请求自身 decode 长度）"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "weights 保持 token 序传 weights[:B*max_decode_len]，logits kernel 为打包 q 行 (b,j) 读权重行 b*next_n+j——首个短请求之后的每个 token 拿到别的 token 的权重，尾行来自 prefill token 或 padding"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "因果界按 batch 最大值：行 j 得 L_b - max_decode_len + 1 + j，而正确为 L_b - d_b + 1 + j（d_b 为该请求自身 decode 长度），短请求 token 丢失最后 max_decode_len - d_b 个 key 包括自身位置。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "logits kernel 为打包 q 行 (b,j) 读权重行 b*next_n+j——首个短请求之后的每个 token 拿到别的 token 的权重，尾行来自 prefill token 或 padding",
+        "original.mechanism",
+        "后果：indexer logits 错误 → top-k KV 行选错 → sparse attention 关注错行，无错误信号只有输出质量下降。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "短请求 token 丢失最后 max_decode_len - d_b 个 key 包括自身位置。后果：indexer logits 错误 → top-k KV 行选错"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "后果：indexer logits 错误 → top-k KV 行选错 → sparse attention 关注错行，无错误信号只有输出质量下降。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "indexer logits 错误 → top-k KV 行选错 → sparse attention 关注错行"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.behavior",
+        "选出的 top-k KV 行系统性错误，注意力聚焦错位置，输出质量静默下降。无任何报错；同批请求长度一致（非 ragged）则不触发。"
+      ],
+      [
+        6,
+        9,
+        "检测",
+        "mitigation.detect",
+        "构造含短请求（0<decode_len<max）的 ragged spec-decode 批，对照各请求独立运行的 indexer top-k 行集合。"
+      ]
+    ],
+    "limit": "适用于 native (B, next_n) indexer padded decode 路径，批内有请求满足 0<decode_len<max_decode_len 且 requires_padding=True，等长批不触发。d_b 为请求自身解码长度。缺陷位于 host 侧 metadata 和输入切片，与 ROCm 版本无关；仅记录 MI355X 复现，其他后端未逐一验证。编目时 issue 开放，未见修复 PR，修复待定。"
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "id": "INF-2671",
+  "sha256": "06ed85db9b890235c4d44ecaf6c145aca19bc279a05a61bbadff3651d3185294",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2671",
+    "nodes": [
+      [
+        "config",
+        "TP>1在线FP8启用多线程加载"
+      ],
+      [
+        "load",
+        "按完成顺序产出shard"
+      ],
+      [
+        "quant",
+        "各rank量化层处理顺序错位"
+      ],
+      [
+        "runtime",
+        "all_reduce(MAX)合并无关层的amax"
+      ],
+      [
+        "quant",
+        "量化层weight_scale错误"
+      ],
+      [
+        "quant",
+        "scale随运行漂移且常与他层真实值相同"
+      ],
+      [
+        "quant",
+        "FP8权重整体缩放错误"
+      ],
+      [
+        "output",
+        "同一请求输出随加载变化且无报错"
+      ],
+      [
+        "load",
+        "按文件顺序加载权重"
+      ],
+      [
+        "config",
+        "关闭多线程加载"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM + online per-tensor FP8、TP>1、enable_multithread_load=true（或 shuffle_safetensors_files）；权重按 dim 分片且 amax 需要跨 TP all_reduce 的 per-layer 量化方案。",
+        "original.mechanism",
+        "multi_thread_safetensors_weights_iterator 用 concurrent.futures.as_completed 按 shard 完成顺序 yield"
+      ],
+      [
+        1,
+        2,
+        "可能",
+        "original.mechanism",
+        "按 shard 完成顺序 yield，TP 各 rank 收到的权重顺序可能不同。",
+        "original.behavior",
+        "实测 173/208 个量化层的 rank 处理顺序不同"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "online per-tensor FP8 在 process_weights_after_loading 里对每层执行 amax_for_tp_weight_quant→all_reduce(MAX)；当 rank0 处理某一层、rank1 同时处理另一层时，集合通信把两个无关层的 amax 合并"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "当 rank0 处理某一层、rank1 同时处理另一层时，集合通信把两个无关层的 amax 合并，两层都得到错误 weight_scale，FP8 权重随之错误。",
+        "original.mechanism",
+        "但最终 weight_scale 在多次运行中变成 0.00809/0.00420/0.01423 等，常等于另一层的真实 scale（如 0.007743 是 blocks.8.mlp.fc1 的 scale）。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "CPU 侧 amax/448=0.001944 与 checkpoint 一致，但最终 weight_scale 在多次运行中变成 0.00809/0.00420/0.01423 等，常等于另一层的真实 scale（如 0.007743 是 blocks.8.mlp.fc1 的 scale）。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.behavior",
+        "但部分层拿到的是另一层的 weight_scale，FP8 权重整体缩放错误。"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.behavior",
+        "模型能正常启动、无报错，但部分层拿到的是另一层的 weight_scale，FP8 权重整体缩放错误。表现为同一请求的输出在不同进程/不同次加载之间变化，答案可能仍连贯但数值偏移"
+      ],
+      [
+        7,
+        8,
+        "规避",
+        "original.mechanism",
+        "按文件顺序加载后所有 scale 正确、输出逐位一致。"
+      ],
+      [
+        7,
+        9,
+        "规避",
+        "original.behavior",
+        "表现为同一请求的输出在不同进程/不同次加载之间变化，答案可能仍连贯但数值偏移；实测 173/208 个量化层的 rank 处理顺序不同，weight_scale 在多次运行中漂移，只有按文件顺序加载或关掉多线程才恢复逐位一致。"
+      ]
+    ],
+    "limit": "适用于权重按 dim 分片且逐层 amax 需跨 TP 归约的在线 per-tensor FP8 方案。原文另列 shuffle_safetensors_files 为触发条件，未单独报告其复现结果。173/208 层错位及规避后逐位一致的实测范围为双卡 gfx1201、ROCm 10.1、TP=2、MiniMax-H3-Image。编目时 issue 仍开放，按文件顺序产出 shard 的修复 PR 合入未核实。"
+  }
+}

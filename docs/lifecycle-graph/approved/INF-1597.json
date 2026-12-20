@@ -1,0 +1,93 @@
+{
+  "id": "INF-1597",
+  "sha256": "986604361134ed679a68dedce2c8d2016569b7b802f82b4e552527b6fb16c406",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1597",
+    "nodes": [
+      [
+        "kernel",
+        "probs 非 None、tokens×topk>1 且非零值参与归约"
+      ],
+      [
+        "kernel",
+        "逐槽归约后标量偏移写回疑似跨 token 复用槽位或越槽写"
+      ],
+      [
+        "kernel",
+        "疑似 tmpBufferProbGradFp32 未清零"
+      ],
+      [
+        "kernel",
+        "疑似折半归约对非 2 幂长度多读"
+      ],
+      [
+        "grad",
+        "probsGradOut 唯一非零槽位丢失或错位"
+      ],
+      [
+        "grad",
+        "permutedTokensGradOut 出现大误差"
+      ],
+      [
+        "gate",
+        "检查 probsGradOut 非零槽数量及位置是否符合预期"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "表现",
+        "original.trigger_surface",
+        "probs 非 None + tokens_num×topkNum>1 + 输入含非零值（paddedMode=false、rangeOptional=[0,1)）",
+        "original.mechanism",
+        "按 rangeOptional=[0,1) 语义 probsGradOut 应恰有一个非零槽位，实测该非零项丢失（866 例大值域最大相对误差恰为 1.0）或错位（绝对/相对最大误差出现位置 899 例全不同）"
+      ],
+      [
+        0,
+        5,
+        "表现",
+        "original.trigger_surface",
+        "probs 非 None + tokens_num×topkNum>1 + 输入含非零值（paddedMode=false、rangeOptional=[0,1)）",
+        "original.mechanism",
+        "permutedTokensGradOut 最大相对误差 1061.19，最大绝对误差 659.78。"
+      ],
+      [
+        1,
+        4,
+        "可能",
+        "original.mechanism",
+        "根因假设：op_kernel/moe_token_unpermute_grad_prob_not_none.h:331 对每个槽位无条件调 ReduceSumFunc(tmpBufferProbGradFp32[indicesIndex], ...)，op_kernel/moe_token_unpermute_grad_base.h:124-148 各 hiddensizeLen 分支以标量偏移写单个 fp32",
+        "original.mechanism",
+        "indicesReserveNum/inputReserveNum 保留槽位（上限 256/512），tokens×topk>1 时槽位跨 token 复用/越槽写导致非零项被覆盖或写错位置"
+      ],
+      [
+        2,
+        4,
+        "可能",
+        "mitigation.fix",
+        "三个假设分别指向标量偏移写回、目标 buffer 未清零、折半归约多读",
+        "original.mechanism",
+        "tmpBufferProbGradFp32 未清零（仅 tmpBufferProbGradReduceSumFp32 在 185 行清零）"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "mitigation.fix",
+        "三个假设分别指向标量偏移写回、目标 buffer 未清零、折半归约多读",
+        "original.mechanism",
+        "BinaryAddFunc 的 halfLen=AlignUp(CeilDiv(totalLen,2),32) 对非 2 幂长度多读。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "probs 非 None、tokens×topk>1 且 grad/permutedTokens 非零的用例，检查 probsGradOut 是否恰有一个非零槽位、位置是否与 sortedIndices∩rangeOptional 一致"
+      ]
+    ],
+    "limit": "测试设定为 paddedMode=false、rangeOptional=[0,1)。1000 例执行成功，941 例失败；n=1 的 39 例及全零的 18 例均通过。probs 全零隔离用例中仅 probsGradOut 出错，两种梯度异常无已证实的因果先后。三项根因假设均待验证。编目时 issue 已关闭，正文未附修复 PR，修复状态待定。"
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "id": "INF-1861",
+  "sha256": "9e69c3bb44c3e898f2542fea9952836e4cc1d4227b98257bab5c0584407124a8",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1861",
+    "nodes": [
+      [
+        "kernel",
+        "FRACTAL_NZ mat2 步长[1,K_full]且K_full≠K"
+      ],
+      [
+        "kernel",
+        "GetTransposeAttrValue 仅认 [1,K] 为转置"
+      ],
+      [
+        "kernel",
+        "fp16/bf16 下 NZ 分块对称且乘积校验恒通过"
+      ],
+      [
+        "kernel",
+        "非标准步长默认判非转置且未拒绝"
+      ],
+      [
+        "kernel",
+        "按错误布局创建 NZ 视图并直传内核"
+      ],
+      [
+        "kernel",
+        "矩阵乘结果整片错但量级和形状正常"
+      ],
+      [
+        "gate",
+        "构造非标准步长用例检查接口是否拒绝"
+      ],
+      [
+        "metric",
+        "与参考实现比对矩阵乘结果"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "作者给出的构造：FRACTAL_NZ 4D storage + 2D view viewShape[K,N2]=[32,64]、viewStride[1,K_full]（K_full≠K）。",
+        "original.mechanism",
+        "但代码对其余布局（含 [1,K_full]、K_full≠K）一律 return false 判非转置，没有拒绝路径；"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "GetTransposeAttrValue(L408-421) 判转置的唯一条件是 strides[dim2]==1 && strides[dim1]==viewShape[dim2]（即 [1,K]），",
+        "original.mechanism",
+        "但代码对其余布局（含 [1,K_full]、K_full≠K）一律 return false 判非转置，没有拒绝路径；"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "而 fp16/bf16 下 NZ_K0_VALUE_16=16、NZ_STORAGE_PENULTIMATE_DIM=16、k0=n0=16 完全对称，期望形状转置 [k1,n1,16,16] 与非转置 [n1,k1,16,16] 的元素乘积恒等（K=32、N2=64 时都是 2048），乘积校验对误判恒通过；",
+        "original.mechanism",
+        "BuildMatMulWeightNzGraph(L436-451) 随后由 SetTensorToNZFormat(L281-289) 按错误布局 CreateView 并置 FRACTAL_NZ，ExecMmOpWithBias（matmul_util.cpp L1337/L1373-1381）只核对 view 形状与 dtype，不再复验 storage 真实布局，直传 kernel。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "但代码对其余布局（含 [1,K_full]、K_full≠K）一律 return false 判非转置，没有拒绝路径；",
+        "original.mechanism",
+        "BuildMatMulWeightNzGraph(L436-451) 随后由 SetTensorToNZFormat(L281-289) 按错误布局 CreateView 并置 FRACTAL_NZ，ExecMmOpWithBias（matmul_util.cpp L1337/L1373-1381）只核对 view 形状与 dtype，不再复验 storage 真实布局，直传 kernel。"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.behavior",
+        "接口不会报错，而是把 storage 当成非转置 NZ 布局直接喂给 matmul：算出来的矩阵乘结果整片不对，量级和形状都正常，只有和参考实现对一遍才看得出来。",
+        "original.mechanism",
+        "issue 自述结论来自静态推演（master 69cc541），末尾静默错值需 NPU 实测闭环；"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "用 FRACTAL_NZ storage + 非标准 viewStride（既非 [K,1] 也非 [1,K]）的 mat2 构造用例，看接口是否拒绝；现有 UT 只覆盖标准 stride，无相关用例。"
+      ],
+      [
+        5,
+        7,
+        "检测",
+        "original.behavior",
+        "算出来的矩阵乘结果整片不对，量级和形状都正常，只有和参考实现对一遍才看得出来。"
+      ]
+    ],
+    "limit": "aclnnMatmulWeightNz 在 master 69cc541 上的静态推演，构造为 mat2 view [32,64]、viewStride [1,K_full]（K_full≠K）。布局误判与 fp16/bf16 对称分块下的乘积校验放行共同构成故障条件，标准 stride 或 fp32 不触发。静默错值尚未上板实测，现有 UT 无相关用例。编目时 issue 已关闭但未给 MR，拒绝不可判定的 stride 或补充 K/N 逐维映射校验均为待定建议。"
+  }
+}

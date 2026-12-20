@@ -1,0 +1,87 @@
+{
+  "id": "INF-2741",
+  "sha256": "b0390cc00ea61355c78fdf24a44f677976823372a83820be1c18e0b21531fda8",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2741",
+    "nodes": [
+      [
+        "kernel",
+        "x/residual/weight/out 任一 stride(-1)!=1"
+      ],
+      [
+        "kernel",
+        "Triton RMSNorm 内维按单位步长寻址"
+      ],
+      [
+        "kernel",
+        "被读张量内维步长非1时误读相邻元素"
+      ],
+      [
+        "kernel",
+        "RMSNorm 输出数值错误"
+      ],
+      [
+        "kernel",
+        "写入目标内维步长非1时连续写穿视图"
+      ],
+      [
+        "kernel",
+        "隔列视图间隔哨兵被静默覆盖"
+      ],
+      [
+        "kernel",
+        "改用 .contiguous() 后结果正确"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "flashinfer Triton norm（非 CUDA 路径）、x/residual/weight/out 任一为非连续视图且 stride(-1)!=1；B300 SM103 实测，其他 GPU 未核实。",
+        "original.mechanism",
+        "kernel（flashinfer/triton/kernels/norm.py）沿 hidden 维硬编码单位 stride（+ offsets），对 x、residual、weight 以及 out/x_out 都按连续地址寻址，wrapper 也不校验 stride(-1)==1。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "读侧 tl.load(x_row+offsets) 和 tl.load(w_ptr+offsets) 读到相邻元素而不是按 stride 取值，结果本身也算错。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "读侧 tl.load(x_row+offsets) 和 tl.load(w_ptr+offsets) 读到相邻元素而不是按 stride 取值，结果本身也算错。"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "original.mechanism",
+        "写侧 tl.store(o_row+offsets) 和 tl.store(r_row+offsets) 连续写到 0..n-1，而不是按 o.stride(1)/r.stride(1) 跳步，静默覆盖视图中交错排列的调用方数据（如 out_backing[:,1::2]）"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "写侧 tl.store(o_row+offsets) 和 tl.store(r_row+offsets) 连续写到 0..n-1，而不是按 o.stride(1)/r.stride(1) 跳步，静默覆盖视图中交错排列的调用方数据（如 out_backing[:,1::2]）",
+        "effect.detail",
+        "x/out 为 buf[:,::2]（stride=(128,2)）时结果错且视图间隔哨兵被覆盖，16×64 fp16 最小复现，无报错。"
+      ],
+      [
+        1,
+        6,
+        "规避",
+        "original.behavior",
+        "调用 flashinfer.triton.norm 的 RMSNorm（含 add_residual 变体）时，如果传入的张量是转置、列切片或隔列视图（stride(-1)!=1），函数正常返回、没有异常，但输出的数值是错的，还会把视图间隔里的其他数据覆盖掉。典型表现是归一化后某些通道整体错乱、残差缓冲里别的张量被悄悄改写，后续层输出漂移；调用方改用 .contiguous() 后结果立刻正确。"
+      ]
+    ],
+    "limit": "仅在 B300（SM103）、源码 checkout 0ad3ea0a 上给出 16×64 fp16 最小复现，其他 GPU 未核实。仅只读参数非连续不能据此推断写侧覆盖。FlashInfer 0.7.x 的 CUDA norm 路径不受影响。按 stride(1) 寻址或显式拒绝 stride(-1)!=1 仅为修复方向，编目时未见修复 PR，未核实已发布版本。"
+  }
+}

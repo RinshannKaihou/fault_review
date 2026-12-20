@@ -1,0 +1,116 @@
+{
+  "id": "INF-1535",
+  "sha256": "cf332dfbcecdf5d5daaa3b5781a557ecaada58b9b3fe46a08e8d8a41e153ac4c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1535",
+    "nodes": [
+      [
+        "kernel",
+        "CrossEntropyLoss FP32 部分掩码为 -FLT_MAX"
+      ],
+      [
+        "kernel",
+        "CrossEntropyLoss FP32 整行均为 -FLT_MAX"
+      ],
+      [
+        "kernel",
+        "计算 input−rowMax 后直接进入 Exp"
+      ],
+      [
+        "kernel",
+        "极端哨兵值在指数路径触发 NaN"
+      ],
+      [
+        "loss",
+        "部分掩码时损失和逐 token log-prob 出现 NaN"
+      ],
+      [
+        "kernel",
+        "回代时 rowMax 与小量 logExpSum 相加严重消减"
+      ],
+      [
+        "kernel",
+        "整行 -FLT_MAX 时 log-softmax 数值错误"
+      ],
+      [
+        "loss",
+        "整行 -FLT_MAX 时损失或逐 token log-prob 明显错误"
+      ],
+      [
+        "gate",
+        "两类 -FLT_MAX 输入检查 NaN 或比对 log_softmax 参考"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "CrossEntropyLoss + FP32 logits 含 -FLT_MAX（部分 masked 或整行极端负值）",
+        "original.mechanism",
+        "原实现先计算 input−rowMax 后直接进入 Exp，极端哨兵值在指数路径上触发 NaN"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "原实现先计算 input−rowMax 后直接进入 Exp，极端哨兵值在指数路径上触发 NaN"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "只要某些位置填成 -FLT_MAX（float32 的最小值，常见于 padding/mask 的硬置负无穷），损失和逐 token 的 log-prob 就会冒出 NaN"
+      ],
+      [
+        1,
+        5,
+        "触发",
+        "original.mechanism",
+        "log-prob 又按 logBatchSum=rowMax+log(expSum) 再算 input−logBatchSum，整行均为 -FLT_MAX 时 rowMax 与小量 logExpSum 相加发生严重消减"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "整行均为 -FLT_MAX 时 rowMax 与小量 logExpSum 相加发生严重消减，得到错误的 log-softmax。"
+      ],
+      [
+        1,
+        7,
+        "表现",
+        "original.behavior",
+        "或者整行都是 -FLT_MAX 时给出明显错误的数值",
+        "effect.detail",
+        "CrossEntropyLoss 使用含 -FLT_MAX 的 FP32 logits 时，部分 masked（如 [0,-FLT_MAX,1]）或整行 -FLT_MAX 会使损失/逐 token log-prob 出现 NaN 或明显错误值"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "构造含 torch.finfo(float32).min 的行与整行 -FLT_MAX 的输入，检查输出是否 NaN 或与 log_softmax 参考不符"
+      ],
+      [
+        6,
+        8,
+        "检测",
+        "mitigation.detect",
+        "构造含 torch.finfo(float32).min 的行与整行 -FLT_MAX 的输入，检查输出是否 NaN 或与 log_softmax 参考不符"
+      ],
+      [
+        7,
+        8,
+        "检测",
+        "mitigation.detect",
+        "构造含 torch.finfo(float32).min 的行与整行 -FLT_MAX 的输入，检查输出是否 NaN 或与 log_softmax 参考不符"
+      ]
+    ],
+    "limit": "正常量级 logits 下表现正常，常规值域用例无法发现该问题。编目时 PR !9233 仍为 open，未合入、未发布，拟将 Exp 前稳定化输入下限钳到 -87.0f，将 log-prob 改为 (input−rowMax)−logExpSum，并补充两类极端输入回归用例。仅运行静态等检查，未附数值比对结果，修复效果未验证。"
+  }
+}

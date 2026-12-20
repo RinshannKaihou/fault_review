@@ -1,0 +1,124 @@
+{
+  "id": "INF-1846",
+  "sha256": "7be413a47260579eab2a70ec36159b65879546b59f92d88a9d8d3c653016956c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1846",
+    "nodes": [
+      [
+        "kernel",
+        "融合算子在16个Q头、4个KV头下接入partial RoPE"
+      ],
+      [
+        "compiler",
+        "为前面的 K RMSNorm 另生成设备代码"
+      ],
+      [
+        "kernel",
+        "K 的四个头 RMSNorm 方差全为零"
+      ],
+      [
+        "kernel",
+        "reciprocal_std 变为 1000"
+      ],
+      [
+        "kernel",
+        "K 被放大约一千倍，Q 与 V 正常"
+      ],
+      [
+        "output",
+        "回答明显变差或错乱，token 合法且无 NaN"
+      ],
+      [
+        "gate",
+        "逐 head 对照融合内核与 torch 的 K 方差"
+      ],
+      [
+        "kernel",
+        "用最小复现内核单独跑平方与归约"
+      ],
+      [
+        "config",
+        "改用不触发该 partial RoPE 形状的配置"
+      ],
+      [
+        "kernel",
+        "更换融合算子实现"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "triton_split_qkv_rmsnorm_mrope 融合算子 + partial RoPE（rope_dim<head_size）+ num_kv_heads<num_q_heads 的形状（16/4/256/64）",
+        "original.mechanism",
+        "一旦后面接上 orig_qk = extract_slice(k_normalized, …) 与 roped_k = cat_y*sin + orig_qk*cos 这条 RoPE 计算，编译器就为前面的 K RMSNorm 另生成一套设备代码"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "编译器就为前面的 K RMSNorm 另生成一套设备代码，而那套代码给出的 variance 是 0；",
+        "original.mechanism",
+        "把 K 的 RMSNorm 方差算成 [0,0,0,0]，而同一输入的正确值是 [1.1817, 1.0508, 1.1187, 1.1918]。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "方差为 0 时 reciprocal_std 变成 1/sqrt(1e-6)=1000，"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "reciprocal_std 变成 1/sqrt(0+1e-6)=1000，K 被放大约一千倍。",
+        "original.behavior",
+        "只有 K 被放大约一千倍，Q 与 V 正常，输出仍是合法 token"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "用这套配置推理时回答明显变差或错乱，但服务不报错、没有 NaN、日志也没有异常：只有 K 被放大约一千倍，Q 与 V 正常，输出仍是合法 token，看起来只像“模型变笨了”。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "把融合 kernel 算出的 K variance 与 torch 参考逐 head 比较（该形状应为 1.05–1.19，实测全 0）；"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "或先用正文给出的最小 repro kernel 单独跑平方与归约。",
+        "original.mechanism",
+        "把表达式拆成 squares→square_sums→variances 单独算时数值正确（形状 [4,256]→[4]）"
+      ],
+      [
+        5,
+        8,
+        "规避",
+        "original.behavior",
+        "换成不触发该 partial RoPE 形状的配置或换实现才会恢复。"
+      ],
+      [
+        5,
+        9,
+        "规避",
+        "original.behavior",
+        "换成不触发该 partial RoPE 形状的配置或换实现才会恢复。"
+      ]
+    ],
+    "limit": "报告环境为 Ascend 950PR 上的 Qwen3.5-4B（BF16，vLLM 0.21.0 + vllm-ascend 0.21.0rc1 + triton-ascend 3.2.1），联合形状为 num_q_heads=16、num_kv_heads=4、head_size=256、rope_dim=64（partial RoPE），未证实其他形状也会触发。单独平方归约结果正确，RoPE 公式本身正常。编目时 issue 已关闭，未给修复 PR，修复状态待定。"
+  }
+}

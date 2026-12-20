@@ -1,0 +1,98 @@
+{
+  "id": "INF-1404",
+  "sha256": "34c58779fb8cfb4df33331ed98cad84d5cd5a48d1e19e49502395015dd3b97f9",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1404",
+    "nodes": [
+      [
+        "kernel",
+        "AttentionOp 未设置 Q 和 KV 累计长度指针"
+      ],
+      [
+        "kernel",
+        "选中 grouped MLA 生成核时读取这两个指针"
+      ],
+      [
+        "kernel",
+        "微基准 batch 4/16 内核输出和错误"
+      ],
+      [
+        "runtime",
+        "serving batch 4 CUDA 图捕获报非法地址"
+      ],
+      [
+        "gate",
+        "开启 grouped 后对照 batch>1 的输出和"
+      ],
+      [
+        "gate",
+        "以 CUDA 图捕获失败为检测信号"
+      ],
+      [
+        "kernel",
+        "开启 grouped 且 batch>1 时先用单 CTA 核写入两组累计长度"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "trtllm-gen MLA 生成分支填 TllmGenFmhaRunnerParams 时 seqLensKvPtr=params.cache_seq_lens 但从不设 cumSeqLensQPtr/cumSeqLensKvPtr。",
+        "original.mechanism",
+        "batch 1 正确、batch 4/16 错（输出 sum -209.5/-218.6 vs 期望 -243.7）；传入正确 cumSeqLensQ=[0,T,2T,...] 与 cumSeqLensKv=cache_seq_lens 前缀和后全部 batch 与非 grouped 核一致。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "cause.behavior",
+        "mSelectsGroupedMla=true 选中 grouped MLA 生成核时读取它们",
+        "original.mechanism",
+        "standalone TllmGenFmhaRunner 微基准（Kimi K3 MLA decode 形状+MTP、KV len 64）batch 1 正确、batch 4/16 错（输出 sum -209.5/-218.6 vs 期望 -243.7）"
+      ],
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "trtllm-gen MLA 生成分支填 TllmGenFmhaRunnerParams 时 seqLensKvPtr=params.cache_seq_lens 但从不设 cumSeqLensQPtr/cumSeqLensKvPtr。",
+        "original.mechanism",
+        "serving（Kimi K3+MTP+CUDA graphs）下 batch-4 图捕获在 grouped cubin 加载后即 CUDA_ERROR_ILLEGAL_ADDRESS，batch 5..16 偶然成功。"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "cause.behavior",
+        "mSelectsGroupedMla=true 选中 grouped MLA 生成核时读取它们",
+        "original.mechanism",
+        "serving（Kimi K3+MTP+CUDA graphs）下 batch-4 图捕获在 grouped cubin 加载后即 CUDA_ERROR_ILLEGAL_ADDRESS，batch 5..16 偶然成功。"
+      ],
+      [
+        2,
+        4,
+        "检测",
+        "mitigation.detect",
+        "开启 grouped 选择后对 batch>1 做输出 sum 对照"
+      ],
+      [
+        3,
+        5,
+        "检测",
+        "mitigation.detect",
+        "graph 捕获失败即信号；未评估"
+      ],
+      [
+        0,
+        6,
+        "规避",
+        "mitigation.fix",
+        "报告者验证过的 workaround：grouped 选择开启且 batch>1 时 AttentionOp 先launch 单 CTA 核写 cumSeqLensQ[i]=i*maxSeqLenQ 与 cache_seq_lens 前缀和到捕获前分配的 device buffer，batch 1 跳过"
+      ]
+    ],
+    "limit": "两种故障均以累计长度指针未设置且 grouped 核读取它们为共同前提。默认核不读取，编目时 main 默认路径无症状。微基准 batch 1 正确；仅 serving 的 CUDA 图捕获在 batch 5..16 偶然成功，不能据此判定数值正确。检测方法未评估。规避措施经报告者验证，编目时 issue 仍开放，修复待定。"
+  }
+}

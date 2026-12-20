@@ -1,0 +1,168 @@
+{
+  "id": "INF-1923",
+  "sha256": "4704524c0f931f2884b310a3a7aff24de441292c790e2cfff729b2f37b768e0d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1923",
+    "nodes": [
+      [
+        "config",
+        "8卡PYNATIVE TP4+ulysses CP2+Muon qk_clip"
+      ],
+      [
+        "forward",
+        "对 TP 局部 head 坐标误减全局 TP 基址"
+      ],
+      [
+        "forward",
+        "rank0 切片正确，rank1 负索引回绕碰巧正确"
+      ],
+      [
+        "forward",
+        "rank2/3 越界空切片且 max_logits_val 恒为全零"
+      ],
+      [
+        "metric",
+        "按本地分片全零跳层致各 rank 筛选不一致"
+      ],
+      [
+        "metric",
+        "max-logit dump 在 rank0/1 各4行、rank2~7 为0行"
+      ],
+      [
+        "runtime",
+        "full_tensor() 集合通信参与方不匹配"
+      ],
+      [
+        "runtime",
+        "训练第1步结束后死锁"
+      ],
+      [
+        "runtime",
+        "部分卡 AICore 持续100%，其余空转且无报错"
+      ],
+      [
+        "metric",
+        "对比各 rank 的 max-logit dump 行数与全零层比例"
+      ],
+      [
+        "gate",
+        "断言每个 rank 都有非零 max_logits"
+      ],
+      [
+        "gate",
+        "单卡 tp1 与 tp4 同权重对拍"
+      ],
+      [
+        "config",
+        "改用 tp2"
+      ],
+      [
+        "config",
+        "关闭 qk_clip"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "PYNATIVE_MODE deepseek_v3 训练，tensor_parallel=4 + context_parallel=2（context_parallel_method: ulysses）+ Muon qk_clip_enabled=True 时，训练在第 1 步结束后死锁",
+        "original.mechanism",
+        "_local_head_slice(softmax_val) 实测返回的已经是 TP 局部坐标（get_global_shape 给出的 head 数等于 TP 局部 head 数），代码却当作全局 head 坐标再减 max_logits_val 的全局 TP 基址。"
+      ],
+      [
+        1,
+        2,
+        "表现",
+        "original.mechanism",
+        "代码却当作全局 head 坐标再减 max_logits_val 的全局 TP 基址。rank0 基址 0 → (0,1) 正确；rank1 基址 2 → (-2,-1) 负索引回绕到 0 碰巧正确；"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "_local_head_slice 返回的已是 TP 局部 head 坐标，代码仍减 max_logits_val 的全局 TP 基址；tp4 时 rank2/3 得到越界空切片，本卡 max_logits 恒为全 0",
+        "original.mechanism",
+        "rank2/3 基址 4/6 → 越界空切片，本卡 head 全丢，max_logits_val 恒为全 0。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "本卡 head 全丢，max_logits_val 恒为全 0。随后 GPTModel.get_max_attention_logit() 用 `if mint.sum(mint.abs(local_param)) <= 0: continue` 按本地分片是否全 0 跳过该层，这个筛选在 rank 间不一致"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "实际是部分 rank 的 max_logits 被算成全 0 后跳过 dump，剩下 rank 在 full_tensor() 集合通信里等不到对端。",
+        "original.mechanism",
+        "各 rank 的 max-logit dump 行数为 rank0/1 各 4 行、rank2~7 为 0 行。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "这个筛选在 rank 间不一致，而调用方 MaxLogitsMonitor._dump / TrainingStateMonitor._dump_max_attention_logit 会对入选项调用 param.full_tensor()（集合通信），部分 rank 跳过、部分进入 → 参与方不匹配 → 死锁。"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.mechanism",
+        "调用方 MaxLogitsMonitor._dump / TrainingStateMonitor._dump_max_attention_logit 会对入选项调用 param.full_tensor()（集合通信），部分 rank 跳过、部分进入 → 参与方不匹配 → 死锁。",
+        "original.mechanism",
+        "训练在第 1 步结束后死锁：部分卡 AICore 持续 100%、其余空转，不再前进也不报错。"
+      ],
+      [
+        7,
+        8,
+        "表现",
+        "original.mechanism",
+        "训练在第 1 步结束后死锁：部分卡 AICore 持续 100%、其余空转，不再前进也不报错。"
+      ],
+      [
+        4,
+        9,
+        "检测",
+        "mitigation.detect",
+        "对比各 rank 的 max-logit dump 行数与全 0 层比例，或断言每个 rank 都有非零 max_logits"
+      ],
+      [
+        3,
+        10,
+        "检测",
+        "mitigation.detect",
+        "断言每个 rank 都有非零 max_logits"
+      ],
+      [
+        3,
+        11,
+        "检测",
+        "mitigation.detect",
+        "单卡 tp1 与 tp4 同权重对拍"
+      ],
+      [
+        7,
+        12,
+        "规避",
+        "original.behavior",
+        "换成 tp2 或关掉 qk_clip 就完全正常"
+      ],
+      [
+        7,
+        13,
+        "规避",
+        "original.behavior",
+        "换成 tp2 或关掉 qk_clip 就完全正常"
+      ]
+    ],
+    "limit": "实测为 deepseek_v3、8 卡、8 个注意力头、PYNATIVE、TP4、ulysses CP2 且开启 Muon qk_clip。未给出更高 TP 或 hybrid CP 的复现结果。编目时 issue 已关闭，未附 PR，修复未核实；相邻修复针对从不 rebase，与本条坐标系误用不同。"
+  }
+}

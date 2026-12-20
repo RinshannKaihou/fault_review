@@ -1,0 +1,120 @@
+{
+  "id": "TRN-0838",
+  "sha256": "f18fbc88c6fdc37341a9597a5c023b1864cc347580006477a5a96229528379f4",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0838",
+    "nodes": [
+      [
+        "runtime",
+        "参数卸载调用 offload_to_cpu"
+      ],
+      [
+        "runtime",
+        "非阻塞 D2H 未同步即释放源显存"
+      ],
+      [
+        "runtime",
+        "DMA 完成前快速复用源显存并写入新值"
+      ],
+      [
+        "runtime",
+        "CPU 参数快照被复用值静默污染"
+      ],
+      [
+        "resume",
+        "reload 将坏快照写回 GPU 权重"
+      ],
+      [
+        "loss",
+        "错误权重下 loss 突然异常"
+      ],
+      [
+        "resume",
+        "训练从错误权重继续"
+      ],
+      [
+        "metric",
+        "正常 step 的 loss 曲线未显异常"
+      ],
+      [
+        "metric",
+        "逐元素比对 CPU 快照与 GPU 参数"
+      ],
+      [
+        "runtime",
+        "加 stream.synchronize() 的对照组 0/3 损坏"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Megatron 参数 offload 且 offload_to_cpu 被调用（move_params=True 或自定义 offload/reload 包装）",
+        "cause.behavior",
+        "offload_to_cpu 先发 non_blocking D2H 到 pinned CPU，再立即 resize_(0) 释放源显存，无 event 同步"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "D2H DMA 仍在流上排队时源显存已归还 PyTorch caching allocator，下一次分配复用该段显存即让 DMA 把新内容写进 pinned CPU 快照。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "D2H DMA 仍在流上排队时源显存已归还 PyTorch caching allocator，下一次分配复用该段显存即让 DMA 把新内容写进 pinned CPU 快照。",
+        "original.behavior",
+        "问题只在 offload 后很快发生显存复用时出现，正常 step 的 loss 曲线看不出。"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.behavior",
+        "一旦 reload/恢复把快照写回 GPU，模型权重变成 -999.0 一类的复用内容"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.behavior",
+        "模型权重变成 -999.0 一类的复用内容，loss 突然异常或训练从错误权重继续。"
+      ],
+      [
+        4,
+        6,
+        "可能",
+        "original.behavior",
+        "模型权重变成 -999.0 一类的复用内容，loss 突然异常或训练从错误权重继续。"
+      ],
+      [
+        3,
+        7,
+        "表现",
+        "original.behavior",
+        "问题只在 offload 后很快发生显存复用时出现，正常 step 的 loss 曲线看不出。"
+      ],
+      [
+        3,
+        8,
+        "检测",
+        "mitigation.detect",
+        "offload 前后逐元素比对 CPU 快照与 GPU 参数；D2H 后立刻分配并填充新张量触发显存复用，再 stream.synchronize 回读。"
+      ],
+      [
+        3,
+        9,
+        "规避",
+        "original.mechanism",
+        "队列 GEMM 后 copy + resize_(0) + 分配填充 -999.0，10/10 次 100% 元素被污染为 -999.0，9/10 次在 DMA 完成前读 host 也坏；加 stream.synchronize() 的对照组 0/3 损坏。"
+      ]
+    ],
+    "limit": "快照污染须同时满足提前释放和 DMA 完成前快速复用并覆盖源显存。维护者检查的 stock 训练路径均传 move_params=False，不走该分支。报告者实测限于 A800、CUDA 12.9、torch 2.9.1+cu129，其他版本未核实。编目时尚未发布修复，copy 后 record_event 并等 event 完成再 resize_(0) 仅为维护者建议。"
+  }
+}

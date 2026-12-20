@@ -1,0 +1,102 @@
+{
+  "id": "INF-0248",
+  "sha256": "243dac3c360c118c9a97272702165d48d3e641071f3a88e47e7a3c5cee2331fe",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0248",
+    "nodes": [
+      [
+        "kernel",
+        "ttnn.prod 默认路径对多于数十个 float32 元素求积"
+      ],
+      [
+        "kernel",
+        "输入经 SrcA 仅保留 TF32 10 位尾数"
+      ],
+      [
+        "kernel",
+        "运行积每步从 DEST 折返 SrcA"
+      ],
+      [
+        "kernel",
+        "两路共同使乘积向下偏置"
+      ],
+      [
+        "kernel",
+        "误差按每因子相对率对数累积"
+      ],
+      [
+        "kernel",
+        "长乘积静默坍塌至极小值"
+      ],
+      [
+        "kernel",
+        "(1+2⁻¹⁰) 因子被乘成 1.0"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "tt-metal + `ttnn.prod` + float32 + 多于数十元素（hw_specific：默认路径即触发；bf16 更差但无精度声明）",
+        "cause.behavior",
+        "输入 tile 以 UnpackToSrc 进 SrcA 只保留 TF32 10 位尾数"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "tt-metal + `ttnn.prod` + float32 + 多于数十元素（hw_specific：默认路径即触发；bf16 更差但无精度声明）",
+        "cause.behavior",
+        "运行积每步经 mul_reuse_dest_tiles<DEST_TO_SRCA> 再次穿过 SrcA，fp32 精度只覆盖 DEST 累加器。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "fp32 精度承诺只落在 DEST 累加器标志上，输入侧 unpack 与折返侧 DEST→SrcA 两条路径都不受该标志覆盖",
+        "effect.detail",
+        "float32 输入下乘积按约 10 位尾数形成并向下偏置"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "fp32 精度承诺只落在 DEST 累加器标志上，输入侧 unpack 与折返侧 DEST→SrcA 两条路径都不受该标志覆盖",
+        "effect.detail",
+        "float32 输入下乘积按约 10 位尾数形成并向下偏置"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "float32 输入下乘积按约 10 位尾数形成并向下偏置",
+        "original.mechanism",
+        "误差按每因子 −1.0e-3 相对率对数累积（log(device/exact)/n 实测），4096 元素即到 99%。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "误差按每因子 −1.0e-3 相对率对数累积（log(device/exact)/n 实测），4096 元素即到 99%。",
+        "original.behavior",
+        "无 crash——**长乘积静默坍塌为垃圾**（量级 1 的乘积返回 1e-31 甚至 denormal）"
+      ],
+      [
+        3,
+        6,
+        "表现",
+        "effect.detail",
+        "float32 输入下乘积按约 10 位尾数形成并向下偏置：4096 元素错 99%，72,192 值乘积返回 3.89e-31（真值 98.9），全张量 prod() 返 denormal；(1+2⁻¹⁰) 因子被乘成 1.0。"
+      ]
+    ],
+    "limit": "两条路径的共同前提是 fp32 标志仅覆盖 DEST 累加器。每因子误差与 4096 元素误差 99% 仅对应所列复现，未证明适用于所有输入和硬件。改用 unpack_to_dest 并去除 SrcA 折返仅有报告者在 BH 的验证记录，编目时未证实已合入；下游管线影响未见端到端复现。"
+  }
+}

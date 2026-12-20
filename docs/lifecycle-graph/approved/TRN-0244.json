@@ -1,0 +1,74 @@
+{
+  "id": "TRN-0244",
+  "sha256": "11a5437b0750f096a38d158cbd17408f98e78c8968037b2788d0bf6e1b072a3e",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "TRN-0244",
+    "nodes": [
+      [
+        "config",
+        "FP8 Hopper EP>1 自动选 FlashInfer MoE"
+      ],
+      [
+        "sync",
+        "同形重排使 staging 检测失明"
+      ],
+      [
+        "sync",
+        "canonical 权重写入重排缓冲区"
+      ],
+      [
+        "kernel",
+        "MoE 内核按错误布局读取权重"
+      ],
+      [
+        "rollout",
+        "rollout 分布静默偏离训练侧"
+      ],
+      [
+        "sync",
+        "记录重排标记并强制 staging"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "`main` 上的可达路径：`rollout.quantization=fp8`（block `[128,128]`）+ FlashInfer CUTLASS MoE backend——vLLM 0.24/0.29 在 **Hopper + `expert_parallel_size>1`** 时自动选择该组合",
+        "cause.behavior",
+        "staging 检测用的 shape/dtype 与 is_shuffled 信号对同形同 dtype 的 MoE 重排（如 swap_w13_to_w31）失明"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "这类层 `stage_fp8_params_for_loading` 返回空——refit 时权重同步把 **canonical（ckpt 布局）专家权重直接写进 repacked 后的 live buffer**"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "refit 时权重同步把 **canonical（ckpt 布局）专家权重直接写进 repacked 后的 live buffer**，且 `process_weights_after_loading` 不被重跑：kernel 把新权重当作「已在自己布局里」来读"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "每次 refit 后 rollout 侧 FP8 MoE 专家权重被按**错误布局解释**：名形合法、数值是 canonical 布局写进 repacked 存储，rollout 分布静默偏离训练侧"
+      ],
+      [
+        1,
+        5,
+        "修复",
+        "original.mechanism",
+        "修复（PR #7986，2026-09-22 merge）= `replace_parameter_preserve_subclass` 在 rewrite 可见处记录 `_verl_fp8_repacked`、按记录名强制 staging"
+      ]
+    ],
+    "limit": "端到端 reward/logprob 影响未量化；可达性只论证了 main 上 FP8、Hopper、EP>1 的 FlashInfer CUTLASS 路径，不能外推到 Blackwell、Hopper TP-only 或未进 main 的 TRT-LLM MXFP8 prep。"
+  }
+}

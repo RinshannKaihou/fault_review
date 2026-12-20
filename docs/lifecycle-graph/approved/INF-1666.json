@@ -1,0 +1,94 @@
+{
+  "id": "INF-1666",
+  "sha256": "2a4ae0438220432ed974edd67441062a326bcc4b0838c88aebb1fcce57b65474",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1666",
+    "nodes": [
+      [
+        "kernel",
+        "Ascend addmm 使用 bf16 输入和非精确系数"
+      ],
+      [
+        "kernel",
+        "KBK 按输入 dtype 重建 alpha/beta"
+      ],
+      [
+        "kernel",
+        "非精确 Scalar 在进入 ACLNN 前被舍入成 bf16"
+      ],
+      [
+        "kernel",
+        "PyBoost 保留原始 Scalar"
+      ],
+      [
+        "kernel",
+        "cube_math_type=0 时两路径算子结果不同"
+      ],
+      [
+        "kernel",
+        "系数敏感场景下结果可能偏离参考实现"
+      ],
+      [
+        "gate",
+        "用非精确系数对照 PyBoost 与 KBK 输出"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "Ascend + bf16 输入 + 非精确 alpha/beta 标量；对比 PyBoost 与 KBK（jit_level=O0）两条路径",
+        "original.mechanism",
+        "Ascend mint.addmm 的 ACLNN 适配在两条执行路径上不一致：KBK 路径按输入 Tensor 的 dtype 重建 alpha/beta"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "bf16 输入时非精确 Scalar 在进入 ACLNN 前先被舍入成 bf16，而 PyBoost 保留原始 Scalar"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "KBK 路径按输入 Tensor 的 dtype 重建 alpha/beta，bf16 输入时非精确 Scalar 在进入 ACLNN 前先被舍入成 bf16"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "bf16 输入时非精确 Scalar 在进入 ACLNN 前先被舍入成 bf16，而 PyBoost 保留原始 Scalar，于是 mode 0（cube_math_type=0）下结果不同。",
+        "original.mechanism",
+        "复现：三个 bf16 [[value]] 标量张量取 4.0/-8.0/-5.0，beta=-4.775000095367432 时 PyBoost 输出 62.25、KBK 输出 62.0；beta=0.0 时 81.5 对 81.0。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "bf16 输入时非精确 Scalar 在进入 ACLNN 前先被舍入成 bf16，而 PyBoost 保留原始 Scalar，于是 mode 0（cube_math_type=0）下结果不同。"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.behavior",
+        "只有用 4.775 这类非精确系数才分叉。系数敏感的场景（LoRA 缩放、baddbmm 的 beta 项）会得到与参考实现不同的结果。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "同一 addmm 调用分别走 PyBoost 与 jit(backend=ms_backend, jit_level=O0)，用非精确 alpha/beta（如 -4.775000095367432）比较输出；两者不等即命中"
+      ]
+    ],
+    "limit": "数值偏差限于 Ascend、bf16 输入、非精确 alpha/beta 与 cube_math_type=0 的共同条件，系数均为整数时两路径一致。cube_math_type=4 的广播报错是独立问题。编目时 issue 仍开放，无修复 PR，仅建议两路径统一 alpha/beta 的 dtype 处理，不按输入 Tensor dtype 重建 Scalar。"
+  }
+}

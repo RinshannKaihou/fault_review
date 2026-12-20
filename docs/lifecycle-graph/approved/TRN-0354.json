@@ -1,0 +1,91 @@
+{
+  "id": "TRN-0354",
+  "sha256": "5c5c4fa90d72fb424f997c890b972386652bd94e0b74cd82068f65ff984bbb38",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0354",
+    "nodes": [
+      [
+        "config",
+        "32k LoRA 四卡 CP4 开启 reuse-fp32-param"
+      ],
+      [
+        "optim",
+        "FP32→FP16 转换执行 view/transpose/reshape"
+      ],
+      [
+        "optim",
+        "首个观测到的 NaN 位于 transpose 的 bf16 输入"
+      ],
+      [
+        "loss",
+        "训练开始时 loss 出现 NaN"
+      ],
+      [
+        "metric",
+        "用 msprobe dump 定位首个 NaN 算子"
+      ],
+      [
+        "metric",
+        "对比开关 reuse-fp32-param 时的 loss"
+      ],
+      [
+        "config",
+        "关闭 reuse-fp32-param"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "跑 qwen3-4b 32k LoRA，4 卡 CP=4、ulysses_cp_algo、--reuse-fp32-param、--use-distributed-optimizer、--lora-fusion 组合。",
+        "original.mechanism",
+        "temp = workspace_convert_view.view(-1, 2).transpose(1, 0).reshape(-1).contiguous()，调用链为 adaptor.py:83 step_with_ready_grads → fp32_tensor_convert_to_fp16_tensor，属 reuse-fp32-param 特性的权重格式转换。"
+      ],
+      [
+        1,
+        2,
+        "表现",
+        "original.mechanism",
+        "用 msprobe dump 定位 step0/rank0 的第一个 NaN：Tensor.transpose.589.forward 的输入 shape 为 [7151616, 2]、dtype bf16 且 Max/Min/Mean/Norm 全 NaN",
+        "original.behavior",
+        "dump 出来的第一个 NaN 出现在 fp32 权重转 fp16 的 transpose 上"
+      ],
+      [
+        1,
+        3,
+        "表现",
+        "original.behavior",
+        "qwen3-4b 32k LoRA 四卡 CP4 训练一开始就出现精度溢出（loss 出 NaN）",
+        "original.behavior",
+        "dump 出来的第一个 NaN 出现在 fp32 权重转 fp16 的 transpose 上，说明溢出不是来自模型前向而是优化器侧的权重转换。"
+      ],
+      [
+        2,
+        4,
+        "检测",
+        "mitigation.detect",
+        "msprobe 精度溢出 dump 定位首个 NaN 算子"
+      ],
+      [
+        3,
+        5,
+        "检测",
+        "mitigation.detect",
+        "或直接对比开/关 reuse-fp32-param 的 loss"
+      ],
+      [
+        3,
+        6,
+        "规避",
+        "original.behavior",
+        "只有 CP4 换 TP4 或关掉 reuse-fp32-param 才正常",
+        "mitigation.fix",
+        "issue #1404（closed）只给规避：关闭 reuse-fp32-param；未给修复 PR"
+      ]
+    ],
+    "limit": "复现环境为 MindSpeed + MindSpeed-LLM 26.0.0、CANN 8.5.2、A3 四卡，运行 qwen3-4b 32k LoRA，启用分布式优化器和 LoRA fusion。ulysses 与 megatron CP 均溢出，CP4 换 TP4 不溢出。step0/rank0 的 transpose 输入已异常，未证实具体哪一步生成 NaN。编目时 issue 已关闭，仅给出规避措施，未给修复 PR。"
+  }
+}

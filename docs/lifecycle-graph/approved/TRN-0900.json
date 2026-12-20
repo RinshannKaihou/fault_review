@@ -1,0 +1,109 @@
+{
+  "id": "TRN-0900",
+  "sha256": "70eb01fedfd67b9fc6b1a38b0cee356ac3eebe7df853081130d0733b4b02c0ea",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0900",
+    "nodes": [
+      [
+        "convert",
+        "FP8 检查点中 bf16 卷积权重合并后仍为 bf16"
+      ],
+      [
+        "optim",
+        "DPO/KTO 默认学习率为 1e-6"
+      ],
+      [
+        "optim",
+        "AdamW 更新量小于一个 bf16 间距"
+      ],
+      [
+        "optim",
+        "conv1d 权重每步舍入回原值"
+      ],
+      [
+        "optim",
+        "训练后 conv1d 逐位未变而 q_proj 正常更新"
+      ],
+      [
+        "metric",
+        "训练正常结束且 loss 照常变化"
+      ],
+      [
+        "gate",
+        "逐位比较训练前后权重并检查参数 dtype"
+      ],
+      [
+        "convert",
+        "加载后将 conv1d 权重转为 fp32"
+      ],
+      [
+        "optim",
+        "提高学习率至更新量能跨过 bf16 间距"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "加载器把 q_conv1d/k_conv1d/v_conv1d 在 checkpoint 中的 bf16 权重合并成 conv1d；TRL 以 float32 加载模型，但这条 conv1d 仍保持 bf16。TRL DPO/KTO 默认学习率 1e-6，AdamW 对这个 bf16 参数的更新量小于其一个 bf16 间距",
+        "original.trigger_surface",
+        "GLM-5.3-Flash（FP8 checkpoint，q_conv1d/k_conv1d/v_conv1d 合并为 bf16 conv1d）；TRL DPO/KTO，lr=1e-6；transformers 5.18–5.27"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "TRL DPO/KTO 默认学习率 1e-6，AdamW 对这个 bf16 参数的更新量小于其一个 bf16 间距"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "AdamW 对这个 bf16 参数的更新量小于其一个 bf16 间距，权重在每次 step 后舍入回原值，梯度虽然到达但参数从不变化"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "模型里负责线性注意力局部卷积的 conv1d 权重一个字节都没更新：训练前后逐位比较恒等，而同一模型的 q_proj 正常更新。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "用 TRL 对 GLM-5.3-Flash 做 DPO 或 KTO（默认学习率 1e-6）时，训练正常结束、loss 照常变化，但模型里负责线性注意力局部卷积的 conv1d 权重一个字节都没更新"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "训练前后逐位比较 conv1d.weight 与 q_proj.weight；打印参数 dtype，bf16 的 conv1d 在 lr≤1e-6 下应怀疑未更新。"
+      ],
+      [
+        3,
+        7,
+        "规避",
+        "mitigation.fix",
+        "规避：加载后把 conv1d 权重转 fp32，或提高学习率到能跨过 bf16 间距"
+      ],
+      [
+        3,
+        8,
+        "规避",
+        "mitigation.fix",
+        "规避：加载后把 conv1d 权重转 fp32，或提高学习率到能跨过 bf16 间距",
+        "original.behavior",
+        "把学习率提到 SFT 的 2e-5 才会动，且以 bf16 精度更新。"
+      ]
+    ],
+    "limit": "明确复现限于 tiny-GLM5、TRL v1.20.0.dev0、transformers 5.27.0、H100；所述影响范围 transformers 5.18–5.27 未逐版本验证。SFT 的 2e-5 为有效对照，未确定通用学习率阈值。最终效果变差未量化。编目时上游问题未修，未见 TRL PR，转 fp32 仅为规避建议。"
+  }
+}

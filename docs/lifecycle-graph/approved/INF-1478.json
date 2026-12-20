@@ -1,0 +1,89 @@
+{
+  "id": "INF-1478",
+  "sha256": "17483a43897ce83c54494dd13d37ee2368e025bb5676caa817a5aeaf6a30c2ae",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1478",
+    "nodes": [
+      [
+        "kernel",
+        "x=[M,0] 且 M>0，scaleOut=[M] 非空"
+      ],
+      [
+        "kernel",
+        "空输入早退成功且不写 scaleOut"
+      ],
+      [
+        "kernel",
+        "scaleOut 保留未初始化的旧内存值"
+      ],
+      [
+        "kernel",
+        "旧 scale 污染后续反量化结果"
+      ],
+      [
+        "kernel",
+        "反量化结果可能随显存复用而变化"
+      ],
+      [
+        "gate",
+        "空 x 调用后检查 scaleOut 是否全 NaN"
+      ],
+      [
+        "gate",
+        "对比 GE tiling 对末维为零的拒绝行为"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "aclnnDynamicQuant（pertoken）在输入 x 为空张量（末维为 0，如 x=[M,0]）时对非空的 scaleOut 提前返回且不写，接口返回 ACLNN_SUCCESS",
+        "original.mechanism",
+        "x=[M,0]（M>0）时 scaleOut=[M] 非空"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "对非空的 scaleOut 提前返回且不写，接口返回 ACLNN_SUCCESS，scaleOut 保留调用方未初始化内存。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "经 torch_npu.npu_dynamic_quant 或 aclnn 直调拿到未初始化（NaN/异常值）scale，后续反量化结果被污染且随显存复用不可复现。"
+      ],
+      [
+        2,
+        4,
+        "可能",
+        "original.behavior",
+        "拿到的是分配器复用的旧内存（可被预置成 NaN），后续反量化全错，而且因为显存复用每次结果还可能不一样。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "空 x 调用后检查 scaleOut 是否全 NaN",
+        "original.mechanism",
+        "把分配器中与 scaleOut=[2]fp32 同尺寸的内存块预置 NaN 后释放（20000 块），再调 npu_dynamic_quant。"
+      ],
+      [
+        1,
+        6,
+        "检测",
+        "mitigation.detect",
+        "对比 GE tiling 路径（会拒绝）",
+        "original.mechanism",
+        "GE tiling 路径（dynamic_quant_tiling.cpp RunFusionKernelTiling）对 rowLen==0 显式 GRAPH_FAILED 拒绝——两路径行为不一致。"
+      ]
+    ],
+    "limit": "记录环境为 Ascend 910B2、CANN 9.2.0-beta.2，涉及 aclnnDynamicQuant（pertoken）的 aclnn 路径。文档允许该输入输出组合，CheckShape 放行。复现时将 20000 块与 scaleOut=[2]fp32 同尺寸的内存块预置 NaN 后释放，未证明每次均出现全 NaN。编目时 issue 仍 open，修复待定。"
+  }
+}

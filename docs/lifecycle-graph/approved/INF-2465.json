@@ -1,0 +1,85 @@
+{
+  "id": "INF-2465",
+  "sha256": "a05f025917a8c8fc0ee004acbb530a669e4040ba7674cd5758ede03ef3d97b40",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2465",
+    "nodes": [
+      [
+        "config",
+        "启用FP32门控且权重为BF16"
+      ],
+      [
+        "forward",
+        "路由matmul按BF16计算后才upcast"
+      ],
+      [
+        "forward",
+        "部分token的top-8专家集合偏离FP32参考"
+      ],
+      [
+        "forward",
+        "MoE专家分派静默偏离官方实现"
+      ],
+      [
+        "output",
+        "生成内容偏离且无报错告警"
+      ],
+      [
+        "forward",
+        "路由logits为BF16而非FP32"
+      ],
+      [
+        "gate",
+        "对比FP32参考并统计top-k不同的token数"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.behavior",
+        "用 transformers 加载 Step-3.7 类 MoE 模型（need_fp32_gate=true，BF16 权重）推理：router gate matmul 实际在 BF16 里做",
+        "cause.behavior",
+        "官方要求 router matmul 前两操作数 cast 到 FP32；transformers 的 Step3p7TopKRouter 按 weight dtype（BF16）计算、仅事后 upcast，改变 top-k 选择。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "随机权重 CPU 复现（hidden 128、288 专家、top-8、BF16）：logits 为 bfloat16（参考 float32），1024 token 中 38 个的 top-8 专家集合与 FP32 参考不同——两路径输入/权重逐位一致、correction bias 置零，隔离出 matmul 精度单变量。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "约 3.7% token 的 top-8 专家选择与模型定义要求的 FP32 计算不同，MoE 专家分派与生成内容随之静默偏离官方实现，无任何报错或告警，autocast 开关不影响。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.behavior",
+        "约 3.7% token 的 top-8 专家选择与模型定义要求的 FP32 计算不同，MoE 专家分派与生成内容随之静默偏离官方实现，无任何报错或告警，autocast 开关不影响。"
+      ],
+      [
+        1,
+        5,
+        "表现",
+        "original.signature",
+        "router(x) logits dtype=bfloat16（应 float32）；top-k 专家集合 vs FP32 参考逐 token 差异计数 >0。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "issue 附 CPU 复现：need_fp32_gate=True + BF16 router 权重，比对 router(x) top-k 与 F.linear(x.float(), weight.float()) 参考，统计 changed token 数。"
+      ]
+    ],
+    "limit": "38/1024 仅来自 hidden 128、288 专家、top-8、correction bias 置零的随机权重 CPU BF16 复现，关闭 autocast 也可复现。真实 checkpoint 的内容偏差幅度与 FP16 发生率未量化。编目时 issue 仍开放，未见修复 PR。"
+  }
+}

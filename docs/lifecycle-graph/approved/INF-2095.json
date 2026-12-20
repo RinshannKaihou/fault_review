@@ -1,0 +1,153 @@
+{
+  "id": "INF-2095",
+  "sha256": "b658a342bbbad0c10b8664554018fc51b257b4ed1a4f61bd6e4a55c8b961b2e8",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2095",
+    "nodes": [
+      [
+        "config",
+        "PD 分离多节点 PP 下 KV_PORT 随 NODE_RANK 递增"
+      ],
+      [
+        "kv",
+        "D 侧统一使用 P0 的 kv_port 基址加 rank 偏移"
+      ],
+      [
+        "kv",
+        "P1 上 PP2/PP3 的目标端口偏低 1"
+      ],
+      [
+        "runtime",
+        "D 侧握手访问 P1 无监听的 31128"
+      ],
+      [
+        "runtime",
+        "D 侧 21 次接收超时均指向 31128"
+      ],
+      [
+        "kv",
+        "请求被判 KV 加载失败"
+      ],
+      [
+        "kv",
+        "P 侧 GPU KV 缓存使用率涨至 100%"
+      ],
+      [
+        "runtime",
+        "bench 跑到 100 多条请求后卡死"
+      ],
+      [
+        "metric",
+        "P 侧平均 prompt 吞吐量仅 1k+"
+      ],
+      [
+        "metric",
+        "D 侧平均生成吞吐量约 50 tokens/s"
+      ],
+      [
+        "runtime",
+        "核对 P 侧实际监听范围与 D 侧握手目标端口"
+      ],
+      [
+        "metric",
+        "统计接收超时是否集中在同一目标端口"
+      ],
+      [
+        "config",
+        "各 P 节点使用相同的 kv_port 基址"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "PD 分离 + 多节点 PP，各 P 节点 kv_port 基址不同（KV_PORT 随 NODE_RANK 递增）",
+        "cause.behavior",
+        "D 侧 _get_remote_ranks_for_req 用 P0 的 kv_port 当所有 PP rank 的 base port 再加 rank 偏移；PP2/PP3 在 P1 上、base 为 31113，端口因此偏 -1。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "D 侧 _get_remote_ranks_for_req 用 P0 的 kv_port 当所有 PP rank 的 base port 再加 rank 偏移；PP2/PP3 在 P1 上、base 为 31113，端口因此偏 -1。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "PP2+ 的端口整体偏 -1。remote_multi_nodes_meta_mapping（line 1489-1494）只修正了 host，端口计算仍差 1，所以失败的 21 次请求恰好都是访问 PP2 的 TP1 rank（端口 31128）。",
+        "original.behavior",
+        "全部指向 33.182.142.85:31128（P1），而 P1 容器的 ZMQ 端口范围是 31129-31144，31128 没有 worker 监听"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "日志里 D 节点有 21 次 Receive request timeout，全部指向 33.182.142.85:31128（P1），而 P1 容器的 ZMQ 端口范围是 31129-31144，31128 没有 worker 监听"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "日志里 D 节点有 21 次 Receive request timeout，全部指向 33.182.142.85:31128（P1），而 P1 容器的 ZMQ 端口范围是 31129-31144，31128 没有 worker 监听；请求因此被判 KV load 失败。"
+      ],
+      [
+        2,
+        6,
+        "表现",
+        "effect.detail",
+        "PD分离多节点PP且kv_port随NODE_RANK递增时，P1只监听31129-31144；D侧连31128出现21次Receive timeout，31128无监听，请求被判KV load失败；P节点KV cache涨到100%，bench 100多条后卡死。"
+      ],
+      [
+        2,
+        7,
+        "表现",
+        "effect.detail",
+        "PD分离多节点PP且kv_port随NODE_RANK递增时，P1只监听31129-31144；D侧连31128出现21次Receive timeout，31128无监听，请求被判KV load失败；P节点KV cache涨到100%，bench 100多条后卡死。"
+      ],
+      [
+        2,
+        8,
+        "表现",
+        "original.behavior",
+        "PD 分离服务拉起后单条 curl 正常，一跑 bench 就出问题：D 节点 Avg generation throughput 只有 50 tokens/s 左右但仍在正常处理，P 节点 Avg prompt throughput 只有 1k+（正常 3k+ 的一半）"
+      ],
+      [
+        2,
+        9,
+        "表现",
+        "original.behavior",
+        "PD 分离服务拉起后单条 curl 正常，一跑 bench 就出问题：D 节点 Avg generation throughput 只有 50 tokens/s 左右但仍在正常处理"
+      ],
+      [
+        2,
+        10,
+        "检测",
+        "mitigation.detect",
+        "核对各 P 节点 ZMQ 实际监听端口范围与 D 侧日志中的 remote handshake port"
+      ],
+      [
+        4,
+        11,
+        "检测",
+        "mitigation.detect",
+        "统计 Receive request timeout 的目标端口是否集中在同一端口"
+      ],
+      [
+        2,
+        12,
+        "规避",
+        "mitigation.fix",
+        "规避是让各 P 节点使用同一 kv_port 基址（issue closed，修复未核实）"
+      ]
+    ],
+    "limit": "现场为 PD 分离、多节点 PP 且 KV_PORT 随 NODE_RANK 递增，单条 curl 正常，bench 下出现故障，D 侧仍在处理请求。未证明该配置是必要条件，也未证实 KV 加载失败、缓存涨满与 bench 卡死之间的因果顺序。统一基址仅为规避建议，编目时 issue 已关闭，未给 PR，修复未核实。"
+  }
+}

@@ -1,0 +1,153 @@
+{
+  "id": "INF-1917",
+  "sha256": "5837ffe14fc33ab6ce8edf57c8c856551ad490f72bba3215965197b6ab09bc09",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1917",
+    "nodes": [
+      [
+        "kv",
+        "BlockTable 对 circular 组整表填 PAD 后返回"
+      ],
+      [
+        "kernel",
+        "环形槽位位移计算不可达"
+      ],
+      [
+        "kv",
+        "numpy draft 的环形映射分支不可达"
+      ],
+      [
+        "kv",
+        "消费槽位映射的 GLM-5-Next KPool tail 误命中短路"
+      ],
+      [
+        "kv",
+        "MTP per-group tail 整表拿到 PAD_SLOT_ID"
+      ],
+      [
+        "kv",
+        "草稿层 tail KV 全部写入填充槽"
+      ],
+      [
+        "kv",
+        "tail 缓存缺失真实 token 的压缩状态"
+      ],
+      [
+        "kv",
+        "后续 draft 步读取 PAD 区域旧内容"
+      ],
+      [
+        "metric",
+        "草稿质量下降、接受率变差"
+      ],
+      [
+        "gate",
+        "nightly 测试整体 4/4 失败，融合多组部分逐位一致"
+      ],
+      [
+        "kv",
+        "单组环形 lengths=[3,0,5] 时 8/27 槽变 PAD"
+      ],
+      [
+        "gate",
+        "运行 tail 槽位映射 nightly 测试"
+      ],
+      [
+        "gate",
+        "比对 tail 组 per-group 与融合路径的槽位映射"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "只要 self.is_circular_group 为真就 slot_mapping.gpu.fill_(PAD_SLOT_ID) 后直接 return。",
+        "original.mechanism",
+        "这个谓词与既有的 is_circular 等价，于是 #16537 在 _compute_slot_mapping_kernel 里加的 IS_CIRCULAR 环形位移计算、以及 numpy draft 路径的 if self.is_circular 分支全部变成不可达。"
+      ],
+      [
+        0,
+        2,
+        "导致",
+        "original.mechanism",
+        "这个谓词与既有的 is_circular 等价，于是 #16537 在 _compute_slot_mapping_kernel 里加的 IS_CIRCULAR 环形位移计算、以及 numpy draft 路径的 if self.is_circular 分支全部变成不可达。"
+      ],
+      [
+        0,
+        3,
+        "导致",
+        "original.mechanism",
+        "只要 self.is_circular_group 为真就 slot_mapping.gpu.fill_(PAD_SLOT_ID) 后直接 return。",
+        "original.mechanism",
+        "GLM-5-Next 的 KPool tail（is_circular=True）则把 slot_mapping 原样传给 glm5_next_kpool_tail_compress_and_write_cache_triton（attention/indexer_kpool.py:313）。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "但 Glm5NextMTPModel 的 AscendMultiKVCacheGroupMTPProposer 对每个非 primary draft 组调用 per-group 的 block_table.compute_slot_mapping（spec_decode/multi_kv_cache_group_proposer.py:211），tail 组因此整表拿到 PAD_SLOT_ID。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "GLM-5-Next MTP 的 tail 组走 per-group 路径只拿到 PAD_SLOT_ID，tail KV 写入落到填充槽"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "草稿层 KPool tail 的 KV 全部写进填充槽，tail cache 里没有真实 token 的压缩状态，"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "tail cache 里没有真实 token 的压缩状态，后续 draft step 读到的是 PAD 区域的旧内容"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.behavior",
+        "后续 draft step 读到的是 PAD 区域的旧内容——draft 质量下降、接受率变差，但主模型输出仍然通顺，看不出哪里错。"
+      ],
+      [
+        0,
+        9,
+        "表现",
+        "original.behavior",
+        "nightly 的 test_glm5next_tail_slot_mapping_triton 从 #16925 起在 main 上 4/4 失败：单组 circular 场景 lengths=[3,0,5] 的 27 个槽位里 8 个从环形槽位变成 PAD_SLOT_ID，而同一测试里融合多组的部分仍逐位对得上——正好印证\"融合路径对、per-group 路径错\"。"
+      ],
+      [
+        0,
+        10,
+        "表现",
+        "original.behavior",
+        "单组 circular 场景 lengths=[3,0,5] 的 27 个槽位里 8 个从环形槽位变成 PAD_SLOT_ID，而同一测试里融合多组的部分仍逐位对得上——正好印证\"融合路径对、per-group 路径错\"。"
+      ],
+      [
+        4,
+        11,
+        "检测",
+        "mitigation.detect",
+        "跑 tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_glm5next_tail_slot_mapping_triton.py"
+      ],
+      [
+        4,
+        12,
+        "检测",
+        "mitigation.detect",
+        "或对 GLM-5-Next MTP 的 tail 组比对 per-group 与融合路径算出的 slot_mapping"
+      ]
+    ],
+    "limit": "编目时 issue 开放，无修复 PR。仅建议将短路收窄至真正忽略槽位映射的 circular spec，如 DSV4.1 CircularBufferSpec。主 forward 在至少两个非 Mamba 组且无 DCP 时走融合路径，环形槽位仍正确，主模型输出仍通顺。未给出草稿质量或接受率的下降幅度。"
+  }
+}

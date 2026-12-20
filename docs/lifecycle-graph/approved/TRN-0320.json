@@ -1,0 +1,120 @@
+{
+  "id": "TRN-0320",
+  "sha256": "6225444b6e747342ba7fb576a7dad6d2bbbc517ad5618998128e78e4bedac462",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0320",
+    "nodes": [
+      [
+        "batch",
+        "训练 batch 含越界 target（8 类中出现 99）"
+      ],
+      [
+        "kernel",
+        "NPU cross_entropy 入口缺少主机端边界校验"
+      ],
+      [
+        "kernel",
+        "越界 target 直接下发设备端 kernel"
+      ],
+      [
+        "loss",
+        "mean 模式的 loss 静默少算越界样本"
+      ],
+      [
+        "kernel",
+        "none 模式的越界槽位发生真实越界读"
+      ],
+      [
+        "kernel",
+        "none 模式同一槽位返回跨芯不一致的垃圾值"
+      ],
+      [
+        "grad",
+        "非确定性垃圾值可能进入梯度"
+      ],
+      [
+        "reference",
+        "CPU 同代码立即抛出 IndexError"
+      ],
+      [
+        "gate",
+        "训练前在 host 断言 0<=target<C 且无 NaN"
+      ],
+      [
+        "gate",
+        "对照 CPU 前几个 batch 的 loss"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.behavior",
+        "NPU 上训练时若某个 batch 的 target 含越界类别（如类别数 8 里的 99，常来自数据管线 bug），cross_entropy 不报错",
+        "original.mechanism",
+        "F.cross_entropy NPU 实现入口缺少主机端 target 边界校验（CPU 会先校验抛 IndexError），越界值直接下发设备端 kernel。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "cross_entropy NPU 入口缺少主机端 target 边界校验，越界值直接下发设备端"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "越界值直接下发设备端；reduction=mean 时越界样本被静默排除",
+        "original.behavior",
+        "reduction=mean 的 loss 悄悄少算该样本、数值看似正常"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "cause.behavior",
+        "cross_entropy NPU 入口缺少主机端 target 边界校验，越界值直接下发设备端；reduction=mean 时越界样本被静默排除，reduction=none 时越界槽位为真实越界读。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "reduction=none 时越界槽位为真实越界读：同输入 npu:0 得 0.624、npu:1 得 1.797，跨芯不一致即非确定性。"
+      ],
+      [
+        5,
+        6,
+        "可能",
+        "original.mechanism",
+        "越界 target 常来自上游数据/label 污染，GPU 上 fail-loud、NPU 上静默吞掉并可能注入非确定垃圾值进 loss/梯度。"
+      ],
+      [
+        0,
+        7,
+        "触发",
+        "original.mechanism",
+        "复现：x=torch.randn(4,8,requires_grad=True).npu(); t=[0,1,99,2]；CPU 抛 IndexError，NPU 静默返回。"
+      ],
+      [
+        0,
+        8,
+        "检测",
+        "mitigation.detect",
+        "训练前在 host 侧断言 0<=target<C 且 target 无 NaN；或对照 CPU 前几个 batch 的 loss。"
+      ],
+      [
+        3,
+        9,
+        "检测",
+        "mitigation.detect",
+        "或对照 CPU 前几个 batch 的 loss。"
+      ]
+    ],
+    "limit": "复现环境为 torch_npu 2.7.1.post4、CANN 9.1.0、Atlas A3 双芯。越界 target 与 NPU 入口缺少校验共同构成触发条件，99 仅为示例。none 的跨芯数值仅为本次观测，未证实梯度污染。编目时 issue 仍开放，主机端边界校验仅为建议，无修复 MR。"
+  }
+}

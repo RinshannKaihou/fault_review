@@ -1,0 +1,133 @@
+{
+  "id": "INF-2729",
+  "sha256": "5779e734e9918fde70b78d9dd4f2572649bdf10809b862608da70293f29e6069",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2729",
+    "nodes": [
+      [
+        "config",
+        "A3双机BF16 DP4/TP8/EP32开启融合MC2"
+      ],
+      [
+        "input",
+        "DP3前序请求由World改为Hello"
+      ],
+      [
+        "forward",
+        "空闲DP3的dummy embedding复用前请求缓冲"
+      ],
+      [
+        "kernel",
+        "BF16分支漏传x_active_mask"
+      ],
+      [
+        "kernel",
+        "空闲rank的dummy行进入EP集合通信"
+      ],
+      [
+        "forward",
+        "DP3的第0层隐藏状态及路由随前序请求变化"
+      ],
+      [
+        "kernel",
+        "DP1部分TP分片真实行输入一致但融合算子输出不同"
+      ],
+      [
+        "output",
+        "DP1的29个token ID不变但29个logprob全变"
+      ],
+      [
+        "config",
+        "关闭enable_fused_mc2"
+      ],
+      [
+        "forward",
+        "保留融合并清零空闲worker的dummy embedding"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "A3 双机、DP4/local DP2、TP8、EP32、BF16 DeepSeek-V4.1-Flash、VLLM_BATCH_INVARIANT=1、enable_fused_mc2=1、V2 model runner",
+        "cause.behavior",
+        "BF16 融合 MC2 分支调 aclnnDispatchFFNCombineBF16 漏传 x_active_mask"
+      ],
+      [
+        1,
+        5,
+        "触发",
+        "original.mechanism",
+        "DP3/TP0 上 shape [1,5120] 的 dummy embedding 与它前一条真实请求的 embedding 相同，其 layer-0 hidden、expert IDs、routing weights 随前序请求变化改变"
+      ],
+      [
+        1,
+        6,
+        "表现",
+        "original.mechanism",
+        "DP3 的前序请求由 World 改 Hello 后，DP1 目标请求 29 个 token ID 完全相同，但 29 个 selected-token logprobs 全部变化，max|Δ|=0.415；",
+        "original.mechanism",
+        "DP1/TP2、TP3、TP6 的 layer 0 真实行 hidden/expert IDs/routing weights/MC2 mask 逐位一致，但 dispatch_ffn_combine 输出不同。"
+      ],
+      [
+        1,
+        7,
+        "触发",
+        "effect.detail",
+        "DP3 前序请求 World→Hello，DP1 同一贪心请求 29 个 token ID 不变但 29 个 logprob 全变，max|Δ|=0.415。"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.mechanism",
+        "DP3/TP0 上 shape [1,5120] 的 dummy embedding 与它前一条真实请求的 embedding 相同，其 layer-0 hidden、expert IDs、routing weights 随前序请求变化改变"
+      ],
+      [
+        2,
+        7,
+        "可能",
+        "original.mechanism",
+        "保留 fusion 但把空闲 worker 的 dummy input embedding 清零后，DP1 的 World/Hello/World 也逐位一致。张量哈希显示：DP3/TP0 上 shape [1,5120] 的 dummy embedding 与它前一条真实请求的 embedding 相同",
+        "effect.detail",
+        "DP3 前序请求 World→Hello，DP1 同一贪心请求 29 个 token ID 不变但 29 个 logprob 全变，max|Δ|=0.415。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "BF16 融合 MC2 分支调 aclnnDispatchFFNCombineBF16 漏传 x_active_mask，空闲 DP rank 的 dummy 行进入 EP collective，embedding 复用前请求缓冲。"
+      ],
+      [
+        4,
+        7,
+        "可能",
+        "original.mechanism",
+        "另一个两 rank BF16 算子探针显示：真实输入每本地专家贡献 32 条路由，peer mask 全 false 时返回每专家 64 条（把 peer 行也算进来），但该探针里真实输出仍逐位稳定；EP32 下内部 kernel 哪一步放大成 logprob 分歧仍未定位。",
+        "original.mechanism",
+        "DP3 的前序请求由 World 改 Hello 后，DP1 目标请求 29 个 token ID 完全相同，但 29 个 selected-token logprobs 全部变化，max|Δ|=0.415；"
+      ],
+      [
+        7,
+        8,
+        "规避",
+        "original.mechanism",
+        "关闭 enable_fused_mc2 后 DP0–3 全部逐位一致；",
+        "mitigation.fix",
+        "关闭 enable_fused_mc2 或清零 dummy embedding 可规避。"
+      ],
+      [
+        7,
+        9,
+        "规避",
+        "original.mechanism",
+        "保留 fusion 但把空闲 worker 的 dummy input embedding 清零后，DP1 的 World/Hello/World 也逐位一致。"
+      ]
+    ],
+    "limit": "仅在所列A3双机配置、BF16 DeepSeek-V4.1-Flash、V2 model runner、VLLM_BATCH_INVARIANT=1及指定版本下实测，目标请求固定种子且temperature=0，其他并行配置未核实。dummy embedding复用与漏传mask为共同输入侧条件，单独充分性未证明。两rank探针真实输出仍稳定，EP32内核产生分歧的具体步骤未定位。编目时issue为open，两项规避均不代表已修复。"
+  }
+}

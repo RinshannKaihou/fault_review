@@ -1,0 +1,87 @@
+{
+  "id": "INF-1080",
+  "sha256": "d9af724af0856ae08fc1453701248c1afe4e5ed7055b0517212b00e05d610277",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1080",
+    "nodes": [
+      [
+        "config",
+        "vLLM V1 启用推测解码、异步调度和结构化输出"
+      ],
+      [
+        "schedule",
+        "无请求身份的单槽每步覆写，竞态下残留 -1 占位"
+      ],
+      [
+        "decode",
+        "mask 对 -1 行全放开，验证仍用 GPU 上的真实 drafts"
+      ],
+      [
+        "decode",
+        "最多 num_speculative_tokens 个 token 脱离语法约束"
+      ],
+      [
+        "output",
+        "token 碰巧合法时请求静默带毒继续生成"
+      ],
+      [
+        "decode",
+        "token 不合法时下游 FSM 报错"
+      ],
+      [
+        "schedule",
+        "调度器因语法拒绝而终止受害请求"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "vLLM V1 + spec decode + async scheduling + structured output（+ pipeline parallel 当前为潜伏条件）",
+        "cause.behavior",
+        "async scheduler 装入 [-1]*K 占位，回填经无请求身份、每步覆写的单槽 DraftTokensHandler，竞态下占位残留"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "竞态下占位残留；mask 构建把 -1 行写成全允许，而验证侧用 GPU 副本的真实 drafts"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "mask 构建把 `-1` 行当合法采样行写入全允许；验证侧与 mask 侧数据源分歧（GPU 副本 vs scheduler 回填）使 acceptance 走进这些行、发出最多 `num_speculative_tokens` 个无 grammar 约束的 token。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "token 碰巧 grammar 合法：请求**静默带毒继续生成**（poisoned context）"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "effect.detail",
+        "最多 num_speculative_tokens 个 token 不受约束：碰巧合法则静默带毒继续，不合法则下游 FSM 报错终止受害请求"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "不合法：报错出现在下游 FSM（`backend_xgrammar.py: Failed to advance FSM` / `scheduler.py: grammar rejected tokens … Terminating request`）",
+        "effect.detail",
+        "不合法则下游 FSM 报错终止受害请求"
+      ]
+    ],
+    "limit": "编目时 main @ 87b9b5b 上故障仍潜伏，需支持流水线并行的 drafter 落地才会激活。mask 失败时全禁止仅为通用修复原则，未记录已合入的修复。"
+  }
+}

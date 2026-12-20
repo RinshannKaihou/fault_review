@@ -1,0 +1,98 @@
+{
+  "id": "TRN-0554",
+  "sha256": "99f8fd5d74dab82176f0885e504ea1f866e45dae761981c7830d4611f801b128",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0554",
+    "nodes": [
+      [
+        "kernel",
+        "SwiGlu 的 out 元素数偏小或偏大"
+      ],
+      [
+        "kernel",
+        "接口未拦截 out 大小不匹配，返回 0"
+      ],
+      [
+        "kernel",
+        "out 偏小时按 x.numel()/2 个元素写入并越界"
+      ],
+      [
+        "kernel",
+        "偏小实测前 16 元素正确，另 16 个 fp32 越界写入 64B"
+      ],
+      [
+        "kernel",
+        "越界写静默破坏相邻张量"
+      ],
+      [
+        "kernel",
+        "out 偏大时实测只写前 32 元素，其余保持旧值"
+      ],
+      [
+        "gate",
+        "msSanitizer memcheck 检查非法写入"
+      ],
+      [
+        "gate",
+        "断言 out 元素数与推导值一致"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "out 形状小于由 x 推导的输出形状时无任何校验：GetWorkspaceSize 与 Execute 均返回 0",
+        "effect.detail",
+        "out 偏大时只写前段、其余保持调用前内容，同样 rc=0"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "aclnnSwiGlu 在 out 张量形状小于由 x 推导的输出形状时不做校验：两段接口返回 0，kernel 按 x 推导长度（x.numel()/2）写 out 的 GM 地址，越过 out 缓冲区尾部。"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.mechanism",
+        "实测 x=fp32[2,32] dim=-1、out=fp32[2,8]：msSanitizer 报 illegal write of size 64（SwiGlu_2_high_performance_0）；写回的前 16 元素与正确输出一致，多出 16 个 fp32（64B）落分配外。"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.behavior",
+        "但多出的输出越过缓冲区写到相邻显存（实测 64B 越界写）；out 偏大时后半保持旧值。两种情况都无报错，相邻张量被静默破坏，sanitizer 才能抓到。"
+      ],
+      [
+        1,
+        5,
+        "导致",
+        "original.mechanism",
+        "out 偏大时只写前 32 元素、其余保持调用前内容，同样无报错。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "msSanitizer memcheck",
+        "original.mechanism",
+        "实测 x=fp32[2,32] dim=-1、out=fp32[2,8]：msSanitizer 报 illegal write of size 64（SwiGlu_2_high_performance_0）"
+      ],
+      [
+        0,
+        7,
+        "检测",
+        "mitigation.detect",
+        "out numel 与推导值断言"
+      ]
+    ],
+    "limit": "实测环境为 Atlas A2 910B2、CANN 9.2.0 version 26.1.1。64B 越界量仅对应 x=fp32[2,32]、dim=-1、out=fp32[2,8]。未证实 memcheck 能发现偏大 out 的残留旧值。编目时 issue 开放，修复待定，第一段校验 out 与推导形状一致仅为建议。"
+  }
+}

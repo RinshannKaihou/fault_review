@@ -1,0 +1,85 @@
+{
+  "id": "TRN-0161",
+  "sha256": "9c7a693110dd4d694574b596e6e73b3663982a1fea0dbc409889790590557ba1",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0161",
+    "nodes": [
+      [
+        "config",
+        "MoE aux+padding_mask+per-token，TP/CP>1"
+      ],
+      [
+        "runtime",
+        "TP 归约就地将连续的本地专家计数覆写为全局和"
+      ],
+      [
+        "forward",
+        "带掩码时推导的 local_num_tokens 也成全局值"
+      ],
+      [
+        "loss",
+        "全局计数被用作 aux 有效 token 数"
+      ],
+      [
+        "grad",
+        "router 辅助损失梯度被额外放大"
+      ],
+      [
+        "loss",
+        "专家负载均衡压力随并行度漂移"
+      ],
+      [
+        "metric",
+        "同模型不同 TP 的训练行为不可比"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "触发只需 MoE aux loss + padding_mask（数据调度器的 sequence packing 即产生）+ per-token loss + TP/CP>1——任何非空 mask 都选中该分支。",
+        "original.mechanism",
+        "`tensor_parallel/mappings.py` 的 `_reduce` 对 contiguous 输入**就地归约**（代码注释自认）。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "带 `padding_mask` 时下游（L283）又从这张**已被覆写为全局和**的张量推导 `local_num_tokens`：两个返回计数都成了全局值。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "带 padding_mask 时据此推导的 local_num_tokens 也成全局值，被当作 valid_token_count 算 aux loss。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "`router.py:452/509/555` 把这个「local」计数当 `valid_token_count` 传进 aux loss——**aux loss 梯度被额外乘上 TP/CP 组大小**。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "router/aux loss 梯度**恒放大于正确值 TP× 或 CP×**（取决于归约组），负载均衡压力随并行度漂移"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "负载均衡压力随并行度漂移：同模型 TP=1 与 TP=2 的 run 行为不可比，专家均衡目标被过量施加。"
+      ]
+    ],
+    "limit": "原始 TP=2、8 token 中 5 有效时梯度范数为 2.2258655，正确值为 1.1129328。补充隔离实验显示放大倍数为全局与本地有效计数之比，各 rank 有效计数相等且非零时才统一等于组大小。CP 未单独复现。NCCL 双 rank、EP=2、topk∈{1,2,4} 下，本地有效行数为 3/1，错误计数为 4/4。PR #7481 在通信前独立保存本地计数，恢复为 3/1，基线 5 项失败，PR 后 11 项通过，编目时仍未合入。归约前 clone 为备选建议。"
+  }
+}

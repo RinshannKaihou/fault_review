@@ -1,0 +1,76 @@
+{
+  "id": "TRN-0914",
+  "sha256": "5da3c636098f6ece5620f3113db5f74ec9ebdc9a06c44442b46794e3db373f13",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "TRN-0914",
+    "nodes": [
+      [
+        "compiler",
+        "编译前导入 torch_npu._inductor"
+      ],
+      [
+        "compiler",
+        "default 后端 patch 删除 sz!=1 优化"
+      ],
+      [
+        "compiler",
+        "tensorwise scale 被 reshape 成 [1,1]"
+      ],
+      [
+        "kernel",
+        "后缀 load 按二维索引越界读 scale"
+      ],
+      [
+        "kernel",
+        "fp8 _scaled_mm 除 [0,0] 外静默错值"
+      ],
+      [
+        "gate",
+        "对拍 eager/AclNN 与两种 import 顺序"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "cause.behavior",
+        "import torch_npu._inductor 会激活 default 后端并 patch 掉 _fixed_indexer 的 sz!=1 优化",
+        "original.behavior",
+        "用 TE 后端编译 fp8 aten._scaled_mm 时，只要在编译前 import 过 torch_npu._inductor"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "该 patch 删掉上游 torch._inductor.ir._fixed_indexer 的 if sz != 1 优化",
+        "original.behavior",
+        "1 元素的 tensorwise scale 就会被当成 2D 后缀参数按 idx_m+idx_n 越界读"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "ScaledMMConfigMixin.adjust_kernel_inputs 把 tensorwise scale reshape 成 [1,1]（stride [1,1]），模板 epilogue 用 make_loader()(idx_m, idx_n) 生成后缀 load，于是 load 地址变成 idx_m+idx_n，越界读 1 元素 buffer。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "1 元素的 tensorwise scale 就会被当成 2D 后缀参数按 idx_m+idx_n 越界读，除 [0,0] 外结果全错，maxdiff 5.9~7.2；不 import 这个包则完全正确。没有报错或越界告警"
+      ],
+      [
+        4,
+        5,
+        "检测",
+        "mitigation.detect",
+        "对 fp8 _scaled_mm 的 tensorwise scale 路径与 eager/AclNN 对拍；分别在 import 与不 import torch_npu._inductor 两种顺序下编译。"
+      ]
+    ],
+    "limit": "越界需 patch 与 [1,1] scale 二维取址共同成立；梯度未单独验证，其他 TE 算子仅在 size 全 1 且二维取址时可能受影响，!51367 未核实合入，恢复上游或收窄 patch 仅为建议。"
+  }
+}

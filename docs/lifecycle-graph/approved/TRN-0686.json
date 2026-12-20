@@ -1,0 +1,144 @@
+{
+  "id": "TRN-0686",
+  "sha256": "0e474b90e3523a9b61c9be15d787812accae7be4f86407c8c05d3177d9819cc8",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0686",
+    "nodes": [
+      [
+        "runtime",
+        "ZeRO-1/2 开启 overlap_comm 后归约入队即返回"
+      ],
+      [
+        "grad",
+        "大于 reduce_bucket_size 的参数梯度未重绑到 IPG 桶"
+      ],
+      [
+        "grad",
+        "归约入队后非属主秩立即清除梯度引用"
+      ],
+      [
+        "runtime",
+        "超大梯度存储提前归还缓存分配器"
+      ],
+      [
+        "runtime",
+        "归约流仍在读取时计算流复用该存储"
+      ],
+      [
+        "grad",
+        "归约梯度损坏"
+      ],
+      [
+        "grad",
+        "bf16 下归约梯度出现 3.4e38 或 NaN"
+      ],
+      [
+        "optim",
+        "8 卡 0.19.1 第 3 步权重为 NaN"
+      ],
+      [
+        "grad",
+        "master 上归约梯度含 3.4e38（bf16 最大值）"
+      ],
+      [
+        "optim",
+        "master 上更新被持续跳过"
+      ],
+      [
+        "gate",
+        "对超大参数梯度做归约前后校验和检查"
+      ],
+      [
+        "metric",
+        "监测早期 NaN 和跳步"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "overlap_comm=true 下 ZeRO-1/2 在 reduction_stream 入队梯度归约并立即返回不同步。",
+        "original.mechanism",
+        "average_tensor() 入队归约后，不拥有该参数的 rank 立即走 clear_grad_attribute(param)（param.grad=None）"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "大于 reduce_bucket_size 的参数跳过 contiguous IPG buffer、保留自身梯度存储（extra_large_param_to_reduce）。",
+        "original.mechanism",
+        "普通参数安全（grad.data 已重绑到持久 IPG bucket buffer，清引用无害），超大梯度从未重绑——存储回到 caching allocator"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "average_tensor() 入队归约后，不拥有该参数的 rank 立即走 clear_grad_attribute(param)（param.grad=None）：普通参数安全（grad.data 已重绑到持久 IPG bucket buffer，清引用无害），超大梯度从未重绑——存储回到 caching allocator"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.mechanism",
+        "超大梯度从未重绑——存储回到 caching allocator，而归约流可能仍在读；allocator 把它复用给计算流张量（复现中是梯度检查点重计算的激活）"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.behavior",
+        "归约流仍在读时内存被复用（典型复用者是重计算激活）——归约出的梯度是垃圾、bf16 下出现 3.4e38 或 NaN"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.behavior",
+        "归约出的梯度是垃圾、bf16 下出现 3.4e38 或 NaN"
+      ],
+      [
+        5,
+        7,
+        "表现",
+        "original.behavior",
+        "归约出的梯度是垃圾、bf16 下出现 3.4e38 或 NaN，8 卡实测第 3 步权重即 NaN（0.19.1）或更新被持续跳过（master）"
+      ],
+      [
+        5,
+        8,
+        "表现",
+        "effect.detail",
+        "归约流读到被复用内存（如重计算的激活）corrupt 梯度；8 卡 0.19.1 step3 权重 NaN，master 上归约梯度出现 3.4e38（bf16 max）致更新被跳过"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "master 上归约梯度含 3.4e38（bf16 max）导致更新被跳过。",
+        "original.behavior",
+        "更新被持续跳过（master）"
+      ],
+      [
+        5,
+        10,
+        "检测",
+        "mitigation.detect",
+        "对超大参数梯度做归约前后 checksum"
+      ],
+      [
+        5,
+        11,
+        "检测",
+        "mitigation.detect",
+        "overlap_comm=true + 参数大于 reduce_bucket_size 的配置 watch 早期 NaN/跳步"
+      ]
+    ],
+    "limit": "需 ZeRO-1/2、overlap_comm=true 且参数大于 reduce_bucket_size。未重绑与非属主秩清引用共同造成存储提前归还，普通参数已重绑到持久 IPG 桶，清引用无害。跨流复用取决于时序，重计算激活是复现中的复用者。编目时为超大梯度记录 reduction stream 的 PR 仍开放，未合入、未发布。"
+  }
+}

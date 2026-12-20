@@ -1,0 +1,144 @@
+{
+  "id": "TRN-0481",
+  "sha256": "532d59fe6b0f84a3f7cbdb0a43e73019ccfc60ca5307aac58b5ed696a0e8bf6a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0481",
+    "nodes": [
+      [
+        "kernel",
+        "整型张量与浮点标量做原地下取整除法"
+      ],
+      [
+        "kernel",
+        "A2/A3 非 RegBase 路径跳过转出类型校验"
+      ],
+      [
+        "kernel",
+        "NPU 接受整型张量配浮点标量"
+      ],
+      [
+        "kernel",
+        "非 RegBase 路径将整型与 fp32 推导为 fp32"
+      ],
+      [
+        "kernel",
+        "大整数先转为 fp32 丢失精度"
+      ],
+      [
+        "kernel",
+        "计算后转回整型并截断"
+      ],
+      [
+        "kernel",
+        "大整数结果静默偏错"
+      ],
+      [
+        "kernel",
+        "两段均返回 0 且无告警"
+      ],
+      [
+        "batch",
+        "偏错整数进入数据管线下游计算"
+      ],
+      [
+        "reference",
+        "PyTorch CPU 前置拒绝该组合"
+      ],
+      [
+        "gate",
+        "对照整数下取整参考检查绝对误差"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "CANN 9.2.0（Atlas A3 实测，A2/A3 非 RegBase 路径）；aclnnInplaceFloorDivides；整型 selfRef + 浮点标量 other",
+        "original.mechanism",
+        "CheckPromoteType(:178) 的 dtype-cast 校验只在 RegBase 分支(:200)执行——A2/A3 上「推导类型无法转换 out 类型」161002 子项不校验。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "A2/A3 上「推导类型无法转换 out 类型」161002 子项不校验。参考实现：PyTorch CPU t.int().floor_divide_(1.0) 抛 RuntimeError（前置拒绝），NPU 选择接受并降精度。"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "CANN 9.2.0（Atlas A3 实测，A2/A3 非 RegBase 路径）；aclnnInplaceFloorDivides；整型 selfRef + 浮点标量 other",
+        "cause.behavior",
+        "InferFloorDivTensorScalarDtype 在非 RegBase 平台返回 PromoteType(int,fp32)=fp32"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "参考实现：PyTorch CPU t.int().floor_divide_(1.0) 抛 RuntimeError（前置拒绝），NPU 选择接受并降精度。",
+        "cause.behavior",
+        "CalcFloorDivides 先把整型输入 Cast 到 fp32（大整数降精度）"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "InferFloorDivTensorScalarDtype 在非 RegBase 平台返回 PromoteType(int,fp32)=fp32；CalcFloorDivides 先把整型输入 Cast 到 fp32（大整数降精度）"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "CalcFloorDivides(:324) 用 promoteType 做 l0op::Cast(:341) 降精度、末尾 Cast 回整型(:351) 截断"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "CalcFloorDivides(:324) 用 promoteType 做 l0op::Cast(:341) 降精度、末尾 Cast 回整型(:351) 截断",
+        "original.behavior",
+        "NPU 上对整型张量用浮点标量做 floor_divide_（如 x.floor_divide_(3.0)）时输出静默偏错：int64 大值偏差可达 8.9e7、int32 ±1，结果仍是看起来合法的整数"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.behavior",
+        "结果仍是看起来合法的整数；同值整型标量则完全精确。两段返回 0 无告警，脏数据直接进下游计算。"
+      ],
+      [
+        6,
+        8,
+        "导致",
+        "original.behavior",
+        "两段返回 0 无告警，脏数据直接进下游计算。",
+        "original.mechanism",
+        "训练侧影响：数据管线/统计/索引计算里整型张量做浮点除法（如学习率分组、token 统计）得到静默脏整数值。"
+      ],
+      [
+        0,
+        9,
+        "触发",
+        "original.mechanism",
+        "参考实现：PyTorch CPU t.int().floor_divide_(1.0) 抛 RuntimeError（前置拒绝），NPU 选择接受并降精度。"
+      ],
+      [
+        6,
+        10,
+        "检测",
+        "mitigation.detect",
+        "整型输入配浮点标量的 floor_divide 输出与整数下取整参考对照（|err| 检查）"
+      ]
+    ],
+    "limit": "实测环境为 Atlas A3 8 die、CANN 9.2.0、ops-math master 68d14557，A2 仅有非 RegBase 路径源码依据。跳过校验与推导 fp32 是独立机制，实际降精度需该组合获准执行且计算类型为 fp32。大整数样例中 int32 除以 fp32 1.0 偏差 ±1，int64 除以 fp32 3.0 最大偏差 89478485，不能视为一般误差上限。同值整型标量两组均精确。编目记录时 issue 仍开放，修复待定，仅建议对齐 CPU 前置拒绝或按整型精度计算。"
+  }
+}

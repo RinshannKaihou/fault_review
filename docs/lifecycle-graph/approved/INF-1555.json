@@ -1,0 +1,91 @@
+{
+  "id": "INF-1555",
+  "sha256": "8a65ce8215d64c8e49b7ed50fa5c8c6d2127fcfcb0e22f336f2a9b41537b28ed",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1555",
+    "nodes": [
+      [
+        "decode",
+        "语法校验使同批请求 verify 长度不齐"
+      ],
+      [
+        "kernel",
+        "按 packed token 偏移寻址展平的 [B,K+1] 定宽状态表"
+      ],
+      [
+        "kv",
+        "状态行错位致跨请求读写循环状态"
+      ],
+      [
+        "output",
+        "JSON 串字段、格式畸形或片段重复"
+      ],
+      [
+        "decode",
+        "持续生成至 max_tokens 才停止"
+      ],
+      [
+        "gate",
+        "用不等长 batch 核验状态行基址并做等长对照"
+      ],
+      [
+        "kernel",
+        "release 侧 #17839 已修复 910 族算子"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "触发是一个 batch 内各请求实际 verify 长度不同——语法校验对不同请求裁掉的 draft 数不同就会这样。",
+        "original.mechanism",
+        "以 K=3、状态行 [1,2,3,4]/[5,6,7,8]、query 长度 [2,4] 为例，第二个请求的状态行应从扁平偏移 4 开始，旧实现从偏移 2 开始，于是读写到别的请求的状态。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "metadata 保留 [B,K+1] 定宽状态表，调用方 flatten 后传入，kernel 却按 packed token 偏移寻址，正确行基址应是 request_index×(K+1)。",
+        "original.mechanism",
+        "以 K=3、状态行 [1,2,3,4]/[5,6,7,8]、query 长度 [2,4] 为例，第二个请求的状态行应从扁平偏移 4 开始，旧实现从偏移 2 开始，于是读写到别的请求的状态。"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.mechanism",
+        "第二个请求的状态行应从扁平偏移 4 开始，旧实现从偏移 2 开始，于是读写到别的请求的状态。",
+        "original.behavior",
+        "开 MTP3 + 语法约束（structured output）并发跑 Qwen3.5 时，JSON 字段内容会串到别的请求的答案上：水果列表内容错、标点非法、出现无关文本、重复片段，或者一直生成到 max_tokens 才停"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.mechanism",
+        "第二个请求的状态行应从扁平偏移 4 开始，旧实现从偏移 2 开始，于是读写到别的请求的状态。",
+        "effect.detail",
+        "Qwen3.5 开 MTP3 并发结构化输出时，若语法校验使 batch 内 verify 长度不同，产出畸形 JSON、错误字段、重复片段或跑满 max_tokens，服务不报错；等长 [4,4] 对照通过。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "构造各请求 verify 长度不齐的 batch（如 accepted [4,1]、query 长度 [2,4]），用无权重算子复现器检查状态行是否按 request_index×(K+1) 寻址；等长 batch 做对照"
+      ],
+      [
+        1,
+        6,
+        "修复",
+        "mitigation.fix",
+        "release 侧 #17839 已修 910 族，#17856 报 310P 的 v310 算子未被覆盖"
+      ]
+    ],
+    "limit": "Qwen3.5 开 MTP3 并发结构化输出时，verify 长度不齐与定宽状态表寻址缺陷共同触发串扰，服务不报错。单请求、等长 [4,4] 对照或不带 draft 时正常。编目时 issue 仍 open，release 侧仅明确 910 族已修，#17856 报告 310P 的 v310 算子未覆盖。保留二维状态表、显式传入行步长供读写使用并按行宽校验 accepted_prev 仅为修复方向，未证实 #17839 采用该方案。"
+  }
+}

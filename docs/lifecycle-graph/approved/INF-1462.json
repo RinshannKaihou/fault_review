@@ -1,0 +1,107 @@
+{
+  "id": "INF-1462",
+  "sha256": "4f70e9637acc3f1d19cc77c9c07b70421e6a9d637ea5a764c884bf8ce14f8e1c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1462",
+    "nodes": [
+      [
+        "kernel",
+        "循环内沿末轴归约并更新 acc"
+      ],
+      [
+        "compiler",
+        "ThreadLocality 外提跨线程归约"
+      ],
+      [
+        "compiler",
+        "累积每线程 partial 时误用循环更新算符"
+      ],
+      [
+        "kernel",
+        "acc -= tl.sum 每行应得 -512 却静默得到 +512.0"
+      ],
+      [
+        "kernel",
+        "acc += tl.max 得到 -inf"
+      ],
+      [
+        "compiler",
+        "acc = acc * 0.5 + tl.sum(x, 1) 编译失败"
+      ],
+      [
+        "gate",
+        "循环归约内核与 torch 参考逐值对照"
+      ],
+      [
+        "gate",
+        "审查负号及非匹配算符模式"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "循环内对加载 tile 沿末轴归约并累积的 kernel，acc -= tl.sum(x, 1) 静默返回错误符号的和、acc += tl.max(x, 1) 返回 -inf、acc = acc * 0.5 + tl.sum(x, 1) 编译失败。根因：TritonGPUOptimizeThreadLocality pass 把归约的跨线程部分移到循环之后"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "把归约的跨线程部分移到循环之后，累积每线程 partial sum 时使用循环的更新算符（-）而不是归归约自身的算符（+）；acc += tl.max 同理用 + 代替 max。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "ThreadLocality 优化把归约跨线程部分移到循环后，用循环更新算符（-）而非归约算符（+）累积 partial：acc -= tl.sum 得 +512",
+        "effect.detail",
+        "32×512 fp32 全 1 矩阵按行循环 4 块相减（每行应为 -512）实测得 +512.0；main @6fe3348e6 L40S 与 3.8.0 wheel/H100 同样输出；静默无诊断"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "acc += tl.max 同理用 + 代替 max。",
+        "original.behavior",
+        "acc += tl.max 得到 -inf"
+      ],
+      [
+        0,
+        5,
+        "表现",
+        "original.mechanism",
+        "循环内对加载 tile 沿末轴归约并累积的 kernel，acc -= tl.sum(x, 1) 静默返回错误符号的和、acc += tl.max(x, 1) 返回 -inf、acc = acc * 0.5 + tl.sum(x, 1) 编译失败。"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "含循环内归约的 kernel 与 torch 参考逐值对照"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "含循环内归约的 kernel 与 torch 参考逐值对照"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "负号/非匹配算符模式审查",
+        "original.trigger_surface",
+        "循环内 tl.sum/tl.max 归约 + 更新算符非归约自身算符"
+      ]
+    ],
+    "limit": "减 sum 分支使用 32×512 fp32 全 1 矩阵，每行分 4 块、每块 128 列相减，在 main @6fe3348e6（L40S）与 3.8.0 wheel（H100）均复现。第三种写法的具体编译失败机制未说明。仅在更新是归约自身算符作用于 acc 时重写的建议曾由 #11370 实现后撤回，编目时未实施，issue 仍开放。"
+  }
+}

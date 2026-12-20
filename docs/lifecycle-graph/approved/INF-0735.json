@@ -1,0 +1,89 @@
+{
+  "id": "INF-0735",
+  "sha256": "1afde2cd82625161b79556fd74c3bca530bc1adf3de7407a1ba6210a5222f963",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0735",
+    "nodes": [
+      [
+        "config",
+        "BF16 或 desc_act=True×TP>1 配置"
+      ],
+      [
+        "load",
+        "BF16 下 w13/w2 scales 仍固定按 float16 分配"
+      ],
+      [
+        "kernel",
+        "Marlin MoE 内核因 dtype 失配断言崩溃"
+      ],
+      [
+        "load",
+        "desc_act=True 且 TP>1 时每 rank 仅加载 w2 分片表"
+      ],
+      [
+        "kernel",
+        "反量化读取越界或错位 scale 产生 NaN"
+      ],
+      [
+        "forward",
+        "NaN 传播至 logits"
+      ],
+      [
+        "decode",
+        "采样器报 inf/nan 错误"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "SGLang + GPTQ Marlin MoE + BF16 `params_dtype` 或 `desc_act=True` × TP>1（config 组合即触发）",
+        "cause.behavior",
+        "(1) w13/w2 scales 恒按 float16 分配，不跟随 params_dtype"
+      ],
+      [
+        0,
+        3,
+        "触发",
+        "original.trigger_surface",
+        "SGLang + GPTQ Marlin MoE + BF16 `params_dtype` 或 `desc_act=True` × TP>1（config 组合即触发）",
+        "cause.behavior",
+        "(2) desc_act=True 且 TP>1 时每 rank 需完整 w2 scale 表，现逻辑却加载 TP 分片版本。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "缺陷 (1) 使 Marlin MoE kernel 直接 assert `hidden_states.dtype(bf16) == w1_scale.dtype(fp16)` 失败（loud 失败形态）",
+        "effect.detail",
+        "BF16 模型下 Marlin MoE kernel 因 hidden_states 与 scale dtype 失配断言 crash"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "缺陷 (2) 在 act-order 启用时每 rank 只持有 1/TP 的 w2 scale 表，Marlin 反量化读越界/错位 scale 产生 NaN"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "act-order × TP 下反量化读到错位 scale 产生 NaN 并传到 logits，采样器报 inf/nan 错误。"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "act-order × TP 下反量化读到错位 scale 产生 NaN 并传到 logits，采样器报 inf/nan 错误。"
+      ]
+    ],
+    "limit": "SGLang GPTQ Marlin MoE 的 BF16 与 desc_act=True 且 TP>1 分别触发两条独立分支，仅记录 RTX 4090×2 TP2 复现。PR #35955 建议 scales 跟随 params_dtype，desc_act=True 时加载全表，否则加载本 rank 分片，编目时未证实已合入。"
+  }
+}

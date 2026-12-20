@@ -1,0 +1,100 @@
+{
+  "id": "INF-1692",
+  "sha256": "39d96ead77f9f3a44b0f9a5437e0992312cba88d2000b98d8bc3e26e302fd240",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1692",
+    "nodes": [
+      [
+        "kernel",
+        "动态 shape 下归约轴超过单个 tile，进入多轮归约"
+      ],
+      [
+        "compiler",
+        "双源 tl.reduce 返回当前 lane 坐标而非循环携带的全局下标"
+      ],
+      [
+        "kernel",
+        "每轮下标重置为 tile 内偏移"
+      ],
+      [
+        "kernel",
+        "归约算子返回的下标被限制在 tile 长度内"
+      ],
+      [
+        "metric",
+        "下标与 eager 大面积不一致"
+      ],
+      [
+        "kernel",
+        "下游使用错误下标时 gather/index_select 取错位置"
+      ],
+      [
+        "gate",
+        "动态 shape 下对照 eager 检查下标范围"
+      ],
+      [
+        "compiler",
+        "动态 shape 分支改用两次单源归约"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "torch_npu Inductor + 动态 shape + 归约轴长度超过单个 tile（looped reduction）+ 需要 indices 的 argmax/argmin/max(dim=)",
+        "original.mechanism",
+        "looped reduction（归约长度超过单个 tile、需多轮循环）的累加器是循环携带的，index 累加器里存的是上一轮胜出元素的全局下标；把这种循环携带累加器喂给双源 tl.reduce 时，本后端返回的是当前 lane 的坐标而不是累加器里携带的下标"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "本后端返回的是当前 lane 的坐标而不是累加器里携带的下标，于是每轮循环都把下标重置成 tile 内偏移，最终结果丢失轮次信息。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "下标每轮被重置，最后丢掉轮次信息。",
+        "effect.detail",
+        "动态 shape 且归约轴长度超过单个 tile 时，需要 indices 的 argmax/argmin/max(dim=) 返回的下标被限制在 tile 长度内，与 eager 大面积不一致"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "返回的下标不是全局位置，而是单个 tile 内的偏移——所有返回值都被压在 tile 长度以内，和 eager 大面积对不上。"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.behavior",
+        "整个过程不报错，只是 indices 全错，下游拿去 gather/index_select 就会取到错误位置。"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "动态 shape 下对归约轴做 argmax/argmin 并与 eager 比 indices 范围；看返回值是否全部落在 tile 长度内（静态小 shape 用例查不出来）"
+      ],
+      [
+        1,
+        7,
+        "规避",
+        "mitigation.fix",
+        "动态 shape 分支先用 afa0b99b4/50a658b57 两次单源归约绕过；",
+        "original.mechanism",
+        "修复（afa0b99b4）放弃双源归约，改为两次单源归约：先求极值 peak，再在取到极值的元素中求最小下标（与 eager argmax 并列取首个位置语义一致）"
+      ]
+    ],
+    "limit": "静态 shape 归约轴不超过一个 tile 时不暴露。单独使用 afa0b99b4 会使 _inductor/test_argmax_unalign（静态 (512,64)、dim=-1、fp32）CI 超时 3600s，配套 50a658b57 改用内建 tl.max/tl.min 并显式 propagate_nan=True。编目时 PR !50215 仍为 open，未核实合入，仅建议在 TE 生成码中用 npu_max_with_index/npu_min_with_index 保留全局下标并修正 int64 哨兵降级。"
+  }
+}

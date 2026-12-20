@@ -1,0 +1,76 @@
+{
+  "id": "INF-0127",
+  "sha256": "9af58342aad1d6911f5d7b5eace816f123ea8e446ffd31d6269e679c2e99e6b3",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0127",
+    "nodes": [
+      [
+        "config",
+        "fp32 SSM 缓存与非 Blackwell Triton 路径"
+      ],
+      [
+        "kv",
+        "长对话使状态增长并推高读出值"
+      ],
+      [
+        "kernel",
+        "读出以 fp32 累加却按激活精度物化为 fp16"
+      ],
+      [
+        "kernel",
+        "读出超 65504 后 store 溢出为 inf"
+      ],
+      [
+        "forward",
+        "RMSNormGated 归一化产生 NaN"
+      ],
+      [
+        "decode",
+        "decode 坍缩为单 token 无限重复"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "fp32 state cache（`--mamba-ssm-cache-dtype float32`）下读出值随上下文无界增长；Triton decode-update kernel 在读出侧丢回激活精度即触发。Blackwell 的 fi/cutedsl 后端读出全 fp32 不触发——**仅 Triton 路径**（非 Blackwell GPU 的默认路径）。",
+        "cause.behavior",
+        "读出 o=state@q 以 fp32 累加，输出却按激活 dtype 分配（q.new_empty 继承 fp16）"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "effect.detail",
+        "长对话状态增长使读出超 fp16 上限 65504、store 溢出为 inf"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "fused_sigmoid_gating_delta_rule_update 读出 o=state@q 以 fp32 累加，输出却按激活 dtype 分配（q.new_empty 继承 fp16）",
+        "effect.detail",
+        "长对话状态增长使读出超 fp16 上限 65504、store 溢出为 inf"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "effect.detail",
+        "store 溢出为 inf，经 RMSNormGated 变 NaN"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "经 RMSNormGated 变 NaN，decode 坍缩为单 token 无限重复（“!!!!”）"
+      ]
+    ],
+    "limit": "结论限于 vLLM GDN/Qwen3-Next 类模型、fp32 SSM cache、fp16 激活、非 Blackwell Triton 路径且状态充分增长；短 prompt 正常，Blackwell 的 fi/cutedsl 全 fp32 读出不触发。仅给出 state×1e6 的最小内核复现，未给出长对话端到端复现，chunk/prefill 同模式未分别验证。PR #54146 建议按 initial_state.dtype 条件分配，编目时未注明已合入。"
+  }
+}

@@ -1,0 +1,152 @@
+{
+  "id": "INF-1423",
+  "sha256": "50c98851fab6acdf1b7f708873cdfd3281ec7ec6ff12557d94f184394fde5f81",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1423",
+    "nodes": [
+      [
+        "kernel",
+        "每线程回放缓冲以槽16划分SFPU与FPU半区"
+      ],
+      [
+        "kernel",
+        "WH accurate bf16 exp从槽0起录制20-22条"
+      ],
+      [
+        "kernel",
+        "BH/WH fp32 DEST dequant从槽15起录制5条"
+      ],
+      [
+        "kernel",
+        "exp跨界覆写FPU槽16..19的MVMUL"
+      ],
+      [
+        "kernel",
+        "FPU先初始化时dequant跨界覆写MOP"
+      ],
+      [
+        "kernel",
+        "shipped BH上dequant先于reduce初始化时挂起"
+      ],
+      [
+        "kernel",
+        "后续matmul/reduce tile重放被污染的MOP"
+      ],
+      [
+        "kernel",
+        "交错执行时首个tile正确、后续tile静默算错"
+      ],
+      [
+        "kernel",
+        "reduce先初始化时行和实测为-26而非40"
+      ],
+      [
+        "gate",
+        "用matmul与exp交错测试检测逐tile错误"
+      ],
+      [
+        "gate",
+        "用dequant与reduce联合测试检测行和错误"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "每线程 replay buffer 按 ckernel::math::replay_buf_offset=16 分成 SFPU 半区 [0,16) 与 FPU 半区 [16,32)",
+        "original.mechanism",
+        "整个循环体 20-22 条录在槽 0 起且到 16..19（SFPSETEXP/SFP_STOCH_RND/SFPSTORE/INCRWC 替换前 4 条 MVMUL）"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "original.mechanism",
+        "Wormhole accurate bf16 exp（ckernel_sfpu_exp.h _sfpu_exp_21f_bf16_tti_）整个循环体 20-22 条录在槽 0 起且到 16..19（SFPSETEXP/SFP_STOCH_RND/SFPSTORE/INCRWC 替换前 4 条 MVMUL）"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "每线程 replay buffer 按 ckernel::math::replay_buf_offset=16 分成 SFPU 半区 [0,16) 与 FPU 半区 [16,32)",
+        "cause.behavior",
+        "dequant 体（槽 15..19）越过 SFPU/FPU 分界槽 16，覆写 matmul/reduce 录制的 MOP 体"
+      ],
+      [
+        2,
+        4,
+        "触发",
+        "original.mechanism",
+        "Blackhole/Wormhole dequant 体录于 DEQUANT_REPLAY_SLOT=15、体长 5 跨到 15..19",
+        "cause.behavior",
+        "dequant 体（槽 15..19）越过 SFPU/FPU 分界槽 16，覆写 matmul/reduce 录制的 MOP 体"
+      ],
+      [
+        2,
+        5,
+        "触发",
+        "original.mechanism",
+        "反序（dequant init 先）在 shipped BH 上挂起。",
+        "original.mechanism",
+        "Blackhole/Wormhole dequant 体录于 DEQUANT_REPLAY_SLOT=15、体长 5 跨到 15..19"
+      ],
+      [
+        3,
+        6,
+        "导致",
+        "original.mechanism",
+        "整个循环体 20-22 条录在槽 0 起且到 16..19（SFPSETEXP/SFP_STOCH_RND/SFPSTORE/INCRWC 替换前 4 条 MVMUL），此后每个 matmul/reduce tile 重放被污染程序、静默错"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "cause.behavior",
+        "dequant 体（槽 15..19）越过 SFPU/FPU 分界槽 16，覆写 matmul/reduce 录制的 MOP 体；后续 tile 重放被污染程序",
+        "original.mechanism",
+        "reduce_init<SUM,REDUCE_ROW> 后 dequant_tile_init 再 reduce_tile 时 MOP 重放 4 条 dequant SFPU 指令+4 条 MVMUL"
+      ],
+      [
+        6,
+        7,
+        "导致",
+        "original.behavior",
+        "exp/dequant 之后的所有 matmul/reduce tile 输出静默错误：第一个 tile（在任何 exp/dequant 执行前算的）正确，其后的错；reduce 行和能差到 -26 vs 40。没有 hang、没有 assert（dequant 反向序在 Blackhole 上会挂起）。",
+        "original.mechanism",
+        "此后每个 matmul/reduce tile 重放被污染程序、静默错"
+      ],
+      [
+        6,
+        8,
+        "表现",
+        "original.mechanism",
+        "reduce_init<SUM,REDUCE_ROW> 后 dequant_tile_init 再 reduce_tile 时 MOP 重放 4 条 dequant SFPU 指令+4 条 MVMUL，行和静默错",
+        "original.behavior",
+        "reduce 行和能差到 -26 vs 40。"
+      ],
+      [
+        7,
+        9,
+        "检测",
+        "mitigation.detect",
+        "tt-llk test_matmul_exp_interleave.py / dequant+reduce gtest（报告随附）",
+        "original.mechanism",
+        "Wormhole n150 上 mm_init+exp_tile_init 后逐 tile matmul_tiles+exp_tile(bf16 Dest)，tile0 对、tile1-3 错（test_matmul_exp_interleave.py，LoFi/HiFi4）"
+      ],
+      [
+        8,
+        10,
+        "检测",
+        "mitigation.detect",
+        "tt-llk test_matmul_exp_interleave.py / dequant+reduce gtest（报告随附）",
+        "original.mechanism",
+        "BH/WH 双板 dequant+reduce gtest 复现。"
+      ]
+    ],
+    "limit": "越界须结合槽16分界与各算子的录制起点、长度判断。exp 路径限 Wormhole 的 bf16 Dest accurate 非近似版，实测与 matmul 混用，Blackhole 副本录制16条恰好放下。dequant 路径限 BH/WH 的 fp32 DEST 与 reduce/matmul 混用，实测 reduce 先初始化时行和静默错误，反序挂起仅报告于 shipped BH。首个 tile 正确以其在任何 exp/dequant 执行前算出为前提。其他共享回放缓冲的交替执行场景仅为可能受影响。编目时修复待定，未提供已合入修复的证据。"
+  }
+}

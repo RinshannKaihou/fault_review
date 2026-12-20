@@ -1,0 +1,78 @@
+{
+  "id": "TRN-0369",
+  "sha256": "851133d3e24a1242c8aab6edbde143eab5fb74f0b6bfef630dfd5c6f14b0326c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0369",
+    "nodes": [
+      [
+        "loss",
+        "词表并行本分片无对应词时 maskedTarget 置 -1"
+      ],
+      [
+        "kernel",
+        "op_api 只校验 maskedTarget 长度不校验取值范围"
+      ],
+      [
+        "kernel",
+        "高性能分支直接用越界值算下标并在缓冲区外读写4字节"
+      ],
+      [
+        "grad",
+        "inputGrad 与 weightGrad 各一整行静默错误"
+      ],
+      [
+        "grad",
+        "错误行随 batch 内容变化，梯度异常偶发且难复现"
+      ],
+      [
+        "gate",
+        "msSanitizer memcheck 检出非法读写"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "高性能分支（softmaxOptional 非空）：maskedTarget 出现越界值（如 -1）时 kernel 直接用该值算目标下标，在 softmaxOptional 缓冲区外做 4 字节非法读+非法写",
+        "original.behavior",
+        "词表并行训练用融合线性 CE 梯度算子且 maskedTarget 按惯例置 -1（本分片无该词）时"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "maskedTarget 出现越界值（如 -1）时 kernel 直接用该值算目标下标，在 softmaxOptional 缓冲区外做 4 字节非法读+非法写；op_api 只校验 maskedTarget 长度不校验取值范围。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "maskedTarget[0]=-1 时 inputGradOut/weightGradOut 各一整行（128 元素）与 CPU 标杆不符（maxabs≈1.5），msSanitizer 报同地址 4B illegal read+write（softmax 首地址前 4 字节）",
+        "cause.behavior",
+        "高性能分支直接用 maskedTarget 值算目标下标，op_api 只校验长度不校验取值；-1 等越界值在 softmaxOptional 缓冲区外 4 字节非法读写。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.behavior",
+        "NPU 上该步 input/weight 梯度各有一整行静默错误，同时越界读写相邻显存；训练无报错继续跑，错误行随 batch 内容变化，表现为难复现的偶发梯度异常。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "msSanitizer memcheck 检出 illegal read/write",
+        "original.mechanism",
+        "msSanitizer 报同地址 4B illegal read+write（softmax 首地址前 4 字节）"
+      ]
+    ],
+    "limit": "仅证实 softmaxOptional 非空的高性能分支，越界输入与接口未校验取值范围共同构成触发前提。实测环境为 A2 910B2×8、CANN 9.2.0，BT=64,H=128,V=128,fp16，maskedTarget[0]=-1 时 rc=0，合法值对照组无非法访问。编目时 issue 仍开放，修复待定，建议实现夹取或显式校验，并补充 maskedTarget=-1 的 golden 用例。"
+  }
+}

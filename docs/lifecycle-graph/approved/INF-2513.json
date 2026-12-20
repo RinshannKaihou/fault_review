@@ -1,0 +1,76 @@
+{
+  "id": "INF-2513",
+  "sha256": "6ebe2092efba2f541b1385edd1f752c83b344ddb7025608c92b6d73c3cd4cb61",
+  "model": "kimi-code/k3.1-pro",
+  "graph": {
+    "id": "INF-2513",
+    "nodes": [
+      [
+        "schedule",
+        "n>1 子请求共用 remote_request_id"
+      ],
+      [
+        "kv",
+        "通知计数按 TP 而非 n，达标即释放块"
+      ],
+      [
+        "kv",
+        "并发 prefill 复用重写释放块"
+      ],
+      [
+        "kv",
+        "晚到子读取复用块进行解码"
+      ],
+      [
+        "output",
+        "客户端收到 200 和无关文本"
+      ],
+      [
+        "metric",
+        "prefill 日志每个晚到子请求一条告警"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "AsyncLLM.add_request 把 n>1 拆成 n 个子 EngineCoreRequest、各带同一 kv_transfer_params（同一 remote_request_id）",
+        "cause.behavior",
+        "n 个子请求共享 remote_request_id 各自发读通知；_get_new_notifs 按 req_id 计数不区分发送者，达 expected_consumers（TP 拓扑而非 n）即释放——首子读完即释放"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "首个子读完后 prefill 即释放该请求块，BlockPool.free_blocks 把无 hash 的部分填充尾块前插空闲队列，最容易被下一个 prefill 分配复用并重写。",
+        "original.trigger_surface",
+        "NixlConnector pull 模式 + 请求 n>1 + prefill 侧有并发负载会复用释放块"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "晚到的子把已被其他 prefill 复用重写的块当 KV 用来解码"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "晚到子读到复用块并以 HTTP 200 返回无关文本。"
+      ],
+      [
+        3,
+        5,
+        "检测",
+        "mitigation.detect",
+        "prefill 侧日志『Potentially invalid KV blocks for unrecognized request ... were retrieved by a decode worker. They may have expired.』（每个晚到子请求一条）。"
+      ]
+    ],
+    "limit": "复现需 NixlConnector pull、n>1、读完成时间差及 prefill 并发复用；日志仅是线索，decode TP>prefill TP 的更早释放未实测，修复待定（issue open）。"
+  }
+}

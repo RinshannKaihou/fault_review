@@ -1,0 +1,139 @@
+{
+  "id": "INF-1590",
+  "sha256": "4798627b4b78d631836e6cdc027a22a9e7e0f8b7ccc7565713eae56fd1073250",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1590",
+    "nodes": [
+      [
+        "runtime",
+        "Ascend 上三个 DSA 算子迁至 ACLNN 无状态分派"
+      ],
+      [
+        "runtime",
+        "变长 TND 累计长度逐 step 变化"
+      ],
+      [
+        "runtime",
+        "GatherInfo 缺少可选向量与布尔值的 pair 重载"
+      ],
+      [
+        "runtime",
+        "回退对象内存拷贝使元素值未进入缓存键"
+      ],
+      [
+        "runtime",
+        "对象表示相同但元素不同的 actual-seq 错命中缓存"
+      ],
+      [
+        "loss",
+        "step142 indexer_loss 0.0206→111.3"
+      ],
+      [
+        "grad",
+        "step150 grad_norm 0.25→2232283"
+      ],
+      [
+        "gate",
+        "同一调用构造同表示异元素的 pair 比较 AclnnHash"
+      ],
+      [
+        "gate",
+        "对 actual-seq 做 A->B->A 回归检查输出是否恢复"
+      ],
+      [
+        "runtime",
+        "采用 vector 格式规避后两项指标恢复"
+      ],
+      [
+        "runtime",
+        "FusedInferAttentionScoreAscend 长度错命中风险"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "HyperParallel PR #1107 把三个 DSA custom op 迁到 MS_DISPATCH_ACLNN 后触发：8 卡 TP1+CP4+DP2、seq_length=2560、从 MLA step100 训练到 step150",
+        "original.trigger_surface",
+        "Ascend + ACLNN stateless dispatch；算子入参含 pair<optional<vector<int64_t>>,bool> 变长 host 数组（actual-seq/TND 累计长度）且内容逐 step 变化"
+      ],
+      [
+        1,
+        4,
+        "触发",
+        "original.trigger_surface",
+        "算子入参含 pair<optional<vector<int64_t>>,bool> 变长 host 数组（actual-seq/TND 累计长度）且内容逐 step 变化",
+        "cause.behavior",
+        "vector 的指针/size/capacity 相同即命中，元素值不参与 key。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "静态类型为 pair<optional<vector<int64_t>>,bool> 时 pair 重载不匹配，整个 pair 落入 GatherInfo(const T&) 的 MemcpyToBuf(&value, sizeof(T))",
+        "original.mechanism",
+        "哈希的是 optional/vector/pair 对象本身的内存（data 指针、size、capacity、optional 状态、padding），不含元素值。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "GatherInfo 对 pair<optional<vector<int64_t>>,bool> 没有语义哈希重载，退回对象内存拷贝，vector 的指针/size/capacity 相同即命中，元素值不参与 key。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "cause.behavior",
+        "vector 的指针/size/capacity 相同即命中，元素值不参与 key。",
+        "original.mechanism",
+        "迁移前 indexer_loss=0.020570/grad_norm=0.251021，迁移后 step142 indexer_loss=111.299591、step150 grad_norm=2232283.0，主 loss 不变"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "cause.behavior",
+        "vector 的指针/size/capacity 相同即命中，元素值不参与 key。",
+        "original.mechanism",
+        "迁移前 indexer_loss=0.020570/grad_norm=0.251021，迁移后 step142 indexer_loss=111.299591、step150 grad_norm=2232283.0，主 loss 不变"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对同一 aclnn 调用构造两份元素值不同但对象表示相同的 pair<optional<vector<int64_t>>,bool>，比较 AclnnHash"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "对 actual-seq 做 A->B->A 回归看输出是否回到基线"
+      ],
+      [
+        4,
+        9,
+        "规避",
+        "original.mechanism",
+        "迁移后 step142 indexer_loss=111.299591、step150 grad_norm=2232283.0，主 loss 不变；加 vector 格式规避后回到 0.02057/0.25。"
+      ],
+      [
+        2,
+        10,
+        "可能",
+        "original.mechanism",
+        "静态类型为 pair<optional<vector<int64_t>>,bool> 时 pair 重载不匹配",
+        "original.mechanism",
+        "issue 还指出 MindSpore 自身 FusedInferAttentionScoreAscend 用同一类型保存 query/KV/shared-prefix 实际长度，存在同结构风险但未观测到发散。"
+      ]
+    ],
+    "limit": "本例错命中的共同前提为上述分派路径、复合类型哈希缺陷及变长数组元素变化而对象表示相同。复现为 HyperParallel DSA Indexer 变长 TND 训练，8 卡 TP1+CP4+DP2、seq_length=2560、从 MLA step100 训练到 step150，主 loss 不变。FusedInferAttentionScoreAscend 仅存在同结构风险，未观测到发散。编目时 HyperParallel 临时规避 PR #1173 建议改回重新生成 executor 的路径，细节未核验；MindSpore issue 仍 open，无修复 PR。"
+  }
+}

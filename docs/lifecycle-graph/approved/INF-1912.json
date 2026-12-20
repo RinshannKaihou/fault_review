@@ -1,0 +1,124 @@
+{
+  "id": "INF-1912",
+  "sha256": "1b815d6d277704a9a9a50d5d01f199cb275fd3e2c64776127d94a7ccc61ea43a",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1912",
+    "nodes": [
+      [
+        "runtime",
+        "Ascend EP 的 finalize 已跨 rank 聚合专家输出"
+      ],
+      [
+        "forward",
+        "TP>1 时模型在 FusedMoE 后调用裸 TP 归约"
+      ],
+      [
+        "runtime",
+        "对完整专家输出再次跨 rank 求和"
+      ],
+      [
+        "forward",
+        "MoE 输出值放大约 tp_size 倍"
+      ],
+      [
+        "forward",
+        "logit 分布被破坏"
+      ],
+      [
+        "output",
+        "MiniMax-M2.1 等模型回复乱码"
+      ],
+      [
+        "metric",
+        "无异常、无 NaN、无日志告警"
+      ],
+      [
+        "gate",
+        "同请求对比开关 EP 的输出"
+      ],
+      [
+        "gate",
+        "检查模型前向是否直接调用裸 TP 归约"
+      ],
+      [
+        "config",
+        "MiniMax-M2.1 关闭 EP 后恢复正常"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "Ascend 后端改变了这个契约，在 EP 下总是走自己的 dispatch/combine，同一句裸 all-reduce 就把已经完整的输出在 tp_size 个 rank 上再求和一次，数值放大约 16 倍（TP16 复现），logit 分布被破坏。",
+        "original.trigger_surface",
+        "Ascend EP（MC2/AlltoAll/FusedMC2 finalize 已聚合）+ 模型层裸 tensor_model_parallel_all_reduce + TP>1"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "cause.behavior",
+        "Ascend 的 EP 通信策略在 finalize 里已跨 rank 聚合并输出，模型层随后再调裸 tensor_model_parallel_all_reduce 又求和一次，值放大约 tp_size 倍",
+        "original.trigger_surface",
+        "Ascend EP（MC2/AlltoAll/FusedMC2 finalize 已聚合）+ 模型层裸 tensor_model_parallel_all_reduce + TP>1"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "模型层随后再调裸 tensor_model_parallel_all_reduce 又求和一次，值放大约 tp_size 倍"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "数值放大约 16 倍（TP16 复现），logit 分布被破坏。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "数值放大约 16 倍（TP16 复现），logit 分布被破坏。",
+        "original.behavior",
+        "MiniMax-M2.1（fp8、256 专家、top-8）在 16 卡 Ascend 910B 上以 --tensor-parallel-size 16 --enable-expert-parallel 起服务，任何请求的输出都是乱码；去掉 --enable-expert-parallel 就恢复正常。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.mechanism",
+        "数值放大约 16 倍（TP16 复现），logit 分布被破坏。",
+        "effect.detail",
+        "16 卡 Ascend 910B 开 EP 且 TP=16 时输出乱码；关 EP 正常，无异常、无 NaN、无日志告警。"
+      ],
+      [
+        5,
+        7,
+        "检测",
+        "mitigation.detect",
+        "同请求对比开/关 --enable-expert-parallel 的输出"
+      ],
+      [
+        2,
+        8,
+        "检测",
+        "mitigation.detect",
+        "检查模型 forward 是否直接调 tensor_model_parallel_all_reduce 而非 maybe_all_reduce_tensor_model_parallel"
+      ],
+      [
+        5,
+        9,
+        "规避",
+        "original.behavior",
+        "MiniMax-M2.1（fp8、256 专家、top-8）在 16 卡 Ascend 910B 上以 --tensor-parallel-size 16 --enable-expert-parallel 起服务，任何请求的输出都是乱码；去掉 --enable-expert-parallel 就恢复正常。"
+      ]
+    ],
+    "limit": "重复求和须同时满足 Ascend EP 的 MC2/AlltoAll/FusedMC2 finalize 已聚合、模型随后调用裸 TP 归约及 TP>1。约 16 倍放大复现于 16 卡 Ascend 910B、TP=16；Step3.5 同写法模型也受影响。GPU 上 EP 且 TP>1、DP=1 时裸归约仍有必要。编目时 issue 开放且无修复 PR，改用 self.experts.maybe_all_reduce_tensor_model_parallel 或在 vllm-ascend 加模型级 override 均仅为建议。"
+  }
+}

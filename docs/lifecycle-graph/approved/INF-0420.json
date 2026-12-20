@@ -1,0 +1,124 @@
+{
+  "id": "INF-0420",
+  "sha256": "1525ef7b78e911cd8656aa0a23664236bdb8cc65c3b927dad0345271e85833fb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0420",
+    "nodes": [
+      [
+        "kv",
+        "DSPARK/DFLASH spec v2 且 page_size=1"
+      ],
+      [
+        "kv",
+        "每步每请求预留 committed+2×num_draft_tokens 个槽"
+      ],
+      [
+        "kv",
+        "行宽为 context_len+4+num_draft_tokens"
+      ],
+      [
+        "kv",
+        "接近上下文边界时 KV 预留量超过行宽"
+      ],
+      [
+        "kv",
+        "跨请求写入溢出覆盖邻居行头部"
+      ],
+      [
+        "kv",
+        "释放切片在行尾静默截断"
+      ],
+      [
+        "kv",
+        "溢出尾部 slot 永久泄漏"
+      ],
+      [
+        "kv",
+        "邻居行损坏可能引发 double-free"
+      ],
+      [
+        "runtime",
+        "长 eval 正常完成后空闲自检报 token_to_kv_ 并终止服务"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "SGLang DFLASH-family（含 DSPARK）spec v2 在每步为每请求预留 `committed + 2*num_draft_tokens` KV slot（2x 为 overlap 双缓冲）",
+        "original.trigger_surface",
+        "SGLang 专用；DSPARK/DFLASH spec v2 + `page_size=1`"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "`req_to_token` 行仅在 `page_size>1` 时才按该预留量分配。`page_size=1` 时行宽 = `context_len + 4 + num_draft_tokens`，小于预留水位。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "DSPARK gamma=16（`num_draft_tokens=17`）：行余量=21，每步预留超出量=34。当请求接近上下文边界（`committed > context_len - 13`）时：",
+        "original.behavior",
+        "`page_size=1` + 推测解码 + 接近上下文边界时，KV slot 预留超过行宽"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "`page_size=1` 时行宽 = `context_len + 4 + num_draft_tokens`，小于预留水位。",
+        "original.behavior",
+        "`page_size=1` + 推测解码 + 接近上下文边界时，KV slot 预留超过行宽"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "`page_size=1` + 推测解码 + 接近上下文边界时，KV slot 预留超过行宽 → 跨请求行溢出（邻居行损坏）+ 永久 slot 泄漏。",
+        "effect.detail",
+        "page_size=1、DSPARK gamma=16 时请求接近上下文边界即触发：写入溢出覆盖邻居请求行头部"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.behavior",
+        "`page_size=1` + 推测解码 + 接近上下文边界时，KV slot 预留超过行宽 → 跨请求行溢出（邻居行损坏）+ 永久 slot 泄漏。",
+        "original.mechanism",
+        "release slice `req_to_token[req_idx][start:end]` 在行尾静默 clamp，溢出的尾部 slot 永不释放 → **永久泄漏**"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.mechanism",
+        "release slice `req_to_token[req_idx][start:end]` 在行尾静默 clamp，溢出的尾部 slot 永不释放 → **永久泄漏**（观察到每个边界命中请求泄漏 11-27 slot）"
+      ],
+      [
+        4,
+        7,
+        "可能",
+        "original.mechanism",
+        "邻居行头部被覆盖（二阶损坏/double-free 风险）。"
+      ],
+      [
+        3,
+        8,
+        "表现",
+        "original.behavior",
+        "`page_size=1` + 推测解码 + 接近上下文边界时，KV slot 预留超过行宽 → 跨请求行溢出（邻居行损坏）+ 永久 slot 泄漏。生产症状延迟且混乱：服务在边界命中的长 eval 完成后，被空闲自检 kill。",
+        "original.mechanism",
+        "长 eval 在上下文限截断时正常完成，随后空闲自检 kill 服务器报 `token_to_kv_` 错误。"
+      ]
+    ],
+    "limit": "仅限 SGLang 所述配置。DSPARK gamma=16（num_draft_tokens=17）时边界条件为 committed > context_len - 13，观察到每个边界命中请求永久泄漏 11-27 个 slot，未证实该阈值和泄漏量适用于其他配置。无即时崩溃，double-free 仅为风险，延迟终止服务的具体损坏路径未证实，检测与修复待定。"
+  }
+}

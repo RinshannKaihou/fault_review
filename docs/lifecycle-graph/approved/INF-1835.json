@@ -1,0 +1,129 @@
+{
+  "id": "INF-1835",
+  "sha256": "189f65df55437748b0eb6bb956f7f35522f4581941c50ff14b3eeec4f8ef1fe9",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1835",
+    "nodes": [
+      [
+        "forward",
+        "DFlash 验证步每序列折叠 16 个 query 至一次 FIA 调用"
+      ],
+      [
+        "forward",
+        "同一底层 KV 下改变 query 组边界"
+      ],
+      [
+        "forward",
+        "按 batch 行分组且未维护逐 query 的 causal KV 长度"
+      ],
+      [
+        "forward",
+        "混合批中不同 KV 范围的 query 被并组"
+      ],
+      [
+        "forward",
+        "验证步 attention 输出错误"
+      ],
+      [
+        "forward",
+        "同一底层 KV 仅改 query 分组即得不同输出"
+      ],
+      [
+        "decode",
+        "贪心投机与 target-only 在特定位置分叉"
+      ],
+      [
+        "output",
+        "回答用词不同甚至语义偏离，服务无报错、无 NaN"
+      ],
+      [
+        "kernel",
+        "尾块归约路径切换，恰为 256 或 512 列走特殊树，否则顺序归约"
+      ],
+      [
+        "kernel",
+        "相同输入产生 bf16 漂移"
+      ],
+      [
+        "gate",
+        "同输入贪心逐 token 比对 target-only 与 DFlash"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "验证步把每条序列 16 个 query token 折叠进一次 npu_fused_infer_attention_score 调用。vllm_ascend/attention/attention_v1.py 在折叠时按 batch 行分组 query，没有维护逐 query 的 causal KV 长度"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "在折叠时按 batch 行分组 query，没有维护逐 query 的 causal KV 长度，混合批（不同序列 KV 长度不同）中应看到不同 KV 范围的 query 被并入同一组"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "混合批（不同序列 KV 长度不同）中应看到不同 KV 范围的 query 被并入同一组，产生错误 attention 输出。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "产生错误 attention 输出。报告者给出确定性证据：某请求第 401 位置出现 8-token 与 868-token 的观察事件差，同一底层 KV、仅改 query 分组即得不同输出。"
+      ],
+      [
+        1,
+        5,
+        "导致",
+        "original.mechanism",
+        "同一底层 KV、仅改 query 分组即得不同输出。"
+      ],
+      [
+        4,
+        6,
+        "导致",
+        "original.mechanism",
+        "应看到不同 KV 范围的 query 被并入同一组，产生错误 attention 输出。报告者给出确定性证据：某请求第 401 位置出现 8-token 与 868-token 的观察事件差",
+        "effect.detail",
+        "贪心采样 + 前缀缓存 + DFlash（block 16）下，投机输出与 target-only 基线在特定位置分叉（某请求第 401 位置出现 8-token 与 868-token 观察事件差）"
+      ],
+      [
+        6,
+        7,
+        "表现",
+        "original.behavior",
+        "贪心采样下开启 DFlash 投机解码，输出本应与不带投机的推理逐 token 相同，实际在特定位置开始分叉：同模型同输入的回答出现用词差异甚至语义偏离，服务无报错、无 NaN"
+      ],
+      [
+        1,
+        8,
+        "触发",
+        "original.mechanism",
+        "第二层是 CANN FAI kernel 按 MAX_KV_STACK_LEN=512 分块处理 KV，尾块恰为 256 或 512 列时走 CalcLocalRowSum 特殊归约树、否则走顺序 RowsumTAILTILE，改变 query 组边界即改变走哪条归约路径"
+      ],
+      [
+        8,
+        9,
+        "导致",
+        "original.mechanism",
+        "改变 query 组边界即改变走哪条归约路径，相同输入也产生 bf16 漂移。"
+      ],
+      [
+        6,
+        10,
+        "检测",
+        "mitigation.detect",
+        "同输入贪心分别跑 target-only 与 DFlash 投机，逐 token 比对；出现分叉即验证步 attention 元数据有问题"
+      ]
+    ],
+    "limit": "复现环境为 Ascend 910B、CANN 8.5.1 私有构建、vllm-ascend da421af，开启前缀缓存，混合批各序列 KV 长度不同，DFlash block 16（15 + 1 bonus），155 请求、并发 16、DP2、全 EOS。未单独证明内核 bf16 漂移足以引发 token 分叉。编目时修复方向待维护者确认 FIA 元数据契约，未证实已合入。"
+  }
+}

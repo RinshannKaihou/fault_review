@@ -1,0 +1,120 @@
+{
+  "id": "INF-1394",
+  "sha256": "a0cdcb66cdd164ffeb4541bc30ecbdb06efef5efa3f9613024f2cfb4af2691ac",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1394",
+    "nodes": [
+      [
+        "config",
+        "V2 下 Mamba/KDA 启用 align 和 KVPool"
+      ],
+      [
+        "kv",
+        "约 20K token 长请求重发，L2 命中 20,736 token"
+      ],
+      [
+        "kv",
+        "非 layerwise 同步时先复制源状态到运行状态，再从远端恢复源块"
+      ],
+      [
+        "forward",
+        "D 侧全图回放可能消费预复制的旧源块内容"
+      ],
+      [
+        "output",
+        "热请求 HTTP 200，正文为空，reasoning 重复标点并夹杂异常片段"
+      ],
+      [
+        "output",
+        "热请求 256 token 截断，finish_reason=length"
+      ],
+      [
+        "metric",
+        "缓存命中指标正常且无错误日志"
+      ],
+      [
+        "gate",
+        "对比冷热输出并检查 P 侧 'need to load' 日志"
+      ],
+      [
+        "gate",
+        "关闭 HBM prefix cache 观察能否绕过异常"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "vllm-ascend V2 model runner + Mamba/KDA 混合模型 + --mamba-cache-mode align + KVPool 时，非 layerwise 同步路径调用顺序错误：",
+        "cause.behavior",
+        "非layerwise同步路径中preprocess_state()先复制源状态到运行状态，start_load_kv()后才恢复远端状态到源块，FULL graph回放可能消费旧源块内容。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "实测：约 20k token 合成长 prompt 连续发两条相同请求，第二条 L2 命中 20,736 token（P 日志 kvpool hit tokens: 20736, need to load: 20736）",
+        "original.mechanism",
+        "model_state.preprocess_state() 先执行——决定 Mamba 状态索引并把源状态复制到运行状态（run_fused_precopy），此后 kv_connector.pre_forward() 的 start_load_kv() 才把远端状态恢复到源块。"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "original.mechanism",
+        "此后 kv_connector.pre_forward() 的 start_load_kv() 才把远端状态恢复到源块。因此 FULL graph 回放消费的运行状态可能是拷贝发生时的旧源块内容（远端数据尚未落位）。",
+        "original.trigger_surface",
+        "约 20K token 重复长请求；D 侧 FULL decode graph"
+      ],
+      [
+        3,
+        4,
+        "可能",
+        "original.mechanism",
+        "因此 FULL graph 回放消费的运行状态可能是拷贝发生时的旧源块内容（远端数据尚未落位）。",
+        "original.behavior",
+        "第二次（从 KVPool 恢复 20,736 token 前缀）返回 HTTP 200 但正文为空、reasoning 里全是重复标点和异常片段，256 token 截断。"
+      ],
+      [
+        1,
+        4,
+        "表现",
+        "original.behavior",
+        "对同一约 2 万 token 的长请求：第一次（冷）正常，第二次（从 KVPool 恢复 20,736 token 前缀）返回 HTTP 200 但正文为空、reasoning 里全是重复标点和异常片段，256 token 截断。"
+      ],
+      [
+        1,
+        5,
+        "表现",
+        "original.mechanism",
+        "第二条 L2 命中 20,736 token（P 日志 kvpool hit tokens: 20736, need to load: 20736），输出正文为空、reasoning 大量重复标点与无意义片段、finish_reason=length（256 上限）"
+      ],
+      [
+        1,
+        6,
+        "表现",
+        "original.behavior",
+        "第二次（从 KVPool 恢复 20,736 token 前缀）返回 HTTP 200 但正文为空、reasoning 里全是重复标点和异常片段，256 token 截断。缓存命中指标正常、无任何错误日志。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对比冷/热请求输出与 P 侧 'need to load' 日志；关闭 HBM prefix cache 观察是否绕过；未评估"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "关闭 HBM prefix cache 观察是否绕过；未评估"
+      ]
+    ],
+    "limit": "实测环境为 vllm-ascend V2 model runner、Ascend A3 PD 分离，MultiConnector 含 AscendStoreConnector（use_layerwise=False, load_async=False），D 侧使用 FULL decode graph。冷请求正常，复现需确认 L1=0、L2 非零，HBM 本地命中会掩盖问题。回放消费旧状态仍属推断，检测方案及关闭 HBM prefix cache 的绕过效果未评估。编目回访时主线 #18901 为 open，回移 #19060 为 closed，未证实修复已合入。"
+  }
+}

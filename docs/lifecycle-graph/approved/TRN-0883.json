@@ -1,0 +1,113 @@
+{
+  "id": "TRN-0883",
+  "sha256": "b87b7df587a21bb91c3d72a62f6dbf34ecc752957e6d6532216d83cb078b965d",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0883",
+    "nodes": [
+      [
+        "loss",
+        "Triton LCE 接收含 -100 的 labels"
+      ],
+      [
+        "kernel",
+        "主循环对 -100 掩码恒 False，未写入 _logprobs"
+      ],
+      [
+        "kernel",
+        "sum/mean 归约时无条件读取未初始化内存"
+      ],
+      [
+        "loss",
+        "sum/mean loss 可能为 NaN 或看似有限的残留值"
+      ],
+      [
+        "kernel",
+        "二维标签且不归约时 _logprobs 初值为零"
+      ],
+      [
+        "loss",
+        "二维标签且不归约时掩码 logprob 为 -lse"
+      ],
+      [
+        "loss",
+        "reduction=none 时掩码 logprob 可能为未初始化垃圾"
+      ],
+      [
+        "kernel",
+        "反向 global_ids==labels 对 -100 恒 False"
+      ],
+      [
+        "grad",
+        "反向仍向 prompt/padding 注入非零梯度"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "efficient_entropy_kernel_general_mainloop:370-374 的 mask=(labels>=vocab_left_idx)&(labels<vocab_right_idx) 对 labels=-100 恒 False，_logprobs[token_idx] 从不写入"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "_logprobs[token_idx] 从不写入；_store_selected_logprobs:381 仍无条件 tl.load 该未初始化内存并加到归约结果，reduction=sum/mean 可得到 NaN 或 allocator 残留值。",
+        "original.mechanism",
+        "efficient_entropy_forward 在 lce_cuda.py:652/681 用 torch.empty 分配 _logprobs"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "original.mechanism",
+        "_store_selected_logprobs:381 仍无条件 tl.load 该未初始化内存并加到归约结果，reduction=sum/mean 可得到 NaN 或 allocator 残留值。",
+        "original.behavior",
+        "reduction=sum/mean 的 loss 可能直接是 NaN，也可能只是看似正常的有限值"
+      ],
+      [
+        0,
+        4,
+        "触发",
+        "original.mechanism",
+        "2D labels + reduction='none' 时 _logprobs 初值为 0.0，_store_selected_logprobs 写入 0.0-lse",
+        "effect.detail",
+        "labels=-100 时：sum/mean loss 可能 NaN 或看似有限；reduction='none' 时 logprob 为 -lse 或未初始化垃圾，2D labels 下可写入 -lse"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "2D labels + reduction='none' 时 _logprobs 初值为 0.0，_store_selected_logprobs 写入 0.0-lse"
+      ],
+      [
+        0,
+        6,
+        "可能",
+        "original.behavior",
+        "triton 后端的 fused linear cross entropy 且 labels 含 -100（prompt/padding mask）时，reduction=sum/mean 的 loss 可能直接是 NaN，也可能只是看似正常的有限值；reduction=none 时被掩码 token 的 logprob 是 -lse 或未初始化垃圾"
+      ],
+      [
+        0,
+        7,
+        "触发",
+        "original.mechanism",
+        "efficient_entropy_backward:836-837/985/1639 的 global_ids==labels 对 -100 恒 False，把 -d_logprobs*probs 注入 d_hidden 与 d_weight。"
+      ],
+      [
+        7,
+        8,
+        "导致",
+        "original.mechanism",
+        "efficient_entropy_backward:836-837/985/1639 的 global_ids==labels 对 -100 恒 False，把 -d_logprobs*probs 注入 d_hidden 与 d_weight。",
+        "original.behavior",
+        "反向仍给这些位置注入非零梯度（实测 hidden.grad norm 30.7）。训练不报错、loss 曲线未必异常，但 prompt/padding 位置在被监督，梯度被污染。"
+      ]
+    ],
+    "limit": "结论基于 main acaee214，最小复现为 hidden(2,8,128) bf16、weight(256,128)、前 4 列 labels=-100。reduction=none 时未初始化垃圾对应的标签维度未明确，其他负值和版本未验证。有限 loss 不排除梯度污染。编目时 Triton 后端尚未修复。"
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "id": "INF-2752",
+  "sha256": "1a80f9012c5198aa927d791622766714e8afb89f76960a3598e6a4a7c2bf5f96",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2752",
+    "nodes": [
+      [
+        "kernel",
+        "量化滑窗起点 tile 跨 null block 0"
+      ],
+      [
+        "kernel",
+        "null block 0 的 V scale 非有限"
+      ],
+      [
+        "kernel",
+        "窗外 V 清零后仍将该块 V scale 乘入 P"
+      ],
+      [
+        "kernel",
+        "NaN 进入整行归约"
+      ],
+      [
+        "kernel",
+        "注意力输出整行或大片 NaN 且服务不报错"
+      ],
+      [
+        "gate",
+        "构造跨块上下文对照 fp32 并检查块 0 的 V scale"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "vLLM TRITON_ATTN + int8/fp8/int4 per-token-head KV + sliding window + 窗口起点 tile 跨 null block 0",
+        "cause.behavior",
+        "滑窗外的整块被替换为 null block 时，kernel 只把 V 清零，却仍对窗口起点 tile 内该块的 slot 应用 per-token-head V scale；非有限 scale 直接进归约。"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "null block 的 scale 从未被写过，若其字节非有限，0×NaN=NaN 进入整行归约。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "但每个 key 的 V scale 仍只用 tile_mask 加载（:657-659），随后乘进 P（:728）；null block 的 scale 从未被写过，若其字节非有限，0×NaN=NaN 进入整行归约。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "effect.detail",
+        "窗口起点tile覆盖null block 0且block 0的V scale非有限时，输出整行或大片NaN；服务不报错；纯BF16或关闭滑窗正常。"
+      ],
+      [
+        4,
+        5,
+        "检测",
+        "mitigation.detect",
+        "对 int8/fp8/int4 per-token-head KV + sliding window 的请求，构造窗口起点 tile 覆盖 null block 0 的上下文长度，与 fp32 参考比较；检查 null block 的 V scale 是否为非有限。"
+      ]
+    ],
+    "limit": "B200 上 TRITON_ATTN 使用 int8/fp8/int4 per-token-head KV 时，需滑窗起点 tile 覆盖 null block 0 且其 V scale 非有限。纯 BF16 KV 或关闭滑窗正常。坏字节来源未定位，未证实异常传播至生成回复。编目时修复分支已通过新增测试，PR 尚未提交。"
+  }
+}

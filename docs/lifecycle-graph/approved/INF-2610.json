@@ -1,0 +1,111 @@
+{
+  "id": "INF-2610",
+  "sha256": "abf2b8bb1dbfb0ed76758facc34170e3da543abee0a7d71a3bfa877b58de5334",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2610",
+    "nodes": [
+      [
+        "config",
+        "TND_NTD + sparse_mode=3 的 verify 批"
+      ],
+      [
+        "kv",
+        "MLA KV 池未写行残留 NaN"
+      ],
+      [
+        "kernel",
+        "按 2048 宽对齐越过 actual_seq_kvlen 读未写 NaN 行"
+      ],
+      [
+        "kernel",
+        "被 mask 的 NaN 行仍参与 softmax"
+      ],
+      [
+        "kernel",
+        "verify 时 FIA 输出 [16,4,512] 全 NaN"
+      ],
+      [
+        "output",
+        "后续请求出现空回复或乱码"
+      ],
+      [
+        "metric",
+        "对照引用块的 k_nope NaN 行数与算子输出 NaN 计数"
+      ],
+      [
+        "kv",
+        "decode 前清零引用块中含 NaN 行的块"
+      ],
+      [
+        "config",
+        "关闭投机解码"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "cause.behavior",
+        "TND_NTD + sparse_mode=3 的 verify 批上，kernel 按 2048 宽 mask 块对齐读，越过 actual_seq_kvlen 读到 KV 池未写行 NaN，被 mask 的行仍经 softmax 传播。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "MLA KV 池用 torch.empty 分配，从未写的行残留 NaN；启动 warmup 也会把自己序列长度之外的块写成 NaN。",
+        "original.mechanism",
+        "kernel 按 mask 的 2048 宽跨度做块对齐读，越过 actual_seq_kvlen 读到这些未写行"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "越过 actual_seq_kvlen 读到这些未写行；被 mask 的 NaN 行仍参与 softmax"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "被 mask 的 NaN 行仍参与 softmax，使整个 verify 输出变 NaN（16 head×4 token×512 维）",
+        "effect.detail",
+        "第二个请求拿到未写块后 verify 输出 [16,4,512] 全 NaN"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "第二个及之后的请求会在 verify 步整体输出 NaN：一次生成 4 个 token、16 个 head、512 维全部是 NaN，表现为空回复或乱码"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "在 verify 步前读取 block_table 引用块的 k_nope 视图统计 NaN 行数，并与 attention 输出的 NaN 计数对照"
+      ],
+      [
+        4,
+        7,
+        "规避",
+        "mitigation.fix",
+        "规避：decode 前把 block_table 引用块中含 NaN 行的块清零（已写行有限、不受影响）"
+      ],
+      [
+        4,
+        8,
+        "规避",
+        "original.behavior",
+        "把投机关掉、或把 KV 池里含 NaN 的块先清零，同一 workload 立刻恢复正常",
+        "original.mechanism",
+        "关掉 drafting（0 个 verify 步）同一 workload 完全干净。"
+      ]
+    ],
+    "limit": "复现环境为 vllm-ascend v0.32.0rc1、Ascend950DT×2、TP2、--enforce-eager、Kimi-Linear-48B-A3B-Instruct FP8、ngram num_speculative_tokens=3，前缀缓存开关均可复现。越过实际序列长度且读到 NaN 行是共同前提。首个请求命中 warmup 已写有限值的块而正常，第二个请求拿到未写块后失败。清零和关闭投机仅为规避，编目记录时 issue 仍 open，未核实修复。"
+  }
+}

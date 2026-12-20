@@ -1,0 +1,102 @@
+{
+  "id": "TRN-0887",
+  "sha256": "718f752bdc7b8d54333a4455413990e6b67b77c1c26e58078c8595bdedf9e6c0",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0887",
+    "nodes": [
+      [
+        "kernel",
+        "A16W4 MSD 仅按 avgMSize≤16 门控"
+      ],
+      [
+        "forward",
+        "MoE 路由偏斜使单个专家 mSize>32"
+      ],
+      [
+        "kernel",
+        "第二块 a2 误用 mL1Size 计算源偏移"
+      ],
+      [
+        "kernel",
+        "a2 读错行使 C1/C2 配对错乱"
+      ],
+      [
+        "kernel",
+        "超限组 GMM 输出静默偏离参考，其余组正确"
+      ],
+      [
+        "forward",
+        "MoE 路由偏斜时 logits 静默出错"
+      ],
+      [
+        "grad",
+        "训练时错误梯度传入后续层"
+      ],
+      [
+        "metric",
+        "逐行对比 golden 或检查下游 logits"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "CheckA16W4MsdEnable 只校验 avgMSize<=16，groupList={64,8,8,8,8,8,8,8}（avg=15）会通过门控并自动进入 MSD。",
+        "cause.behavior",
+        "a2 第二块 DataCopy 的源偏移用 mL1Size 而不是该组实际 mSize"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "训练/推理的 MoE 专家前向在路由偏斜使某专家超过 32 token 时静默错值",
+        "cause.behavior",
+        "a2 第二块 DataCopy 的源偏移用 mL1Size 而不是该组实际 mSize；当组内 mSize>32 时 mL1Size 被钳到 32"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "a2 基址应按该组实际 mSize（或与写侧 UnfoldAMatrix 布局一致）计算，但这里用了 mL1Size。当 mSize<=32 时 mL1Size==mSize，恰好正确；mSize>32 时 mL1Size=32（或尾块大小），第二块 a2 读到的行与第一块不匹配，C1/C2 配对错乱。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "当组内 mSize>32 时 mL1Size 被钳到 32，读到的行与第一块不匹配，C1/C2 配对错乱",
+        "effect.detail",
+        "Atlas A3/CANN 9.2.1 A16W4 MSD，groupList 平均≤16 但某组 mSize>32 时，该组输出偏离参考、其余组正确；rc=0、无 ACL 错误、无 NaN，MoE 路由偏斜时静默错 logits。"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "effect.detail",
+        "该组输出偏离参考、其余组正确；rc=0、无 ACL 错误、无 NaN，MoE 路由偏斜时静默错 logits。"
+      ],
+      [
+        4,
+        6,
+        "可能",
+        "original.behavior",
+        "训练时会把错误的专家输出和梯度带进后续层。",
+        "original.mechanism",
+        "训练侧为同一 GMM 算子路径，本 issue 未单独给出训练步实测。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "original.behavior",
+        "该组输出整段偏离参考，其它组仍正确。算子返回 rc=0，无 ACL 错误、无 NaN；只有逐行对 golden 或看下游 logits 才能发现"
+      ]
+    ],
+    "limit": "复现限于 Atlas A3/CANN 9.2.1 的 A16W4 MSD 路径，avgMSize≤16 通过门控且单组 mSize>32 是共同前提；mSize≤32 时偏移正确。训练步及梯度影响未单独实测。按实际 mSize 或写侧布局调整偏移并补充偏斜分组回归用例仅为建议，编目时未核实修复 PR。"
+  }
+}

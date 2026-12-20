@@ -1,0 +1,122 @@
+{
+  "id": "INF-1758",
+  "sha256": "a15b539ecee6aa1ce403fd067e0f4c3f9dcb689650fb23ac2a87ab30693b00b0",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1758",
+    "nodes": [
+      [
+        "runtime",
+        "NPU Event.record 接收56字节的torch.Stream()"
+      ],
+      [
+        "runtime",
+        "record 未检查类型便按 THNPStream 取流"
+      ],
+      [
+        "runtime",
+        "越界读取偏移 56 处的 npu_stream"
+      ],
+      [
+        "runtime",
+        "垃圾数据被解释为设备索引随机的 NPUStream"
+      ],
+      [
+        "runtime",
+        "设备索引不匹配时抛出 Event device 不匹配错误"
+      ],
+      [
+        "runtime",
+        "设备索引恰好匹配时可能向垃圾流下发 record 任务"
+      ],
+      [
+        "runtime",
+        "事件可能被记录到不存在的流上"
+      ],
+      [
+        "runtime",
+        "后续 wait 的时序依赖可能落空"
+      ],
+      [
+        "runtime",
+        "多流推理可能出现难以复现的脏读"
+      ],
+      [
+        "gate",
+        "遍测四种流与事件组合并用 ASAN 确认越界读"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "torch.Stream() 走 THPStream_pynew → tp_alloc(THPStreamType)（torch/csrc/Stream.cpp L69、L487），只分配 56 字节；torch.npu.Stream() 走 THNPStream_pynew（torch_npu/csrc/npu/Stream.cpp L46、L161）分配完整大小。",
+        "original.mechanism",
+        "THNPEvent_record（torch_npu/csrc/npu/Event.cpp L135-141）签名声明 THNPStream*，注册为 METH_O（L210）不做参数类型检查，直接 self->npu_event.record(stream->npu_stream) 读偏移 56 之后的未分配内存，属 UB"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "THNPEvent_record（torch_npu/csrc/npu/Event.cpp L135-141）签名声明 THNPStream*，注册为 METH_O（L210）不做参数类型检查，直接 self->npu_event.record(stream->npu_stream) 读偏移 56 之后的未分配内存，属 UB"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "读偏移 56 之后的未分配内存，属 UB；读到的垃圾被解释为 NPUStream，其 device_index() 随机。"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "L101 checkNotExternalStream 与 L106-113 的 TORCH_CHECK 才因 device_index 不匹配抛 \"Event device ... does not match recording stream's device\"——报错是 UB 的幸运结果"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.mechanism",
+        "若垃圾 device_index 恰好匹配就会继续 LaunchRecordEventTask。",
+        "effect.detail",
+        "垃圾 device_index 恰好相等时会按垃圾流继续下发 record 任务。"
+      ],
+      [
+        5,
+        6,
+        "可能",
+        "effect.detail",
+        "垃圾 device_index 恰好相等时会按垃圾流继续下发 record 任务。",
+        "original.behavior",
+        "换个调用顺序或换个对象就可能不报错，却把事件记到一个不存在的流上"
+      ],
+      [
+        6,
+        7,
+        "可能",
+        "original.behavior",
+        "却把事件记到一个不存在的流上，后续 wait 的时序依赖落空"
+      ],
+      [
+        7,
+        8,
+        "可能",
+        "original.behavior",
+        "后续 wait 的时序依赖落空，多流推理出现难以复现的脏读。"
+      ],
+      [
+        2,
+        9,
+        "检测",
+        "mitigation.detect",
+        "把 torch.Stream/torch.npu.Stream 与 torch.Event/torch.npu.Event 的四种组合逐一喂给 record/wait/elapsed_time；越界读用 ASAN 确认"
+      ]
+    ],
+    "limit": "越界读以传入仅分配基类大小的 torch.Stream() 且入口缺少类型检查为共同前提。torch.npu.Stream() 分配完整大小。报错是未定义行为的偶然结果，误下发及脏读不保证复现。wait、elapsed_time 与 __eq__ 也缺检查，未逐一证实相同后果。编目时 issue 已关闭，未提供修复 PR，仅建议仿照 CUDA/XPU 在入口检查类型、转为基类 THPStream* 并用 c10::Stream::unpack3 从基类字段重建流。"
+  }
+}

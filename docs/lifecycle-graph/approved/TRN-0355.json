@@ -1,0 +1,131 @@
+{
+  "id": "TRN-0355",
+  "sha256": "3df77167dd0af945974131506d7fd0a467b07ce47d311260271903708d64f7cb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0355",
+    "nodes": [
+      [
+        "batch",
+        "某 rank 所有有效 KV 段均短于 compress_ratio"
+      ],
+      [
+        "forward",
+        "该 rank 无法生成有效压缩 KV"
+      ],
+      [
+        "grad",
+        "空 rank 跳过索引器、压缩器及索引损失反传"
+      ],
+      [
+        "runtime",
+        "空 rank 未参与 CP all_gather"
+      ],
+      [
+        "runtime",
+        "非空 rank 在索引损失反传中执行 CP all_gather"
+      ],
+      [
+        "runtime",
+        "各 rank 反向集合通信顺序错位"
+      ],
+      [
+        "runtime",
+        "训练作业挂起且无 loss 也无报错"
+      ],
+      [
+        "grad",
+        "各 rank 自动微分图不一致"
+      ],
+      [
+        "grad",
+        "空 rank 部分参数未触发梯度 hook 与梯度 bucket"
+      ],
+      [
+        "kernel",
+        "用虚拟输入强行进入融合算子时形状校验失败、非法索引或白算"
+      ],
+      [
+        "gate",
+        "统计各 rank 压缩段数并比对损失跟踪键与梯度桶顺序"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "导致",
+        "original.mechanism",
+        "某些 rank 上所有有效 KV segment 都短于 compress_ratio，该 rank 生成不了有效 compressed KV。"
+      ],
+      [
+        1,
+        2,
+        "触发",
+        "original.mechanism",
+        "该 rank 生成不了有效 compressed KV。非空 rank 继续走 indexer、compressor 和 fused indexer-loss 的 backward，空 rank 提前跳过相关计算"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "空 rank 提前跳过相关计算，于是 1) 各 rank autograd graph 不一致；2) 空 rank 不触发部分参数的 gradient hook 与 distributed gradient bucket；3) 非空 rank 在 fused indexer-loss backward 里做 CP all_gather，空 rank 没参与，collective 顺序错位；"
+      ],
+      [
+        3,
+        5,
+        "导致",
+        "original.mechanism",
+        "非空 rank 在 fused indexer-loss backward 里做 CP all_gather，空 rank 没参与，collective 顺序错位；"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "非空 rank 在 fused indexer-loss backward 里做 CP all_gather，空 rank 没参与，collective 顺序错位；"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "effect.detail",
+        "空 rank 场景下 backward collective 顺序不一致直接 hang；",
+        "original.behavior",
+        "整个作业卡住不动（hang），既没有 loss 也没有报错"
+      ],
+      [
+        2,
+        7,
+        "导致",
+        "original.mechanism",
+        "非空 rank 继续走 indexer、compressor 和 fused indexer-loss 的 backward，空 rank 提前跳过相关计算，于是 1) 各 rank autograd graph 不一致；"
+      ],
+      [
+        2,
+        8,
+        "导致",
+        "original.mechanism",
+        "空 rank 提前跳过相关计算，于是 1) 各 rank autograd graph 不一致；2) 空 rank 不触发部分参数的 gradient hook 与 distributed gradient bucket；"
+      ],
+      [
+        1,
+        9,
+        "触发",
+        "original.mechanism",
+        "若用 dummy KV/dummy top-k/dummy weights 强行进入 fused op，会 shape 校验失败、非法索引或白算；",
+        "effect.detail",
+        "空 rank 还缺 indexer/compressor 的 grad hook 与 bucket，用 dummy KV 硬闯会 shape 校验失败或非法索引。"
+      ],
+      [
+        2,
+        10,
+        "检测",
+        "mitigation.detect",
+        "统计各 rank 的 compressed KV 段数，空 rank 与非空 rank 的 loss tracker key、grad bucket 顺序比对"
+      ]
+    ],
+    "limit": "编目环境为 CANN 9.1.0。触发需 DeepSeek-V4 CSA、TND、CP 且启用 indexer loss，通信错位需空 rank 缺席而非空 rank 继续通信。同配置下数据切分均匀且无空 rank 时正常，activation recompute 或 distributed optimizer 会放大顺序不一致。虚拟输入分支仅在强行进入融合算子时成立。用 NPU Tensor .item() 判空会在非空路径上引入额外 Host-Device 同步，未证明该代价依赖实际出现空 rank。编目时 issue 已关闭，提出零梯度锚点、空 rank 通信锚点及统一通信参数的方案，未提供修复合入证据。"
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "id": "INF-2582",
+  "sha256": "83441ed19e311a74d9d1543dff2bf0eb3806a7173544f3221896a7f7ece64075",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2582",
+    "nodes": [
+      [
+        "kernel",
+        "容量32下 slotMapping 为负或≥32"
+      ],
+      [
+        "kernel",
+        "未校验 slot 直接取址写缓存"
+      ],
+      [
+        "kv",
+        "KV 写入错位甚至跨张量"
+      ],
+      [
+        "forward",
+        "后续 attention 读到错位或串请求 KV"
+      ],
+      [
+        "runtime",
+        "越界调用两段仍返回 0/0"
+      ],
+      [
+        "kv",
+        "同输入重复6次得到5种 kCacheRef 签名"
+      ],
+      [
+        "gate",
+        "预填缓存统计写入并重复比较签名"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "PerTokenPerHead；kCache/vCache [4,2,8,128] fp8、容量 32；slotMapping 含负值或 ≥32。",
+        "original.mechanism",
+        "在 slotMapping 元素越界或为负时两段返回 0/0，但 kernel 按 b=slot/BlockSize、o=slot%BlockSize 直接取址。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "kernel 按 b=slot/BlockSize、o=slot%BlockSize 直接取址，不校验 slotMapping 是否落在 [0,BlockNum*BlockSize-1]，负值与越界值被回绕或跨张量寻址。",
+        "original.mechanism",
+        "slot=[-1]*8 写 kCache slot31、vCache 整批不写；slot=[-8]*8 写 kCache slot24；slot=[32]*8 时 kCache 一个 slot 未写、vCache slot0 被写；slot=[33]*8 写 vCache slot1。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "KV cache 写入落到别的 slot 甚至另一个张量：本该写入的位置保持旧值，相邻请求的 vCache 被污染；同一请求重复运行写出的 cache 内容不一致，后续 attention 读到错位/串请求的 KV"
+      ],
+      [
+        1,
+        4,
+        "表现",
+        "original.mechanism",
+        "在 slotMapping 元素越界或为负时两段返回 0/0，但 kernel 按 b=slot/BlockSize、o=slot%BlockSize 直接取址。"
+      ],
+      [
+        1,
+        5,
+        "表现",
+        "cause.behavior",
+        "kernel 按 b=slot/BlockSize、o=slot%BlockSize 直接取址，不校验 slotMapping 是否落在 [0,BlockNum*BlockSize-1]，负值与越界值被回绕或跨张量寻址。",
+        "original.mechanism",
+        "同一输入签名 6845708d3c7c 重复 6 次，kCacheRef 得到 5 种不同签名。"
+      ],
+      [
+        2,
+        6,
+        "检测",
+        "mitigation.detect",
+        "slotMapping 注入 -1/32/33，kCache/vCache 预填 0 后按 slot 统计是否被写；重复 6 次比较签名。"
+      ],
+      [
+        5,
+        6,
+        "检测",
+        "mitigation.detect",
+        "slotMapping 注入 -1/32/33，kCache/vCache 预填 0 后按 slot 统计是否被写；重复 6 次比较签名。"
+      ]
+    ],
+    "limit": "实测限于 Ascend950PR、CANN 9.3.0、torch_npu 2.14.0、master 6ba3026e 的 PerTokenPerHead 配置，kCache/vCache 为 [4,2,8,128] fp8、容量32。后续 attention 影响未独立验证，同输入产生不同签名的底层机制未查明。编目时 issue 仍开放，未附修复 PR，返回 161002 或钳制仅为报告者建议。"
+  }
+}

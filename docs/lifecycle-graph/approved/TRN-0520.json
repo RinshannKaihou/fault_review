@@ -1,0 +1,72 @@
+{
+  "id": "TRN-0520",
+  "sha256": "853809a08a7ff10c9e27eacd72d80092d63e338fd65cfa88de4f3af673389c57",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0520",
+    "nodes": [
+      [
+        "runtime",
+        "ReduceScatterV 的 RDMA 写后缺设备 DMA 屏障"
+      ],
+      [
+        "kernel",
+        "LocalReduce 读到尚未写完的 slot"
+      ],
+      [
+        "kernel",
+        "PROD 或 INT64/UINT64/FP64 归约静默错值"
+      ],
+      [
+        "grad",
+        "梯度归约被污染"
+      ],
+      [
+        "grad",
+        "训练数值漂移"
+      ],
+      [
+        "gate",
+        "规约结果与单卡参考对比并做一致性自检"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "可能",
+        "original.mechanism",
+        "通过 SendRecvWrite 向远端 hcclBuff 发起 RDMA write，随后 PostSyncInterThreads 只完成 host 侧线程同步，未保证 device 侧 DMA 写落盘；紧接的 PostCopy 从本地 hcclBuff 读取数据做 LocalReduce，可能读到尚未写入完成的 slot。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.behavior",
+        "多卡 NPU 训练使用 ReduceScatterV 做 PROD 规约或 INT64/UINT64/FP64 类型归约时，部分卡读到未完成的远端写、规约结果静默错误（实测 16 卡 INT32 PROD 期望 2147483647 实得 -501334399）"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.behavior",
+        "部分卡读到未完成的远端写、规约结果静默错误（实测 16 卡 INT32 PROD 期望 2147483647 实得 -501334399）；梯度归约被污染后训练数值漂移"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "梯度归约被污染后训练数值漂移，无报错无超时，随通信时序偶发"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "规约结果与单卡参考对比；对 64 位/PROD 场景跑一致性自检"
+      ]
+    ],
+    "limit": "多卡 NPU 训练中随通信时序偶发，无报错无超时，PROD 规约受影响最重。实测条件为 16 卡 INT32 PROD、countSize=2097152，期望 2147483647，实得 -501334399。非 V 版已修复，编目快照时 V 版 PR !3805 仍未合入，仅建议补齐设备 DMA 屏障及 PostCopy 的 UINT64/FP64 判断。"
+  }
+}

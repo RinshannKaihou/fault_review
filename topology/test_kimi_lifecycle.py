@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -33,7 +34,7 @@ class TestKimiLifecycle(unittest.TestCase):
         self.root = Path(resources.enter_context(tempfile.TemporaryDirectory())).resolve()
         resources.enter_context(patch.object(lifecycle, "ROOT", self.root))
         resources.enter_context(patch.object(lifecycle, "CAT", self.root / "catalogs"))
-        resources.enter_context(patch.object(lifecycle, "pending_ids", return_value=KEYS))
+        self.pending = resources.enter_context(patch.object(lifecycle, "pending_ids", return_value=KEYS))
         for key in KEYS:
             source = {"id": key, "kind": "故障", "status": "active", "title": "合成案例",
                       "slug": "fake", "cause": {"objects": [], "behavior": QUOTE},
@@ -50,6 +51,14 @@ class TestKimiLifecycle(unittest.TestCase):
             self.assertEqual(kimi.main(args), code)
         self.assertNotIn("private-stderr", output.getvalue() + err.getvalue())
         return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def pending_window(self, start, size=15):
+        source, _ = lifecycle.read_source(KEYS[0])
+        keys = [f"{'TRN' if i % 3 == 0 else 'INF'}-{start + i:04}" for i in range(size)]
+        for key in keys:
+            lifecycle.entry_path(key).write_text(json.dumps(dict(source, id=key)), encoding="utf8")
+        self.pending.return_value = keys
+        return kimi.interleave(keys)
 
     def test_preview_and_explicit_ids(self):
         self.assertEqual(self.cli("--limit", "10", "--sample")[0]["ids"], KEYS)
@@ -257,6 +266,146 @@ class TestKimiLifecycle(unittest.TestCase):
         self.assertEqual((stopped["stopped"], stopped["stop_reason"]), (True, "rate_limit"))
         self.assertEqual((stopped["processed"], stopped["saved"], stopped["failed"]), (2, 1, 1))
         self.assertEqual(self.run_cli.call_count, 2)
+
+    def test_profile_must_still_be_standard_max_for_each_case(self):
+        with patch.object(kimi, "check_max_profile", side_effect=[
+                None, None, kimi.CLIError("nonstandard_model_or_effort")]):
+            self.run_cli.return_value = process({"role": "assistant", "content": json.dumps(answer(KEYS[0]))})
+            summary = self.cli("--run", "--all-pending", "--require-max", code=1)[-1]
+        self.assertEqual((summary["saved"], summary["reason"]), (1, "nonstandard_model_or_effort"))
+        self.run_cli.assert_called_once()
+
+    def test_max_guard_rejects_fast_alias_and_lower_effort(self):
+        import sys
+        if sys.version_info < (3, 11):
+            self.skipTest("max guard requires tomllib")
+        with patch.object(Path, "home", return_value=self.root):
+            config = self.root / ".kimi-code/config.toml"
+            config.parent.mkdir()
+            for model, effort in [("k3.1-pro-highspeed", "max"), ("k3.1-pro", "high"), ("k3.1-pro", "max")]:
+                config.write_text('[models."kimi-code/k3.1-pro"]\nprovider = "managed:kimi-code"\n'
+                                  f'model = "{model}"\n[thinking]\nenabled = true\neffort = "{effort}"\n')
+                if model == "k3.1-pro" and effort == "max":
+                    self.assertEqual(self.cli("--require-max", "--limit", "1")[0]["effort"], "max")
+                else:
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        kimi.main(["--run", "--require-max", "--limit", "1"])
+        self.run_cli.assert_not_called()
+
+    def test_single_writer_stop_and_resume(self):
+        def during_call(*args, **kw):
+            self.assertEqual(kimi.latest_run()["state"], "running")
+            self.assertEqual(kimi.latest_run()["in_flight"], KEYS[:1])
+            self.assertEqual(self.cli("--run", "--all-pending", code=1)[-1]["error"], "already_running")
+            self.assertEqual(self.cli("--stop")[0]["state"], "draining")
+            self.assertEqual(kimi.latest_run()["state"], "draining")
+            return process({"role":"assistant", "content":json.dumps(answer(KEYS[0]))})
+        self.run_cli.side_effect = during_call
+        summary = self.cli("--run", "--all-pending", code=1)[-1]
+        self.assertEqual((summary["saved"], summary["reason"]), (1, "user_pause"))
+        self.run_cli.assert_called_once()
+        self.assertEqual(self.cli("--stop")[0]["state"], "idle")
+        self.assertEqual(self.cli("--all-pending")[0]["ids"], KEYS[1:])
+
+    def test_invalid_worker_count_never_starts_a_request(self):
+        for workers in ("-1", "0", "6", "1.5"):
+            with self.subTest(workers=workers), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                kimi.main(["--run", "--workers", workers, "--all-pending"])
+        self.run_cli.assert_not_called()
+        self.assertFalse((self.root / "data").exists())
+
+    def test_worker_limit_and_exactly_once_across_batches(self):
+        for workers in range(1, 6):
+            with self.subTest(workers=workers):
+                keys = self.pending_window(9000 + 100 * workers)
+                first_wave = threading.Barrier(workers, timeout=5)
+                lock = threading.Lock()
+                started = []
+                active = peak = 0
+
+                def simulate(cmd, **kw):
+                    nonlocal active, peak
+                    key = json.loads(cmd[-1])["id"]
+                    with lock:
+                        started.append(key)
+                        active += 1
+                        peak = max(peak, active)
+                        first = len(started) <= workers
+                    try:
+                        if first:
+                            first_wave.wait()
+                        return process({"role": "assistant", "content": json.dumps(answer(key))})
+                    finally:
+                        with lock:
+                            active -= 1
+
+                self.run_cli.side_effect = simulate
+                rows = self.cli("--run", "--workers", str(workers), "--all-pending", "--batch-size", "7")
+                self.assertEqual(peak, workers)
+                self.assertCountEqual(started, keys)
+                self.assertEqual([r["saved"] for r in rows if r.get("event") == "batch"], [7, 7, 1])
+                self.assertEqual((rows[-1]["saved"], rows[-1]["remaining"], rows[-1]["stopped"]),
+                                 (len(keys), 0, False))
+                events = [json.loads(line) for line in (self.root / rows[-1]["log"]).read_text().splitlines()]
+                self.assertEqual(events[0]["workers"], workers)
+                for event in ("case_start", "case"):
+                    self.assertCountEqual([(r["batch"], r["id"]) for r in events if r["event"] == event],
+                                          [(i // 7 + 1, key) for i, key in enumerate(keys)])
+                self.assertEqual(self.cli("--all-pending")[0]["requests"], 0)
+
+    def test_quota_stops_dispatch_but_keeps_inflight_results_and_reason(self):
+        for start, diagnostic, reason in ((9600, b"HTTP 429", "rate_limit"),
+                                          (9700, b"Subscription limit reached", "subscription_limit")):
+            with self.subTest(reason=reason):
+                keys = self.pending_window(start)
+                # The third submission fails first, before either earlier request finishes.
+                limited = keys[2]
+                saved = [key for key in keys[:5] if key != limited]
+                first_wave = threading.Barrier(5, timeout=5)
+                failure_logged = threading.Event()
+                emit = kimi.emit
+                progress = []
+
+                def observe(**row):
+                    emit(**row)
+                    if row.get("event") == "case":
+                        progress.append(kimi.latest_run()["stop_reason"])
+                        if row["status"] == "failed":
+                            failure_logged.set()
+
+                def simulate(cmd, **kw):
+                    key = json.loads(cmd[-1])["id"]
+                    if key in keys[:5]:
+                        first_wave.wait()
+                    if key == limited:
+                        result = process(code=1)
+                        result.stderr = diagnostic + b" private-stderr"
+                        return result
+                    # Finish other calls strictly after the error, independent of thread timing.
+                    self.assertTrue(failure_logged.wait(5))
+                    return process({"role": "assistant", "content": json.dumps(answer(key))})
+
+                self.run_cli.reset_mock()
+                self.run_cli.side_effect = simulate
+                with patch.object(kimi, "emit", observe):
+                    rows = self.cli("--run", "--workers", "5", "--all-pending", "--batch-size", "7", code=1)
+                self.assertCountEqual([json.loads(c.args[0][-1])["id"] for c in self.run_cli.call_args_list],
+                                      keys[:5])
+                summary = rows[-1]
+                self.assertEqual((summary["stopped"], summary["saved"], summary["failed"], summary["remaining"]),
+                                 (True, 4, 1, len(keys) - 5))
+                events = [json.loads(line) for line in (self.root / summary["log"]).read_text().splitlines()]
+                cases = [r for r in events if r["event"] == "case"]
+                self.assertEqual((cases[0]["id"], cases[0]["reason"]), (limited, reason))
+                self.assertCountEqual([r["id"] for r in cases[1:] if r["status"] == "saved"], saved)
+                self.assertEqual(progress, [reason] * 5)
+                self.assertEqual(events[-1], summary)
+                status = self.cli("--status")[0]["latest_run"]
+                self.assertEqual((status["stopped"], status["stop_reason"], status["processed"]),
+                                 (True, reason, 5))
+                self.assertCountEqual(self.cli("--all-pending")[0]["ids"], [limited, *keys[5:]])
+                for key in saved:
+                    self.assertEqual(json.loads(batch.candidate_path(key).read_text())["graph"], answer(key))
 
     def test_subscription_and_unknown_errors_stop_before_next_case(self):
         cases = [(b"Subscription limit reached", "subscription_limit"),

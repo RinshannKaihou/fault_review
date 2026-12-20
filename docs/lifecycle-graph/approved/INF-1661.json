@@ -1,0 +1,107 @@
+{
+  "id": "INF-1661",
+  "sha256": "58976f61ba04e16bbab7b6f7892df739fe882fc9bad70bd39a2f301de30e4fce",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1661",
+    "nodes": [
+      [
+        "kernel",
+        "aclnnGather 标量路径遇到负值或越界索引"
+      ],
+      [
+        "kernel",
+        "未校验索引范围就计算 GM 偏移"
+      ],
+      [
+        "kernel",
+        "负索引转无符号后形成巨大偏移"
+      ],
+      [
+        "kernel",
+        "-1 回绕读取最后一行得到 6.0"
+      ],
+      [
+        "kernel",
+        "-1000000 越界读出垃圾值 0.0"
+      ],
+      [
+        "runtime",
+        "两种负索引下接口及同步均返回成功"
+      ],
+      [
+        "forward",
+        "个别 token 静默取数错误"
+      ],
+      [
+        "gate",
+        "用两种负索引与 CPU torch.gather 对照"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "aclnnGather 命中 gather_elements_v2 scalar 内核 + indices 含负值或越界值",
+        "cause.behavior",
+        "gather_elements_v2_scalar.h 把 xGatherPos 直接乘 xPostDim_ 算 GM 偏移，无 [0,gatherDim) 检查"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "xGatherPos 使用前没有 [0, gatherDim) 检查，负值转无符号后变成巨大偏移，属 OOB GM 读或回绕。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "xGatherPos 使用前没有 [0, gatherDim) 检查，负值转无符号后变成巨大偏移，属 OOB GM 读或回绕。",
+        "original.mechanism",
+        "index[0][0]=-1 时 GetWorkspaceSize/Gather/Sync 全返回 0（SUCCESS）、out[0][0]=6.0（把 -1 当最后一行）"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "xGatherPos 使用前没有 [0, gatherDim) 检查，负值转无符号后变成巨大偏移，属 OOB GM 读或回绕。",
+        "original.mechanism",
+        "index[0][0]=-1000000 时同样全 SUCCESS、out[0][0]=0.0（未校验的越界读垃圾值）"
+      ],
+      [
+        2,
+        5,
+        "表现",
+        "original.mechanism",
+        "index[0][0]=-1 时 GetWorkspaceSize/Gather/Sync 全返回 0（SUCCESS）、out[0][0]=6.0（把 -1 当最后一行）；index[0][0]=-1000000 时同样全 SUCCESS、out[0][0]=0.0（未校验的越界读垃圾值）"
+      ],
+      [
+        2,
+        6,
+        "可能",
+        "original.behavior",
+        "换成 -1000000 这类极端越界值，拿到的就是 0.0 之类的垃圾值，也没有任何报错。同样的输入在 CPU 上 torch.gather 会直接抛 index out of bounds，所以这类错误在模型里表现为个别 token 的取数悄悄错掉。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "用含 -1 与极大负值（-1000000）的 indices 调 aclnnGather，与 torch.gather 行为对照；API 返回 0 但结果不同即命中。"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "用含 -1 与极大负值（-1000000）的 indices 调 aclnnGather，与 torch.gather 行为对照；API 返回 0 但结果不同即命中。"
+      ]
+    ],
+    "limit": "两种输出仅为 Ascend910B3、CANN 9.1.0-beta.3、非 built-in 的源码编译自定义算子包、self[4,2] fp32、dim=0 下的实测结果，未验证其他越界值的具体输出或模型级影响。编目时 issue 已关闭，仅提出先校验 [0,size(dim)) 的期望，未提供修复 PR，无法确认修复已合入。"
+  }
+}

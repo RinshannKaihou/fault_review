@@ -1,0 +1,125 @@
+{
+  "id": "TRN-0618",
+  "sha256": "52bfd2021f530e071e52d52ebd0a6f523356798755b34b0f7769468872a3baba",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0618",
+    "nodes": [
+      [
+        "kernel",
+        "启用 learnable sink、LSE 输出及滑窗或因果掩码"
+      ],
+      [
+        "kernel",
+        "ClearOutput 将全部 LSE 初始化为 +inf"
+      ],
+      [
+        "kernel",
+        "整块无可见 KV 时跳过该 query 块"
+      ],
+      [
+        "kernel",
+        "跳过块未执行 sink 初始化与 LSE 写回"
+      ],
+      [
+        "kernel",
+        "跳过块内全掩码有效行 LSE 错留 +inf"
+      ],
+      [
+        "kernel",
+        "实际执行块内全掩码行经初始化正确保留 sink 贡献"
+      ],
+      [
+        "kernel",
+        "全掩码有效行的 LSE 正确性依赖分块边界"
+      ],
+      [
+        "metric",
+        "原始用例 LSE 匹配率为 73.66255%"
+      ],
+      [
+        "gate",
+        "构造部分 query 全掩码的 LSE 回归用例"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "FlashAttn 同时启用 learnable sink、滑动窗口/右下角因果 mask 和 LSE 输出时：(1) ClearOutput() 把全部 LSE 初始化为 +inf，不区分有无 sink；"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "CANN flash_attn + learnable sink + return_softmax_lse + mask_mode=4/滑窗使整块 query 全 masked",
+        "original.mechanism",
+        "GetTaskDealMode 直接跳过无可见 KV 的整块 query"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "GetTaskDealMode 整块跳过无可见 KV 的 query 块，跳过块不经过 sink 初始化与 LSE 写回"
+      ],
+      [
+        1,
+        4,
+        "导致",
+        "cause.behavior",
+        "ClearOutput 把 LSE 全部初始化为 +inf，GetTaskDealMode 整块跳过无可见 KV 的 query 块，跳过块不经过 sink 初始化与 LSE 写回，保留 +inf 而非 sink[head]。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "跳过块不经过 sink 初始化与 LSE 写回，保留 +inf 而非 sink[head]。"
+      ],
+      [
+        0,
+        5,
+        "触发",
+        "original.mechanism",
+        "FlashAttn 同时启用 learnable sink、滑动窗口/右下角因果 mask 和 LSE 输出时：",
+        "original.mechanism",
+        "落在实际执行块内的全 masked 行经 sink 初始化正确保留 sink 贡献——同类行结果依赖分块边界。"
+      ],
+      [
+        4,
+        6,
+        "表现",
+        "original.mechanism",
+        "跳过块不进入 ResetSoftmaxBuffer 的 sink 初始化与 LSE 写回；(3) 落在实际执行块内的全 masked 行经 sink 初始化正确保留 sink 贡献——同类行结果依赖分块边界。",
+        "original.behavior",
+        "这些行的 LSE 输出为 +inf 而不是 sink 值，且哪些行错取决于分块边界"
+      ],
+      [
+        5,
+        6,
+        "表现",
+        "original.mechanism",
+        "落在实际执行块内的全 masked 行经 sink 初始化正确保留 sink 贡献——同类行结果依赖分块边界。"
+      ],
+      [
+        4,
+        7,
+        "表现",
+        "original.mechanism",
+        "原始 case（FP16 B3H6 S5184 D128，mask_mode=4，win_left=2166/win_right=2996）LSE 匹配率 73.66255%，恰为 2 batch×6 head×2048 行被跳过/93312 元素，逐点检查错误值均为 +inf、golden 为 sink。"
+      ],
+      [
+        4,
+        8,
+        "检测",
+        "mitigation.detect",
+        "构造 win_left/win_right 使部分 query 全 masked 的 LSE 用例（原始 case Prefill_FP16_..._Mask_200029：seqused_kv=[5184,67,67]、win 2166/2996）；新增回归 test_masked_sink_lse.py 48 例。"
+      ]
+    ],
+    "limit": "有限 sink 下，全掩码有效行的 LSE 应为 sink[head]、attention 应为 0。预置 +inf 与整块跳过后未初始化及写回共同造成错误。CANN 9.3.0 arch35 真机原始用例错 24576/93312 个 LSE 元素，attention 匹配率 99.9988%。编目时 PR !15277 仍 open、未发布，建议有 sink 时按头用 sink 初始化 LSE；该方案在 arch35 原用例上 LSE 匹配率恢复至 100%，attention 与旧包逐位一致，arch92 同路径待真机验证，100-case 性能回归存在可复现劣化。"
+  }
+}

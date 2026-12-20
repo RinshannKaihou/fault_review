@@ -1,0 +1,111 @@
+{
+  "id": "INF-2203",
+  "sha256": "e88c461d11c0999dba0b8aabd0c27256dec1ed095efddb4f3986147177b27683",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2203",
+    "nodes": [
+      [
+        "kernel",
+        "GroupNorm 族 fp32 输入组内均值远大于标准差"
+      ],
+      [
+        "kernel",
+        "方差计算灾难性抵消为负或零"
+      ],
+      [
+        "kernel",
+        "负方差分支的 rstdOut 为 NaN"
+      ],
+      [
+        "kernel",
+        "方差算成零时 rstdOut 为 1/sqrt(eps)"
+      ],
+      [
+        "kernel",
+        "对应组的归一化输出 out 大块 NaN"
+      ],
+      [
+        "forward",
+        "NaN 激活在网络中扩散"
+      ],
+      [
+        "kernel",
+        "两段式接口均返回 0 且 meanOut 正常"
+      ],
+      [
+        "gate",
+        "与 fp64 逐组参考对照并检查 rstdOut"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "aclnnGroupNorm / aclnnGroupNormSilu（fp32）；组内均值远大于标准差（如 x≈1000±0.01、50±0.001）",
+        "original.mechanism",
+        "证明是大均值下方差计算（疑似 E[x²]−mean² 形态）灾难性抵消导致方差为负/0，而非非法入参。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "fp32 组内方差远小于均值平方时方差计算灾难性抵消为负或 0，rstdOut 输出 NaN 或 1/sqrt(eps)",
+        "original.mechanism",
+        "rstdOut 返回 NaN 或 1/sqrt(eps)（方差被算成 0）"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "rstdOut 返回 NaN 或 1/sqrt(eps)（方差被算成 0）"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "实际 rstdOut=NaN、out 128/128 全 NaN、meanOut 正常。",
+        "original.mechanism",
+        "实测 nan/316.23（=1/sqrt(1e-5)），out 256 元素中 128 个 NaN。"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.behavior",
+        "任何含大 DC 偏移激活的归一化层（如某些传感器特征、残差累积后的激活）会静默产出 NaN 激活并在网络中扩散。"
+      ],
+      [
+        1,
+        6,
+        "表现",
+        "original.mechanism",
+        "rstdOut 返回 NaN 或 1/sqrt(eps)（方差被算成 0），out 随之大块 NaN；两段式接口均返回 0，静默脏数据。",
+        "original.behavior",
+        "接口返回成功无任何错误码，meanOut 也正常，只有看输出才会发现。"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "大均值小方差输入（如 1000±0.01）与 fp64 逐组参考对照；检查 rstdOut 是否 NaN"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "大均值小方差输入（如 1000±0.01）与 fp64 逐组参考对照",
+        "original.mechanism",
+        "fp64 逐组参考 rstd=55.52/56.08，实测 nan/316.23（=1/sqrt(1e-5)）"
+      ]
+    ],
+    "limit": "主复现为 Ascend 910B2、CANN 9.2.0 的 fp32 输入，同形状均值≈0 的对照正常。E[x²]−mean² 仅为疑似公式，未证实有限的 1/sqrt(eps) 会使对应组输出 NaN，网络扩散未实测。后续 FP16 同族报告未在本图展开。编目时两个 issue 均开放，未记录已合入修复。"
+  }
+}

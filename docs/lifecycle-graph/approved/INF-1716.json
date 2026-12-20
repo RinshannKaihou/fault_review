@@ -1,0 +1,76 @@
+{
+  "id": "INF-1716",
+  "sha256": "8063e86b25c5708a023d2491d268dfdfc77b0a52463985485f91e34b533e00b5",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1716",
+    "nodes": [
+      [
+        "kernel",
+        "TND 下存在 S1=0 的 batch 且开启 LSE"
+      ],
+      [
+        "kernel",
+        "lseOffset 使用绝对 bIdx 而非累积有效 S1"
+      ],
+      [
+        "kernel",
+        "有效 batch 的 LSE 越界写入缓冲区外"
+      ],
+      [
+        "kernel",
+        "batch5 的 10 个 LSE 值保留预填的 inf（3e+99）"
+      ],
+      [
+        "kernel",
+        "attention_out 正常且调用无异常无日志"
+      ],
+      [
+        "gate",
+        "含空 batch 开启 LSE 检查预填哨兵值"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "TND 布局 + isSoftmaxLseEnable + 存在 S1=0 的 batch（BSND/BNSD 不受影响）",
+        "cause.behavior",
+        "CombineSplitKVRes 的 lseOffset 按绝对 bIdx 计算，TND 下应改用累积有效 S1；S1=0 的 batch 使有效 batch 偏移越过 LSE 缓冲区。"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "TND 下一个 batch 的 Q 起点是累积有效 S1，而部分 batch 的 S1=0 不占序列，绝对 bIdx 与累积偏移不再相等，有效 batch 的 lseOffset 越界写到缓冲区之外"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "有效 batch 的 lseOffset 越界写到缓冲区之外，对应位置的 LSE 保留为预填的 inf（3e+99）。",
+        "original.mechanism",
+        "复现：TND、B=6、Q cumulative seqlen=[1,1,1,1,1,2]（batch1-4 的 S1=0），开 isSoftmaxLseEnable，输出 LSE shape[2,10,1]，batch5 的 10 个点为 inf。"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.behavior",
+        "TND 打包多条序列、其中有空 batch 时，打开 LSE 输出会看到部分 batch 的 LSE 整段是 inf（3e+99，即未被写过的预填值），而 attention_out 数值正常、调用过程无异常无日志"
+      ],
+      [
+        3,
+        5,
+        "检测",
+        "mitigation.detect",
+        "TND 下构造含 S1=0 batch 的多 batch 用例并开 isSoftmaxLseEnable，检查 LSE 是否为预填哨兵值"
+      ]
+    ],
+    "limit": "batch5 的结果对应 TND、B=6、Q cumulative seqlen=[1,1,1,1,1,2] 且开启 LSE 的复现用例，BSND/BNSD 不受影响。issue 已关闭，建议新增 lseBatchOffset 参数，TND/NTD 下取 actualSeqQlenAddr[bIdx-1]，编目时合入未核实。补充报告指出，仅修 S1=0 分支后，不同长度序列在 combine 阶段仍可能互相覆盖同一 LSE 区域。"
+  }
+}

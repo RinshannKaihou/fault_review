@@ -1,0 +1,96 @@
+{
+  "id": "INF-2136",
+  "sha256": "f061ff3db5997ded16bebf7a7322be3ddfcde47aaaefd3bc3bd6598c667fd61f",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2136",
+    "nodes": [
+      [
+        "kernel",
+        "传入 group_index 且 sum(gi)<batch"
+      ],
+      [
+        "kernel",
+        "内核仅写 realBatchSize_ 覆盖行"
+      ],
+      [
+        "runtime",
+        "适配层用 at::empty 分配输出"
+      ],
+      [
+        "kernel",
+        "未覆盖的尾行显存未初始化"
+      ],
+      [
+        "kernel",
+        "复用干净显存时尾行碰巧全 0"
+      ],
+      [
+        "kernel",
+        "复用残留脏值的显存时尾行随机非零"
+      ],
+      [
+        "runtime",
+        "下游无报错地消费脏值"
+      ],
+      [
+        "kernel",
+        "先预热污染显存池再多次调用算子"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        3,
+        "触发",
+        "original.mechanism",
+        "clipped_swiglu 与 clipped_swiglu_grad 传 group_index 且 sum(group_index) 小于 x 的 batch 行数时，输出的 min(sum(gi),batch) 之外行是未初始化显存（显存池残影）"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "cause.behavior",
+        "kernel 只写 group 覆盖行（realBatchSize_=min(sum(gi),batch)），适配层用 at::empty 分配输出——范围外行是显存池残影"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "cause.behavior",
+        "kernel 只写 group 覆盖行（realBatchSize_=min(sum(gi),batch)），适配层用 at::empty 分配输出——范围外行是显存池残影"
+      ],
+      [
+        3,
+        4,
+        "表现",
+        "original.mechanism",
+        "脏值取决于分配器当时复用的内存块：同一代码同一输入有时全 0（碰巧干净）、有时残影，典型未定义行为，潜伏至今。"
+      ],
+      [
+        3,
+        5,
+        "表现",
+        "original.behavior",
+        "输出张量未被组覆盖的尾部行是随机非零脏数据：同一代码同一输入有时全 0、有时出现残影值，取决于显存分配历史"
+      ],
+      [
+        5,
+        6,
+        "导致",
+        "original.behavior",
+        "输出张量未被组覆盖的尾部行是随机非零脏数据：同一代码同一输入有时全 0、有时出现残影值，取决于显存分配历史；无报错，下游消费脏值。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "多次调用并先污染显存池（报告者的预热污染法）",
+        "original.behavior",
+        "无报错，下游消费脏值。预热污染显存池后可稳定复现。"
+      ]
+    ],
+    "limit": "组覆盖不足、内核仅写覆盖行和适配层未初始化分配共同造成尾行异常。仓库参考实现表明尾行应为 0。A3（910_93 双卡、CANN 9.1.0、torch_extension whl 1.0.1 eager 模式）下内置与自编内核均复现写范围行为。编目时 PR !12603 提议将 clipped_swiglu 适配层改用 at::zeros 初始化，尚未合入，grad 同缺陷另修。"
+  }
+}

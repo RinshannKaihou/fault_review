@@ -1,0 +1,91 @@
+{
+  "id": "INF-0482",
+  "sha256": "b31a91bdbc6d3109cafbafb25de454be607a5b6d4a86a5eebae866fe2064a50c",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-0482",
+    "nodes": [
+      [
+        "config",
+        "EP>1 的 compressed-tensors W4A16 MoE"
+      ],
+      [
+        "config",
+        "ROCm 上配置 auto 且 AITER 可用"
+      ],
+      [
+        "kernel",
+        "Triton 内核按 num_experts / ep_size 使用本地缓冲区"
+      ],
+      [
+        "forward",
+        "Dispatcher 依据配置误判为 AITER 并保留全局 ID"
+      ],
+      [
+        "kernel",
+        "moe_align_block_size 用全局专家 ID 静默越界写"
+      ],
+      [
+        "runtime",
+        "warmup 时各 rank 出现 GPU 内存访问故障"
+      ],
+      [
+        "config",
+        "显式指定 --moe-runner-backend triton"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "compressed-tensors W4A16 总是构建 Triton runner，但 ROCm 上配置 `auto` + AITER 可用时 dispatcher 误判 \"AITER runner, keep global IDs\"，实际运行 Triton kernels（sized `num_experts / ep_size`）。",
+        "original.trigger_surface",
+        "SGLang；ROCm + `--moe-runner-backend auto`（AITER 可用）+ EP>1 compressed-tensors W4A16 MoE"
+      ],
+      [
+        1,
+        3,
+        "触发",
+        "cause.behavior",
+        "Dispatcher 按配置的 runner backend 决定是否把 topk_ids 映射到 rank 本地范围；ROCm 上 auto 且 AITER 可用时误判为保留全局 ID",
+        "original.mechanism",
+        "ROCm 上配置 `auto` + AITER 可用时 dispatcher 误判 \"AITER runner, keep global IDs\""
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.mechanism",
+        "实际运行 Triton kernels（sized `num_experts / ep_size`）。Kimi-K2.5 EP8 时 expert 383 索引 48-entry buffer——**silent out-of-bounds write** in `moe_align_block_size`。"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "cause.behavior",
+        "ROCm 上 auto 且 AITER 可用时误判为保留全局 ID，实际 Triton runner 随之越界写",
+        "original.mechanism",
+        "Kimi-K2.5 EP8 时 expert 383 索引 48-entry buffer——**silent out-of-bounds write** in `moe_align_block_size`。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "Kimi-K2.5 EP8 时 expert 383 索引 48-entry buffer——**silent out-of-bounds write** in `moe_align_block_size`。",
+        "original.behavior",
+        "warmup 时每个 rank GPU fault（`Memory access fault ... Reason: Unknown`）。"
+      ],
+      [
+        3,
+        6,
+        "规避",
+        "original.behavior",
+        "`--moe-runner-backend triton` 可规避。属「dispatcher 判断 backend 与实际 runner backend 不匹配」**新子签名**"
+      ]
+    ],
+    "limit": "触发条件为 SGLang 在 ROCm 上配置 auto、AITER 可用且采用 EP>1 的 compressed-tensors W4A16 MoE。越界写需保留全局 ID 与 Triton 使用本地大小的缓冲区共同成立。Kimi-K2.5 EP8 仅为示例，显式指定 triton 可规避，编目时 PR 尚未合入。"
+  }
+}

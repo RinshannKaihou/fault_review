@@ -1,0 +1,100 @@
+{
+  "id": "TRN-0670",
+  "sha256": "9db6cfd5d42e2673595834e562b0323bb54adfd3f3a7cad564421a5d6fecf4f0",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0670",
+    "nodes": [
+      [
+        "kernel",
+        "特定张量为空且存在非空输出"
+      ],
+      [
+        "kernel",
+        "MoeFusedTopk 空 x 时跳过全部形状约束"
+      ],
+      [
+        "kernel",
+        "主机侧判空成功早退且不生成写出算子"
+      ],
+      [
+        "kernel",
+        "两段 API 均返回成功（0/0）"
+      ],
+      [
+        "kernel",
+        "非空输出未写并保留预填哨兵"
+      ],
+      [
+        "kernel",
+        "后续算子若直接消费则读到未初始化值"
+      ],
+      [
+        "gate",
+        "对非空输出预填哨兵并在调用后回读校验"
+      ],
+      [
+        "gate",
+        "与 CPU 结果对账"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "aclnnMoeFusedTopk：CheckShape 首行 if (x->IsEmpty()) return true 短路 topK>0、topK<=expertNum、y/x 第 0 维一致等全部约束"
+      ],
+      [
+        0,
+        2,
+        "触发",
+        "original.trigger_surface",
+        "aclnnMoeFusedTopk / MoeTokenPermuteWithRoutingMapGrad / LightningIndexerKLLoss / SoftmaxCrossEntropyWithLogits / EmbeddingBag 空输入（0 元素）+ 非空输出组合",
+        "cause.behavior",
+        "空输入早退返回 ACLNN_SUCCESS，不生成写非空输出的算子；判空针对特定张量（#7236 只判grad出参、#8389 indices 空且 offsets=[0]/[0,0]）"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "cause.behavior",
+        "空输入早退返回 ACLNN_SUCCESS，不生成写非空输出的算子",
+        "original.behavior",
+        "两段 API 都返回成功（0/0），但非空输出张量一个字节都没写"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "cause.behavior",
+        "空输入早退返回 ACLNN_SUCCESS，不生成写非空输出的算子",
+        "original.behavior",
+        "两段 API 都返回成功（0/0），但非空输出张量一个字节都没写——读回仍是调用方预填的 canary 值（3.39615e+38 / 0x7F）"
+      ],
+      [
+        4,
+        5,
+        "可能",
+        "original.behavior",
+        "若训练图里后续算子直接消费该输出，拿到的是未初始化内存里的值"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "空输入用例下对非空输出预填 canary 并在调用后读回校验"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "original.behavior",
+        "全程无错误码、无告警，只有预填哨兵值或与 CPU 对账才能发现。"
+      ]
+    ],
+    "limit": "仅覆盖 Atlas A2 910B2、CANN 9.3.0 上五个算子的特定组合。MoeFusedTopk 为 x=[4,0]、y/indices=[4,2]，形状校验短路未被证实独立导致未写；路由映射反向早退只判 permutedTokenOutputGrad/tokensGradOut 为空，probsGradOut=[4,4]；KL 损失为 targetScore=[4,0,8] 或 [0,8]（B/K 合法、S/T=0）；Softmax 交叉熵为 features=[4,0]；EmbeddingBag 为 indices 空且 offsets=[0]/[0,0]。未证实下游实际消费，编目时未见修复 PR。"
+  }
+}

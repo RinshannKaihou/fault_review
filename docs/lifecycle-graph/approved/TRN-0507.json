@@ -1,0 +1,76 @@
+{
+  "id": "TRN-0507",
+  "sha256": "93c1ee029ca3804c45a2aeba34022f3568c38a33a715e37f85a1b2cd2a1a5bd8",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0507",
+    "nodes": [
+      [
+        "kernel",
+        "Cachemask 输入为 fp16 且 quantMax>2048"
+      ],
+      [
+        "kernel",
+        "fp16 模板将整数 qval 转 half 后比较上下限"
+      ],
+      [
+        "kernel",
+        "部分超过 quantMax 的元素 mask 误判 True"
+      ],
+      [
+        "kernel",
+        "out 钳位正确但 mask 与之不一致"
+      ],
+      [
+        "quant",
+        "依赖 mask 的剪枝或校准统计静默取错集合"
+      ],
+      [
+        "gate",
+        "用 fp16 越界 qval 对照 mask 公式"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "aclnnFakeQuantPerTensorAffineCachemask fp16 输入；quantMax>2048（int16/uint12 等大区间量化）",
+        "original.mechanism",
+        "根因：kernel fp16 模板把 qval 转成 half 后再与 quantMin/quantMax 比较"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "cause.behavior",
+        "kernel fp16 模板把整数 qval 转 half 后再与 quantMin/quantMax 比较，half 只能精确表示 |x|<=2048 的整数，超出后越界元素 mask 判 True。",
+        "original.mechanism",
+        "qval=32760/32770/32770/32800，期望 mask=1 0 0 0，实测 1 1 1 0；quantMax=4096、qval=4097~4099 同样实测 1（期望 0）"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.behavior",
+        "已经超出 quantMax 的元素 mask 仍判 True（如 qval=32770 期望 0 实测 1），离群点不再被标记；同输入的 out（钳位值）却正确——mask 与 out 口径分叉"
+      ],
+      [
+        2,
+        4,
+        "导致",
+        "original.behavior",
+        "离群点不再被标记；同输入的 out（钳位值）却正确——mask 与 out 口径分叉，依赖 mask 做剪枝/校准统计的流程静默拿到错集合。"
+      ],
+      [
+        2,
+        5,
+        "检测",
+        "mitigation.detect",
+        "fp16 输入下用越界 qval 对照 mask=(qval>=min)&&(qval<=max) 公式；int16/uint12 大区间量化重点检查"
+      ]
+    ],
+    "limit": "实测环境为 Ascend 910B3 + CANN 9.2.0，master a2b7042257。fp32 同参数 mask 正确。quantMax=32767 时 qval=32770 误判为 1，32800 实测为 0，并非所有越界元素均误判。编目记录中 issue 仍开放，2026-10-30 回访时修复 !13041 尚未合入。"
+  }
+}

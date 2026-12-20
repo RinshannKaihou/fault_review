@@ -1,0 +1,129 @@
+{
+  "id": "TRN-0518",
+  "sha256": "6f10f8e22aaccd02e766fe2d3729ddd00e2f9ca44640faab59c876abdfb9fa72",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "TRN-0518",
+    "nodes": [
+      [
+        "kernel",
+        "NPU BN 以推理模式执行"
+      ],
+      [
+        "kernel",
+        "no_stats 未注册 PrivateUse1 内核"
+      ],
+      [
+        "kernel",
+        "推理保存量未可靠填充 mean/rstd"
+      ],
+      [
+        "kernel",
+        "no_stats 回退 CPU 返回 rstd"
+      ],
+      [
+        "kernel",
+        "NPU 反向训练入口将 rstd 按 variance 消费"
+      ],
+      [
+        "grad",
+        "后续反向梯度数值错误且无报错"
+      ],
+      [
+        "gate",
+        "修复前推理保存量检查 8/8 失败"
+      ],
+      [
+        "gate",
+        "对拍保存量与运行均值及逆标准差"
+      ],
+      [
+        "gate",
+        "与 CPU 参考梯度对比"
+      ],
+      [
+        "kernel",
+        "推理调用后补写保存量，低精度用 fp32 中间计算"
+      ],
+      [
+        "kernel",
+        "新增 no_stats NPU 内核并限定 training=True"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        2,
+        "触发",
+        "original.mechanism",
+        "native_batch_norm 在推理模式返回 C 形状保存量，但值未可靠对应 running mean 和 rsqrt(running_var+eps)"
+      ],
+      [
+        1,
+        3,
+        "导致",
+        "original.mechanism",
+        "_native_batch_norm_legit.no_stats 未注册 PrivateUse1 内核而走 CPU 回退：CPU 返回 rstd"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.mechanism",
+        "CPU 返回 rstd，而 NPU native_batch_norm_backward 训练入口按 variance 消费保存量，造成反向数值错误。"
+      ],
+      [
+        2,
+        5,
+        "导致",
+        "original.behavior",
+        "推理态/无统计 BN 前向的保存量是垃圾值或 rstd/variance 口径错配，后续 backward 梯度数值错误且无报错"
+      ],
+      [
+        4,
+        5,
+        "导致",
+        "original.mechanism",
+        "CPU 返回 rstd，而 NPU native_batch_norm_backward 训练入口按 variance 消费保存量，造成反向数值错误。",
+        "original.behavior",
+        "后续 backward 梯度数值错误且无报错"
+      ],
+      [
+        2,
+        6,
+        "表现",
+        "original.mechanism",
+        "native_batch_norm 在推理模式返回 C 形状保存量，但值未可靠对应 running mean 和 rsqrt(running_var+eps)；default/out、JIT 两设置及 fp16/fp32 下修复前 8 项保存量检查均失败。"
+      ],
+      [
+        2,
+        7,
+        "检测",
+        "mitigation.detect",
+        "对 BN 前向保存量与 running_mean/rsqrt(running_var+eps) 对拍"
+      ],
+      [
+        5,
+        8,
+        "检测",
+        "mitigation.detect",
+        "CPU 参考对比梯度"
+      ],
+      [
+        2,
+        9,
+        "修复",
+        "mitigation.fix",
+        "见 issue 修改方案（ACL/OpAPI 推理调用后填充保存量、低精度 fp32 中间计算、新增 no_stats NPU 内核并拒绝 training=True 以外的推理请求）；op-plugin 原生回归 20/20、torch-npu 严格编译回归 42/42 通过（issue 报告，未见独立修复 PR 链接）"
+      ],
+      [
+        1,
+        10,
+        "修复",
+        "original.mechanism",
+        "新增 no_stats ACL/OpAPI 注册（空 running statistics 转发现有 native BN，training=True 检查）；op-plugin 原生回归 20/20、torch-npu 严格编译回归 42/42 通过。"
+      ]
+    ],
+    "limit": "修复前 8 项检查仅覆盖推理保存量的 fp16/fp32 × default/out × JIT 两设置。issue 报告在 Ascend910B4、CANN 9.2.0-beta.2、PyTorch 2.16.0.dev20261019 上原生回归 20/20、严格编译回归 42/42 通过，未见独立修复 PR 链接。后续推理保存量补写被撤回，eval 保存量再次未初始化，test_ops 6 例失败；截至 2026-12-12 两仓 master 均无回补，未说明 no_stats 修复也被撤回。"
+  }
+}

@@ -1,0 +1,87 @@
+{
+  "id": "INF-2263",
+  "sha256": "f399b398e7affbfbe6f0f83cfb3f9827df779a57e1675a3fe886141a826046bb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-2263",
+    "nodes": [
+      [
+        "runtime",
+        "多卡ReduceScatterV用PROD或INT64/UINT64/FP64"
+      ],
+      [
+        "runtime",
+        "远端RDMA写后仅同步主机线程"
+      ],
+      [
+        "kernel",
+        "PostCopy未确认DMA完成即读取本地缓冲"
+      ],
+      [
+        "kernel",
+        "本地规约读到尚未写完的槽位"
+      ],
+      [
+        "kernel",
+        "PROD规约静默产生非确定错值"
+      ],
+      [
+        "gate",
+        "check_result校验不等"
+      ],
+      [
+        "gate",
+        "16卡INT32大计数PROD校验并观察重跑变化"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "HCCL ReduceScatterV；reduce_op=PROD 或 INT64/UINT64/FP64；多卡大 count（16 卡 INT32 countSize=2097152 复现）",
+        "original.mechanism",
+        "KernelRun 中 RunReduceScatterV 通过 SendRecvWrite 向远端 hcclBuff 发起 RDMA write，随后 PostSyncInterThreads 仅完成 host 侧线程同步、未保证 device 侧 DMA 写操作落盘"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "随后 PostSyncInterThreads 仅完成 host 侧线程同步、未保证 device 侧 DMA 写操作落盘，紧接着 PostCopy 从本地 hcclBuff 读取数据做 LocalReduce"
+      ],
+      [
+        2,
+        3,
+        "可能",
+        "cause.behavior",
+        "PostCopy 即从本地 hcclBuff 读取做 LocalReduce，可能读到未写完的 slot"
+      ],
+      [
+        3,
+        4,
+        "导致",
+        "original.behavior",
+        "通信不报错但结果校验失败：期望 2147483647 实得 -501334399 之类的脏值，重跑结果可能不同（读到未完成 DMA 的时序相关）",
+        "original.signature",
+        "PROD 归约结果非确定错值，check_result 不等，重跑漂移。"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.mechanism",
+        "复现条件：16 卡、INT32、reduce_op=PROD、countSize=2097152，现象 check_result host_buf and check_buf are not equal（exp:2147483647, act:-501334399）。"
+      ],
+      [
+        4,
+        6,
+        "检测",
+        "mitigation.detect",
+        "16 卡 PROD INT32 大 count 校验（check_result 比对）；非确定结果/重跑变化是脏读特征。"
+      ]
+    ],
+    "limit": "适用范围为多卡大 count 下的 PROD 或 INT64/UINT64/FP64 路径。已报告复现条件为 16 卡 INT32 PROD、countSize=2097152，脏读取决于 DMA 时序。非 V 版已补齐设备屏障，V 版未同步该修复。编目时 PR !3805 仍为 open，拟补齐设备屏障并修正 PostCopy 触发条件，16 卡上板验证尚未完成。"
+  }
+}

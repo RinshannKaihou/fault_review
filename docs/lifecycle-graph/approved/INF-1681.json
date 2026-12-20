@@ -1,0 +1,111 @@
+{
+  "id": "INF-1681",
+  "sha256": "88f1d98d3c11983bea8db0360fcad8ce1dce3b28c4b50eef6737df385843a4cb",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1681",
+    "nodes": [
+      [
+        "forward",
+        "新进程首次执行 fp32 nn.GRU(28,512) 前向"
+      ],
+      [
+        "runtime",
+        "DT_FLOAT 不受支持且算子库缺少 DynamicGRUV2，建图失败"
+      ],
+      [
+        "runtime",
+        "进程未退出，捕获异常后在同进程继续执行"
+      ],
+      [
+        "kernel",
+        "后续 NPU norm 与 CE 返回零或其他异常值"
+      ],
+      [
+        "forward",
+        "重试同一 GRU 不再报错但输出对输入翻倍不敏感"
+      ],
+      [
+        "metric",
+        "训练时 loss 与 ppl 停滞，呈现假收敛"
+      ],
+      [
+        "gate",
+        "同进程跑 norm 与 CE 并与 CPU 同数据结果比较"
+      ],
+      [
+        "gate",
+        "检查重试 GRU 的输出对输入翻倍是否敏感"
+      ],
+      [
+        "runtime",
+        "算子致命失败后重启进程，避免捕获异常重试"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.mechanism",
+        "全新进程里 nn.GRU(28,512) fp32 首次 forward 在 torch.npu.synchronize() 处抛 RuntimeError",
+        "cause.behavior",
+        "fp32 DynamicGRUV2 因 DT_FLOAT 不支持、op store 无该算子而建图失败（EZ3002/500002）"
+      ],
+      [
+        1,
+        2,
+        "表现",
+        "original.mechanism",
+        "build op model failed, result = 500002。日志同时声明 \"The process exits for this inner error\"，但进程实际并未退出。",
+        "original.trigger_surface",
+        "fp32 RNN 类算子（DynamicGRUV2）在 NPU 上首次调用即失败 + 同进程内捕获异常继续跑"
+      ],
+      [
+        2,
+        3,
+        "表现",
+        "original.mechanism",
+        "此后同进程继续执行 randn(4,4).npu().norm() 与 CrossEntropyLoss，返回值与 CPU 同数据结果显著不一致（实测 norm 0.0000 vs CPU 1.9893、CE 0.0000 vs 3.3322，另一次运行 norm≈0.0118、CE≈-0.0075，数值随缓冲状态变化）。"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.mechanism",
+        "用 try/except 捕获异常后重试同一 GRU 实例不再抛异常，但输出≈零/垃圾：对输入翻倍不敏感（maxdiff=4.419e-02，健康值应明显变化）"
+      ],
+      [
+        4,
+        5,
+        "表现",
+        "original.behavior",
+        "用 try/except 包住重试同一个 GRU 不再报错，看着像成功了，可输出几乎不随输入变化（输入翻倍 maxdiff 才 4.4e-2），放到训练代码里就是 loss、ppl 一直不动却没有任何报错的假收敛。"
+      ],
+      [
+        3,
+        6,
+        "检测",
+        "mitigation.detect",
+        "捕获首次算子失败后在同进程跑 norm()、CrossEntropyLoss 与 CPU 同数据参照比较"
+      ],
+      [
+        4,
+        7,
+        "检测",
+        "mitigation.detect",
+        "重试同一算子后检查输出是否对输入翻倍不敏感"
+      ],
+      [
+        1,
+        8,
+        "规避",
+        "mitigation.fix",
+        "算子致命失败后必须重启进程，不要用 try/except 重试掩盖",
+        "original.behavior",
+        "重启进程后一切恢复正常。"
+      ]
+    ],
+    "limit": "失败态未清理仅为推测，缺少源码级定位。实测为 NPU 910C 上的 fp32 GRU，fp16 前向正常，反向另报 DynamicGRUV2Grad 错误。编目时 issue 仍为 open，未给出具体修复，重启进程仅为规避措施。"
+  }
+}

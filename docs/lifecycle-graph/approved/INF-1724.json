@@ -1,0 +1,118 @@
+{
+  "id": "INF-1724",
+  "sha256": "1ad9746a247ff704737cd36ff1ad2ddb7833e2754840f8ae735aca70e86888f2",
+  "model": "gpt-6.3-astra",
+  "graph": {
+    "id": "INF-1724",
+    "nodes": [
+      [
+        "schedule",
+        "KV 长度差异大触发 FD 拆分调度"
+      ],
+      [
+        "kernel",
+        "arch35 FD 用 0xFF167699 识别全遮挡行"
+      ],
+      [
+        "kernel",
+        "FD 判定值与 FA 的 0xFF7FFFFF 哨兵不一致"
+      ],
+      [
+        "kernel",
+        "FD 全遮挡行 LSE 错写为 -FLT_MAX"
+      ],
+      [
+        "kernel",
+        "同一输出中非 FD 全遮挡行 LSE 为 +inf"
+      ],
+      [
+        "kernel",
+        "下游若按 +inf 过滤会漏掉 FD 全遮挡行"
+      ],
+      [
+        "kernel",
+        "漏掉的无效行 LSE 参与后续计算"
+      ],
+      [
+        "gate",
+        "检查全遮挡行 LSE 为 +inf 并比对正常行"
+      ],
+      [
+        "schedule",
+        "改用完整 KV 的非 FD 调度"
+      ],
+      [
+        "kernel",
+        "统一 5 处哨兵判断为 -FLT_MAX_NEW"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        1,
+        "触发",
+        "original.trigger_surface",
+        "arch35 + Flash MLA FP16 + PA_BBND 分页 + causal mask + 开 LSE + KV 长度差异大导致 FD 调度 + 存在全遮挡行",
+        "original.mechanism",
+        "arch35 公共 FD（FlashDecode）LSE 计算用位模式 0xFF167699（约 -2e38）来识别全遮挡行"
+      ],
+      [
+        1,
+        2,
+        "导致",
+        "original.mechanism",
+        "arch35 公共 FD（FlashDecode）LSE 计算用位模式 0xFF167699（约 -2e38）来识别全遮挡行，而标准 FA softmax maximum 对无效行约定的哨兵是 0xFF7FFFFF（-FLT_MAX）。"
+      ],
+      [
+        2,
+        3,
+        "导致",
+        "original.mechanism",
+        "两套哨兵不一致导致 FD 路径把全遮挡行的 LSE 算成 -FLT_MAX，同一输入中不经 FD 的行却输出约定的 +inf"
+      ],
+      [
+        2,
+        4,
+        "表现",
+        "original.mechanism",
+        "两套哨兵不一致导致 FD 路径把全遮挡行的 LSE 算成 -FLT_MAX，同一输入中不经 FD 的行却输出约定的 +inf"
+      ],
+      [
+        3,
+        5,
+        "可能",
+        "original.behavior",
+        "被 causal mask 完全遮住的行 LSE 返回 -FLT_MAX 这个巨大负数，而未走 FD 的行返回 +inf；两者混在同一份输出里，下游若按 +inf 过滤无效行会漏掉这些行"
+      ],
+      [
+        5,
+        6,
+        "可能",
+        "original.behavior",
+        "下游若按 +inf 过滤无效行会漏掉这些行，把它们当成有意义的 logsumexp 值参与后续计算，且调用不报错。"
+      ],
+      [
+        3,
+        7,
+        "检测",
+        "mitigation.detect",
+        "构造全遮挡行（causal+长 KV+FD 调度）并开 LSE 输出，检查全遮挡行取值是否为约定的 +inf，同时比对正常行"
+      ],
+      [
+        3,
+        8,
+        "规避",
+        "original.mechanism",
+        "基线 45810 个 LSE 点中 390 个错误，均为 FD 覆盖的全遮挡行；把 metadata 改为完整 KV 的非 FD 调度后错误为 0，正常行 FD/非 FD 最大绝对差 3.814697265625e-6。"
+      ],
+      [
+        2,
+        9,
+        "修复",
+        "original.mechanism",
+        "修复统一 attention/common/op_kernel/arch35/vf/vf_flash_decode_arch35.h 中 5 处哨兵判断，复用文件内 -FLT_MAX_NEW；PR master 12021、9.2.0 12022。"
+      ]
+    ],
+    "limit": "仅在 arch35 Flash MLA FP16、Q BNSD[5,18,509,576]、KV PA_BBND[7750,64,1,576]、页轴 stride 3、KV 长度 [3436,992,491304,3,128]、causal mask、开 LSE、scale=1/24、seed=1491 的复现配置下，45810 个 LSE 点中 390 个错点均为 FD 全遮挡行，改完整 KV 非 FD 调度后错误为 0，正常行最大绝对差为 3.814697265625e-6。编目快照记录了修复方案及 master PR 12021、9.2.0 PR 12022，未明确各分支合入状态。"
+  }
+}
