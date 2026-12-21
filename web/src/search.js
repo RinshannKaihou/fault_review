@@ -82,6 +82,23 @@ function rrfScores(...rankings) {
   return fused;
 }
 
+// Read adjacent mentions before tokenization drops arrows, “to” and repetitions.
+function conversions(text) {
+  const pairs = new Set();
+  let prev;
+  for (const match of text.toLowerCase().matchAll(/\b(?:bf|fp|float|bfloat|u?int)\d+\b/g)) {
+    if (prev && prev[0] !== match[0]) {
+      const gap = text.slice(prev.index + prev[0].length, match.index).trim();
+      if (/^(?:->|=>|→|⇒|to|into|cast to)$/i.test(gap) ||
+          /^(?:的?权重)?(?:加载时)?被?(?:(?:强制?)?转换?[为成到至]?|改为|降至|升至|硬?[塞装存写放压]进)$/.test(gap)) {
+        pairs.add(`${prev[0]}:${match[0]}`);
+      }
+    }
+    prev = match;
+  }
+  return pairs;
+}
+
 export class Index {
   // docs: data/docs.json rows; bm25: data/bm25.json; vectors: Float32Array (n * dim) or null.
   constructor(docs, bm25, vectors = null, dim = 0) {
@@ -101,20 +118,32 @@ export class Index {
     });
   }
 
-  bm25Scores(tokens) {
+  bm25Scores(tokens, query = "") {
     const { k1, b, n, avgdl, dl, postings } = this.bm25;
     const N = Math.max(1, n);
     const out = new Float64Array(n);
+    const idf = df => Math.log(1 + (N - df + 0.5) / (df + 0.5));
     for (const t of new Set(tokens)) {
       const p = postings.get(t);
       if (!p) continue;
-      const df = p.length / 2;
-      const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+      const weight = idf(p.length / 2);
       for (let j = 0; j < p.length; j += 2) {
         const i = p[j], f = p[j + 1];
         const denom = f + k1 * (1 - b + b * dl[i] / avgdl);
-        out[i] += idf * f * (k1 + 1) / denom;
+        out[i] += weight * f * (k1 + 1) / denom;
       }
+    }
+    // Count each matching title once per distinct directed conversion.
+    for (const pair of conversions(query)) {
+      const pairRows = [];
+      const [from] = pair.split(":");
+      const rows = postings.get(from) || [];
+      for (let j = 0; j < rows.length; j += 2) {
+        const i = rows[j];
+        if (conversions(this.docs[i].title || "").has(pair)) pairRows.push(i);
+      }
+      const weight = idf(pairRows.length);
+      for (const i of pairRows) out[i] += weight;
     }
     return out;
   }
@@ -151,7 +180,7 @@ export class Index {
 
     let denseR = new Map(), bm25R = new Map();
     if (mode === "hybrid" || mode === "dense") denseR = ranks(this.denseScores(qv, eligible), eligible);
-    const lexical = mode === "hybrid" || mode === "bm25" ? this.bm25Scores(tokenize(query)) : null;
+    const lexical = mode === "hybrid" || mode === "bm25" ? this.bm25Scores(tokenize(query), query) : null;
     if (lexical) bm25R = positiveRanks(lexical, eligible);
     const fused = rrfScores(denseR, bm25R);
     // RRF loses the magnitude of a lexical lead. Restore half the relative
