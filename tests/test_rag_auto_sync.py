@@ -57,6 +57,261 @@ def _make_entry(eid: str, status: str = "active", effects: list[str] | None = No
 
 
 class RagAutoSyncTests(unittest.TestCase):
+    def test_idle_index_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+            (root/'data').mkdir()
+            (root/'fault_rag').mkdir()
+            source = root/'fault_rag/index.py'
+            source.write_text('old')
+            (root/'catalogs').mkdir()
+            (root/'catalogs/SOURCES.txt').touch()
+            RAS.git(root, 'add', 'fault_rag', 'catalogs')
+            RAS.git(root, 'commit', '-qm', 'base')
+            (root/'catalog/entries').mkdir(parents=True)
+            args = RAS.build_parser().parse_args(['sync', '--no-llm'])
+            def idle():
+                with patch.object(RAS, 'stage_catalogs', return_value={'excluded_pending': {'inference': [], 'training': []}}), \
+                     patch.object(RAS, 'run_post_gate_qa', return_value={'tier2_items': []}):
+                    return RAS._run_sync_locked(args, root, root, root, root)
+            RAS.git(root, 'branch', '-M', 'main')
+            RAS.git(root, 'remote', 'add', 'origin', str(root))
+            (root/'.git/info/exclude').write_text('/data/\n/catalog/\n')
+            with patch.object(RAS, 'run_worktree_gates', return_value={'passed': False, 'failures': ['test']}) as gates:
+                self.assertEqual(idle(), 1)
+                gates.assert_called_once()
+                def build(wt, lexical_only=False):
+                    for name in ('entries.jsonl', 'bm25.pkl', 'embeddings.npy', 'meta.json'):
+                        (wt/'data'/name).write_text('{}')
+                    return {'passed': True}
+                gates.side_effect = build
+                self.assertEqual(idle(), 0)
+                self.assertEqual(idle(), 0)
+                self.assertEqual(gates.call_count, 2)
+                source.write_text('new')
+                RAS.git(root, 'commit', '-qam', 'change indexer')
+                self.assertEqual(idle(), 0)
+                self.assertEqual(gates.call_count, 3)
+
+    def test_cli_restart_pins_fast_forward_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote, root = Path(tmp)/'remote', Path(tmp)/'local'
+            _init_git_repo(remote)
+            RAS.git(remote, 'branch', '-M', 'main')
+            script = remote/'scripts/rag_auto_sync.py'
+            script.parent.mkdir()
+            shutil.copy2(ROOT/'scripts/rag_auto_sync.py', script)
+            (remote/'.gitignore').write_text('/data/\n')
+            RAS.git(remote, 'add', '.')
+            RAS.git(remote, 'commit', '-qm', 'base')
+            RAS.git(remote, 'clone', '-q', str(remote), str(root))
+            script.write_text(script.read_text().replace(
+                '    raise SystemExit(main())',
+                '    print("restarted:", os.getenv("FAULT_RAG_FF_EXPECTED_HEAD"))\n    raise SystemExit(main())'))
+            RAS.git(remote, 'commit', '-qam', 'update')
+            expected = RAS.git(remote, 'rev-parse', 'HEAD').stdout.strip()
+
+            def cli(**env):
+                return subprocess.run([sys.executable, 'scripts/rag_auto_sync.py', 'sync',
+                                       '--src-inference', 'missing', '--src-training', 'missing'],
+                                      cwd=root, env={**os.environ, **env}, text=True,
+                                      capture_output=True, timeout=15)
+
+            result = cli()
+            self.assertIn('无法读取上游', result.stdout, result.stderr)
+            self.assertIn('restarted: ' + expected, result.stdout)
+            RAS.git(remote, 'commit', '--allow-empty', '-qm', 'concurrent update')
+            restart = dict(FAULT_RAG_FF_RESTARTED='1', FAULT_RAG_FF_EXPECTED_HEAD=expected)
+            result = cli(**restart)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(RAS.git(root, 'rev-parse', 'HEAD').stdout.strip(), expected)
+            # Another lock holder has already advanced local main to the new tip.
+            RAS.git(root, 'fetch', '-q', 'origin')
+            RAS.git(root, 'merge', '--ff-only', 'origin/main')
+            result = cli(**restart)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('HEAD 已变化', result.stdout)
+            self.assertNotIn('无法读取上游', result.stdout)
+
+    def test_restart_rejects_both_refs_advancing_during_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote, root = Path(tmp)/'remote', Path(tmp)/'local'
+            git = RAS.git
+            _init_git_repo(remote)
+            git(remote, 'branch', '-M', 'main')
+            git(remote, 'commit', '--allow-empty', '-qm', 'base')
+            git(remote, 'clone', '-q', str(remote), str(root))
+            expected = git(root, 'rev-parse', 'HEAD').stdout.strip()
+            git(remote, 'commit', '--allow-empty', '-qm', 'concurrent update')
+
+            def advance(repo, *cmd, **kwargs):
+                result = git(repo, *cmd, **kwargs)
+                if cmd[0] == 'fetch':
+                    git(repo, 'merge', '--ff-only', 'origin/main')
+                return result
+
+            args = RAS.build_parser().parse_args(['sync'])
+            with patch.dict(os.environ, FAULT_RAG_FF_RESTARTED='1', FAULT_RAG_FF_EXPECTED_HEAD=expected), \
+                 patch.object(RAS, 'git', side_effect=advance), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(RAS._run_sync_locked(args, root, root, root, root), 1)
+            self.assertNotEqual(git(root, 'rev-parse', 'HEAD').stdout.strip(), expected)
+            self.assertIn('HEAD 已变化', out.getvalue())
+
+    def test_worktree_pins_dry_run_and_non_cli_fast_forward(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote, root = Path(tmp)/'remote', Path(tmp)/'local'
+            git = RAS.git
+            _init_git_repo(remote)
+            git(remote, 'branch', '-M', 'main')
+            git(remote, 'commit', '--allow-empty', '-qm', 'base')
+            git(remote, 'clone', '-q', str(remote), str(root))
+            (root/'catalog/entries').mkdir(parents=True)
+            git(remote, 'commit', '--allow-empty', '-qm', 'update')
+
+            def check_base(repo, *cmd, **kwargs):
+                if cmd[:2] == ('worktree', 'add'):
+                    self.assertEqual(cmd[-1], expected)
+                    raise StopIteration
+                return git(repo, *cmd, **kwargs)
+
+            for dry_run in (True, False):
+                expected = git(root if dry_run else remote, 'rev-parse', 'HEAD').stdout.strip()
+                args = RAS.build_parser().parse_args(['sync'])
+                args.dry_run = dry_run
+                with self.subTest(dry_run=dry_run), patch.object(RAS, 'git', side_effect=check_base), \
+                     self.assertRaises(StopIteration):
+                    RAS._run_sync_locked(args, root, root, root, root)
+
+    def test_concurrent_catalog_changes_do_not_affect_staging_or_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+            (root / 'catalog/entries').mkdir(parents=True)
+            entry = Path('inference/entries/INF-0001.yaml')
+            live = root / 'catalogs' / entry
+            live.parent.mkdir(parents=True)
+            live.write_text('pinned')
+            RAS.git(root, 'add', 'catalogs')
+            RAS.git(root, 'commit', '-qm', 'base')
+            seen = []
+
+            def stage(*, baseline_catalogs, dst_catalogs, **kwargs):
+                live.write_text(f'concurrent-{len(seen)}')
+                (dst_catalogs / entry).write_text('staged')
+                seen.append((baseline_catalogs / entry).read_text())
+                return {}
+
+            def retry(stats, gate, wt, trial):
+                trial(('training', 'TRN-9000'))
+                raise StopIteration
+
+            args = RAS.build_parser().parse_args(['sync', '--dry-run'])
+            with (patch.object(RAS, 'stage_catalogs', stage),
+                  patch.object(RAS, 'run_worktree_gates', return_value={'passed': False}),
+                  patch.object(RAS, 'try_single_quarantine', retry), self.assertRaises(StopIteration)):
+                RAS._run_sync_locked(args, root, root, root, root)
+            self.assertEqual(seen, ['pinned', 'pinned'])
+
+    def test_full_build_reuses_only_verified_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+            RAS.git(root, 'branch', '-M', 'main')
+            (root/'.gitignore').write_text('/data/\n/catalog/\n')
+            (root/'catalogs/inference').mkdir(parents=True)
+            (root/'catalogs/inference/base').touch()
+            RAS.git(root, 'add', '.')
+            RAS.git(root, 'commit', '-qm', 'base')
+            RAS.git(root, 'remote', 'add', 'origin', str(root))
+            (root/'catalog/entries').mkdir(parents=True)
+            data = root/'data'
+            data.mkdir()
+            for name in ('entries.jsonl', 'bm25.pkl', 'embeddings.npy', 'meta.json'):
+                (data/name).write_text('original')
+            RAS.atomic_write_json(data/'.sync-index.json', RAS.index_stamp(root, root))
+
+            class GateReached(Exception):
+                pass
+
+            for force in (False, True):
+                for case in ('valid', 'damaged', 'entries.jsonl', 'embeddings.npy'):
+                    with self.subTest(force=force, case=case):
+                        (data/'embeddings.npy').write_text('damaged' if case == 'damaged' else 'original')
+                        copy2 = shutil.copy2
+
+                        def racing_copy(src, dst):
+                            if src == data/case:
+                                src.write_text('concurrent')
+                                copy2(src, dst)
+                                src.write_text('original')
+                                return dst
+                            return copy2(src, dst)
+
+                        args = RAS.build_parser().parse_args(['sync'] + (['--force'] if force else []))
+
+                        def stage(dst_catalogs, **kwargs):
+                            if not force:
+                                (dst_catalogs/'inference/new.yaml').touch()
+                            return {}
+
+                        attempts = []
+
+                        def gate(wt, lexical_only=False):
+                            for name in ('embeddings.npy', 'entries.jsonl'):
+                                path = wt/'data'/name
+                                if case == 'valid':
+                                    self.assertEqual(path.read_text(), 'original', name)
+                                else:
+                                    self.assertFalse(path.exists(), name)
+                            if len(attempts) == 2:
+                                raise GateReached
+                            (wt/'data/embeddings.npy').write_text('failed build')
+                            attempts.append(wt)
+                            return {'passed': False}
+
+                        def quarantine(stats, failed, wt, trial):
+                            trial(('inference', 'INF-001'))
+                            trial(('inference', 'INF-002'))
+
+                        with (patch.object(shutil, 'copy2', racing_copy),
+                              patch.object(RAS, 'stage_catalogs', stage),
+                              patch.object(RAS, 'try_single_quarantine', quarantine),
+                              patch.object(RAS, 'run_worktree_gates', gate), self.assertRaises(GateReached)):
+                            RAS._run_sync_locked(args, root, root, root, root)
+
+    def test_sync_git_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote, root = Path(tmp)/'remote', Path(tmp)/'local'
+            _init_git_repo(remote)
+            RAS.git(remote, 'checkout', '-qb', 'main')
+            RAS.git(remote, 'commit', '--allow-empty', '-qm', 'base')
+            RAS.git(remote, 'clone', '-q', str(remote), str(root))
+            def sync():
+                args = RAS.build_parser().parse_args(['sync'])
+                with redirect_stdout(io.StringIO()) as out:
+                    RAS._run_sync_locked(args, root, root, root, root)
+                return out.getvalue()
+            self.assertIn('无法读取上游', sync())
+            RAS.git(remote, 'commit', '--allow-empty', '-qm', 'next')
+            dirty = root/'untracked'
+            dirty.touch()
+            self.assertIn('未提交', sync())
+            dirty.unlink()
+            self.assertIn('已安全快进', sync())
+            self.assertEqual(RAS.git(root, 'rev-parse', 'HEAD').stdout,
+                             RAS.git(remote, 'rev-parse', 'HEAD').stdout)
+            RAS.git(root, 'checkout', '-qb', 'other')
+            self.assertIn('非 main', sync())
+            RAS.git(root, 'checkout', '-q', 'main')
+            RAS.git(root, '-c', 'user.name=test', '-c', 'user.email=test@local',
+                    'commit', '--allow-empty', '-qm', 'local')
+            local = RAS.git(root, 'rev-parse', 'HEAD').stdout
+            self.assertIn('未推送', sync())
+            RAS.git(remote, 'commit', '--allow-empty', '-qm', 'diverge')
+            self.assertIn('分叉', sync())
+            self.assertEqual(local, RAS.git(root, 'rev-parse', 'HEAD').stdout)
+
     def test_stage_catalogs_skips_new_pending_and_preserves_baseline_reaudit(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

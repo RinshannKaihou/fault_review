@@ -1285,6 +1285,17 @@ def run_post_gate_qa(
 # Main Sync Orchestration (`cmd_sync`)
 # ---------------------------------------------------------------------------
 
+def index_stamp(wt: Path, root: Path) -> dict:
+    trees = git(wt, "ls-tree", "HEAD", "--", "catalogs", "fault_rag", "normalize").stdout
+    files = {}
+    for name in ("entries.jsonl", "embeddings.npy", "bm25.pkl", "meta.json"):
+        path = root / "data" / name
+        if not path.is_file():
+            return {}
+        files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {"trees": trees, "files": files}
+
+
 def cmd_sync(args: argparse.Namespace) -> int:
     rag_root = Path(args.rag_root).resolve()
     src_inf = Path(args.src_inference).resolve()
@@ -1317,6 +1328,12 @@ def _run_sync_locked(
         if dirty:
             print(f"❌ RAG 每日同步阻塞：{rag_root} 工作区存在未提交改动，已中止同步")
             return 1
+        expected = os.environ.get("FAULT_RAG_FF_EXPECTED_HEAD")
+        restarted = os.environ.get("FAULT_RAG_FF_RESTARTED")
+        if restarted or expected:
+            if not expected or git(rag_root, "rev-parse", "HEAD").stdout.strip() != expected:
+                print("❌ 重启期间 HEAD 已变化或缺少预期提交，请重试")
+                return 1
         fetch_res = git(rag_root, "fetch", "--quiet", "origin", "main", check=False)
         if fetch_res.returncode != 0:
             time.sleep(3)
@@ -1325,10 +1342,39 @@ def _run_sync_locked(
             print(f"❌ RAG 每日同步阻塞：git fetch origin main 失败（{fetch_res.stderr.strip()[:200]}）")
             return 1
         head_sha = git(rag_root, "rev-parse", "HEAD").stdout.strip()
+        if expected and head_sha != expected:
+            print("❌ 重启期间 HEAD 已变化，请重试")
+            return 1
         remote_sha = git(rag_root, "rev-parse", "origin/main").stdout.strip()
         if head_sha != remote_sha:
-            print(f"❌ RAG 每日同步阻塞：本地 HEAD ({head_sha[:7]}) 与 origin/main ({remote_sha[:7]}) 不一致")
-            return 1
+            if restarted or expected:
+                print("❌ 重启期间远端再次更新，请重试")
+                return 1
+            if git(rag_root, "merge-base", "--is-ancestor", head_sha, remote_sha, check=False).returncode:
+                ahead = git(rag_root, "merge-base", "--is-ancestor", remote_sha, head_sha, check=False)
+                reason = "本地存在未推送提交" if not ahead.returncode else "分叉或无法确认祖先关系"
+                print(f"❌ RAG 每日同步阻塞：{reason} ({head_sha[:7]} / {remote_sha[:7]})")
+                return 1
+            ff = git(rag_root, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore",
+                     remote_sha, check=False)
+            if (ff.returncode or git(rag_root, "rev-parse", "HEAD").stdout.strip() != remote_sha
+                    or git(rag_root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() != "main"
+                    or git(rag_root, "status", "--porcelain", "-uall").stdout.strip()):
+                print(f"❌ RAG 每日同步阻塞：快进或复核失败 {ff.stderr[:200]}")
+                return 1
+            print(f"🔄 已安全快进 {head_sha[:7]} → {remote_sha[:7]}", flush=True)
+            # CLI only: exec drops the non-inheritable flock; cmd_sync takes it again.
+            if __name__ == "__main__":
+                script = rag_root / "scripts/rag_auto_sync.py"
+                if not script.is_file():
+                    print("❌ 同步脚本缺失，请重试")
+                    return 1
+                os.environ["FAULT_RAG_FF_RESTARTED"] = "1"
+                os.environ["FAULT_RAG_FF_EXPECTED_HEAD"] = remote_sha
+                os.execv(sys.executable, [sys.executable, str(script), *sys.argv[1:]])
+        worktree_sha = remote_sha
+    else:
+        worktree_sha = git(rag_root, "rev-parse", "HEAD").stdout.strip()
 
     for p in (src_inf / "catalog" / "entries", src_tr / "catalog" / "entries"):
         if not p.is_dir():
@@ -1342,13 +1388,20 @@ def _run_sync_locked(
     tmp_parent = Path(tempfile.mkdtemp(prefix="fault_rag_sync_wt_"))
     wt_dir = tmp_parent / "wt"
     try:
-        git(rag_root, "worktree", "add", "--quiet", "--detach", str(wt_dir), "HEAD")
+        git(rag_root, "worktree", "add", "--quiet", "--detach", str(wt_dir), worktree_sha)
         prepare_worktree_links(rag_root, wt_dir)
+
+        # Freeze the pinned checkout outside the tree rewritten by staging and retries.
+        baseline_catalogs = tmp_parent / "baseline_catalogs"
+        if (wt_dir / "catalogs").is_dir():
+            shutil.copytree(wt_dir / "catalogs", baseline_catalogs)
+        else:
+            baseline_catalogs.mkdir()
 
         stage_stats = stage_catalogs(
             src_inf=src_inf,
             src_tr=src_tr,
-            baseline_catalogs=rag_root / "catalogs",
+            baseline_catalogs=baseline_catalogs,
             dst_catalogs=wt_dir / "catalogs",
             quarantined=quarantined,
         )
@@ -1357,7 +1410,53 @@ def _run_sync_locked(
         diff_check = git(wt_dir, "status", "--porcelain", "-uall", "--", "catalogs/inference", "catalogs/training")
         has_catalog_changes = bool(diff_check.stdout.strip())
 
-        if not has_catalog_changes and not args.force:
+        stamp_path = rag_root / "data" / ".sync-index.json"
+        idle = not has_catalog_changes and not args.force
+        rebuild = False
+        seed_names = ("entries.jsonl", "embeddings.npy")
+        seed_dir = tmp_parent / "verified_index"
+        if not args.lexical_only and not (idle and args.dry_run):
+            # Validate the seed against HEAD before any full build, including --force.
+            stamp = index_stamp(wt_dir, rag_root)
+            try:
+                previous = json.loads(stamp_path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):
+                previous = None
+            rebuild = not stamp or previous != stamp
+            if not idle and not rebuild:
+                # Freeze the actual copies outside the worktree before any gate writes.
+                seed_dir.mkdir()
+                for name in seed_names:
+                    path = wt_dir / "data" / name
+                    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != stamp["files"][name]:
+                        rebuild = True
+                        break
+                    path.rename(seed_dir / name)
+                    (seed_dir / name).chmod(0o400)
+
+        def run_gates():
+            if not args.lexical_only:
+                for name in seed_names:
+                    path = wt_dir / "data" / name
+                    path.unlink(missing_ok=True)
+                    if not rebuild:
+                        shutil.copyfile(seed_dir / name, path)
+            return run_worktree_gates(wt_dir, lexical_only=args.lexical_only)
+
+        if idle:
+            if rebuild:
+                # Validate the checked-out snapshot, not regenerated SOURCES.txt.
+                git(wt_dir, "restore", "--", "catalogs")
+                gates = run_gates()
+                if not gates["passed"]:
+                    print(f"❌ 本地索引重建门禁失败：{gates['failures']}")
+                    return 1
+                if git(wt_dir, "rev-parse", "HEAD").stdout != git(rag_root, "rev-parse", "HEAD").stdout:
+                    print("❌ 索引重建期间 HEAD 已变化，取消替换")
+                    return 1
+                publish_index_artifacts(wt_dir, rag_root)
+                atomic_write_json(stamp_path, index_stamp(wt_dir, rag_root))
+                print("✅ 本地索引已重建并通过门禁")
             # Still check if any upstream pending_audit entry has been stuck >= 2 days
             qa_idle = run_post_gate_qa(
                 wt_dir=wt_dir,
@@ -1378,11 +1477,11 @@ def _run_sync_locked(
             pend_cnt = len(stage_stats["excluded_pending"]["inference"]) + len(stage_stats["excluded_pending"]["training"])
             open_h = sum(1 for x in human_store["items"] if x.get("status") == "open")
             extra_note = f"（跳过待审 {pend_cnt} 条；挂起工单 {open_h} 项）" if (pend_cnt or open_h) else ""
-            print(f"✅ RAG 每日同步（{day}）：无新增已审编目变更，本地与线上索引已是最新{extra_note}")
+            print(f"✅ RAG 每日同步（{day}）：无新增已审编目变更，未推送新版本{extra_note}")
             return 0
 
         # 3. Run gates; if failing, attempt automatic per-entry culprit quarantine
-        gate_res = run_worktree_gates(wt_dir, lexical_only=args.lexical_only)
+        gate_res = run_gates()
         newly_quarantined: list[dict[str, Any]] = []
 
         if not gate_res["passed"] and not args.lexical_only:
@@ -1394,10 +1493,10 @@ def _run_sync_locked(
                 git(wt_dir, "checkout", "--quiet", "HEAD", "--", "catalogs")
                 git(wt_dir, "clean", "-fdq", "--", "catalogs")
                 stats = stage_catalogs(
-                    src_inf=src_inf, src_tr=src_tr, baseline_catalogs=rag_root / "catalogs",
+                    src_inf=src_inf, src_tr=src_tr, baseline_catalogs=baseline_catalogs,
                     dst_catalogs=wt_dir / "catalogs", quarantined=excluded,
                 )
-                return stats, run_worktree_gates(wt_dir)
+                return stats, run_gates()
 
             stage_stats, gate_res, item = try_single_quarantine(stage_stats, gate_res, wt_dir, trial)
             if item:
@@ -1547,6 +1646,9 @@ def _run_sync_locked(
 
         # Atomic swap of data/ artifacts (embeddings.npy FIRST, rewriting wt_dir paths to rag_root)
         publish_index_artifacts(wt_dir, rag_root)
+
+        if not args.lexical_only:
+            atomic_write_json(stamp_path, index_stamp(wt_dir, rag_root))
 
         auto_closed = 0
         if (not args.no_push and not args.lexical_only and gate_res['passed'] and
