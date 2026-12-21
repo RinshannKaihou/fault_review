@@ -1,0 +1,53 @@
+id: INF-2881
+legacy_ids: []
+slug: triton_ascend_transpose_index_permutation_dropped
+aliases: []
+title: triton-ascend load/store 转置索引置换丢失
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: triton-to-linalg
+  behavior: tt.load/tt.store 的偏移张量是 tile 布局的置换时，TTIR→linalg 转换把置换当恒等，转置写回变成连续写，无诊断。
+effect:
+  objects:
+  - 数值结果
+  detail: 2D 4x4 kernel tl.store(o+j[:,None]*B+i[None,:], v) 输出等于原 x 而非 x.T；3D 置换与多 program 同样；TTIR 偏移正确、转换后置换消失，无编译错误。
+  visibility: 静默错误
+mitigation:
+  detect: 写 B=4 的转置 store kernel（o[j,i]=v[i,j]）与 transposed load，对比输出与 x.T；再查 TTIR 与 triton-to-linalg 后 IR 的偏移张量是否仍含置换。
+  fix: 待定（#3951 closed，2026-12-16；修复 PR/发布未核实，应至少拒绝该访问形式而非静默按恒等处理）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3951
+  kind: github_issue
+relations:
+- kind: cross
+  target: TRN-1016
+original:
+  mechanism: triton-lang/triton-ascend issue 3951（closed，2026-12-16）：内存访问的 offset 张量若是 tile 自身布局的置换，triton-to-linalg（TTIR→linalg）把置换当成恒等，导致静默错值。最小复现：B=4，kernel 内 i=arange(B)、j=arange(B)、v=load(x + i[:,None]*B + j[None,:])，随后 tl.store(o_ptr + j[:,None]*B + i[None,:], v) 应得到 x.T；实际输出等于原 x（got == x 为 True），expected 为 [0,4,8,12,1,5,9,13,2,6,10,14,3,7,11,15]。TTIR 中 store 偏移正确（%8 = j*B+i），转换后只余 memref.reinterpret_cast 行主序视图加普通 copy，转置仿射映射消失；3D 置换和多 program 网格同样，transposed tl.load 也受影响，全程无诊断。
+  source: GitHub triton-lang/triton-ascend issue https://github.com/triton-lang/triton-ascend/issues/3951 （closed，2026-12-16，含最小复现与 IR 对照）
+  behavior: 在昇腾上用 triton-ascend 编译带转置访存的 kernel（例如 tl.store(o + j[:,None]*B + i[None,:], v) 想写 v 的转置，或 transposed tl.load）时，编译正常通过，但运行时不会做转置，输出恰好等于未转置的原输入（4x4 时 got == x），3D 置换和多 program 也一样。没有报错或警告，依赖转置布局的矩阵/注意力数据会整块错位。
+  trigger_surface: triton-ascend + tt.load/tt.store 的 offset 张量是 tile 布局的转置/置换（2D 转置写回、3D 置换、跨 program）；普通连续访存不触发
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  updates:
+  - date: '2026-12-17'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

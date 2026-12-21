@@ -1,0 +1,50 @@
+id: INF-2941
+legacy_ids: []
+slug: sgl_kernel_npu_update_oe_token_table_ub_overflow_race
+aliases: []
+title: update_oe_token_table 双缓冲越界与竞态致词表静默损坏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sgl-kernel-npu
+    component: update_oe_token_table
+  behavior: Host按32B/4对齐得ubFactor，kernel按64/32元素对齐越界读写相邻槽32–96B；TQue仅同槽同步，>=4 tile双缓冲跨槽未同步。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend 910B3（192KiB UB），B=40/IG=1 时 ubFactor=6136 但 kernel 处理 6144 元素，越界 32B 读写；chunked-prefill 8192 或长上下文 prefill 下 4+ tile 双缓冲触发静默错误。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/issues/1225
+  kind: github_issue
+relations: []
+original:
+  mechanism: sgl-kernel-npu 的 update_oe_token_table（csrc/embedding/update_oe_token_table，在 main ddd9207 验证）Host 与 Kernel UB 对齐不一致：Host TilingFunc（op_host/update_oe_token_table.cpp:55-56）按 FloorAlign(...,32)/4 -> 8 元素(32B) 得 B=40/IG=1 时 ubFactor=6136（24544B/slot）；kernel CompareScalar（op_kernel/update_oe_token_table.h:123）按 CeilAlign(count,64)=64 元素(256B) -> 6144 元素(24576B，+32B 读)；DataCopy（:115,130）按 CeilDiv(count,BLOCK_SIZE)*BLOCK_SIZE（BLOCK_SIZE=32 是按字节却当元素用）-> 32 元素/6144 元素，+32B 读且 +32B 写。B=128,IG=1 时 ubFactor=6120，溢出扩大到 24 元素(96B)。DataCopy 在 ignoreTokenNum_ 循环外，空 ignore_tokens 也避免不了。双缓冲 TQue 只对同一槽同步，跨槽（Tile2 对 Slot0 执行 DataCopy 时越界读/写相邻 Slot1 的 tokenQue/oeTokenTableQue）没有同步：Tile3 已用 MTE2 写 Slot1 token，Tile1 MTE3 还在从 Slot1 读输出，DataCopy 把 Tile3 的 token 读进来并覆盖 oeTokenTableQue Slot1 开头，导致 oe_token_table 在真实 Ascend 910B3 上静默损坏，在 --chunked-prefill-size 8192 或长上下文 prefill（>=4 tile）下触发。
+  source: https://github.com/sgl-project/sgl-kernel-npu/issues/1225
+  behavior: 在 Ascend 910B3（192KiB UB）上运行 sgl-kernel-npu 的 update_oe_token_table，使用默认分块 prefill（例如 SGLang --chunked-prefill-size 8192）或长上下文 prefill、产生 4 个以上 UB tile：算子返回成功、无报错，但双缓冲的两个槽位之间发生未同步的越界读/写（典型 B=40/IG=1 时越界 32 字节，B=128 时 96 字节），相邻槽的 token 被读入并把 oe_token_table 输出槽开头 32–96 字节覆盖，导致输出词表内容静默损坏；即使 ignore_tokens 为空也会发生，只有拆成 <=3 个 tile 或不同配置时才正确。
+  trigger_surface: sgl-kernel-npu main ddd9207，Ascend 910B3 192KiB UB，update_oe_token_table，多 tile 双缓冲 prefill
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

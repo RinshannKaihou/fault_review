@@ -1,0 +1,53 @@
+id: INF-2887
+legacy_ids: []
+slug: vllm_ascend_worker_pool_pp_rank_stale_tokens
+aliases: []
+title: 非末级 PP rank 跳过 pool 后处理致 embedding 错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 运行时/执行
+    stack: vllm-ascend
+    component: NPUWorker.execute_model
+  behavior: 非末级PP rank在isend后未调pool()，跳过清理与num_computed_tokens推进；当pooling请求跨多个调度步（chunked prefill）时，其num_computed_tokens保留旧值。
+effect:
+  objects:
+  - 输出内容
+  - 数值结果
+  detail: 'pooling 模型跨多个调度 step（chunked prefill）且 PP>1 时，非末级 PP rank 的 num_computed_tokens 停在旧值，输出 embedding 被静默污染；PR #26536 让非末级 rank 也执行 pool，未给数值幅度。'
+  visibility: 静默错误
+mitigation:
+  detect: 在 PP>1 的 vllm-ascend 部署上用 chunked prefill 跑 pooling/embedding 模型，对比各 rank 与单卡参考的 pooling 向量；并断言非末级 rank 每步调用 pool 后 num_computed_tokens/execute_model_state 被清理。
+  fix: 'PR https://github.com/vllm-project/vllm-ascend/pull/26536 （open，2026-12-16；对齐上游 #56666，让非末级 PP rank 也执行 pooling 后处理，未发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/26536
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR 26536（open，2026-12-16）：NPUWorker.execute_model() 未对齐上游 vLLM #56666。非末级 pipeline parallel rank 委托上游 GPUModelRunner.execute_model() 后会拿到 IntermediateTensors，但原 NPUWorker.execute_model() 只在 output is None 时调用 self.model_runner.pool()，并在 get_pp_group().isend_tensor_dict(...) 后直接返回 None。pooling 模型不调用 sample_tokens()，于是非末级 PP rank 跳过清理 execute_model_state、kv_connector.post_forward 以及 postprocess_num_computed_tokens(input_batch) 推进 num_computed_tokens；当一个 pooling 请求跨多个 scheduler step（chunked prefill）时，非末级 PP rank 的 num_computed_tokens 保留旧值，静默污染最终 embeddings。修复在 isend 后对 is_pooling_model 调用并返回 self.model_runner.pool()，并移除 v2/model_runner.py 里旧的 _finalize_dump_data 兜底分支。PR 未提供数值误差幅度。'
+  source: GitHub vllm-project/vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/26536 （open，2026-12-16，含根因与修改说明）
+  behavior: 在 vllm-ascend 上用 pipeline parallel（PP>1）部署 pooling/embedding 模型并开启 chunked prefill 时，非最后一个 PP rank 在发送中间张量后没有执行 pool 后处理，请求的 num_computed_tokens 一直停在旧值；当同一个 pooling 请求跨多个调度步处理时，返回的 embedding 向量与单卡/正确参考悄悄不一致，服务正常返回 200、无报错。
+  trigger_surface: vllm-ascend + PP>1 的非末级 rank + pooling/embedding 模型 + chunked prefill 请求跨多个 scheduler step
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

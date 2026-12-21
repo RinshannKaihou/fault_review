@@ -1,0 +1,49 @@
+id: INF-3053
+legacy_ids: []
+slug: vllm_nvfp4_padded_block_scales_dequant_wrong
+aliases: []
+title: NVFP4 padded block scales 未裁剪致反量化错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: NVFP4 dequant
+  behavior: 128×4 NVFP4 每行 block scales 补到 4 列倍数；反 swizzle 后按输入元素数而非 k//block_size 切片，k=32 留 4 个 scale 给 2 block，k=16 广播扩成 4 个返回 64。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  - 输出内容
+  detail: vLLM NVFP4 反量化在 k=16/32/48 等未对齐宽度时返回错误 shape/值（k=16 返回 64 元素，k=32 错用 padded scales）；k=64 对齐对照正常，模型量化推理静默错误。
+  visibility: 静默错误
+mitigation:
+  detect: 用 NVFP4 swizzled 2D 输入宽度 16/32/48/64/96/352 调用 convert_swizzled_to_linear / dequantize_to_dtype，与精确参考比较 shape 与每个 block scale 重复值。
+  fix: PR https://github.com/vllm-project/vllm/pull/76028 （open，切片到 k//block_size；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/76028
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm PR #76028（open，2026-12-20，H200）：NVFP4 的 128×4 layout 会把每行 block scales 补到 4 列倍数。反向布局后，convert_swizzled_to_linear 用输入元素数而不是 block 数切片这些列：k=32 时留下 4 个 scale 给 2 个 block；k=16 时广播静默把 1 个 block 扩成 4 个并返回 64 个元素。修复把恢复出的 scales 切片到 k // block_size，并在 NVFP4 emulation suite 加精确值测试（每个 packed byte 编码两个 1，期望输出是每个 block scale 重复 16 次）。结果：swizzled 2D 路径对宽度 16/32/48/64/96/352 返回期望 shape 与值，宽度 64 为对齐对照；H200 CUDA 检查从 10 failed/2 passed 变为 12 passed，另用 swizzle_blockscale 在 1 与 129 行独立验证。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/vllm-project/vllm/pull/76028 （open）
+  behavior: 在 vLLM 上使用 NVFP4 量化并触发 swizzled 2D 反量化时，如果宽度 k 不是 64 的倍数（如 16/32/48），返回的 block scales 没有裁剪：k=16 时把 1 个 block 扩成 4 个并返回 64 个元素，k=32 时错用 padded scales；k=64 对齐时正常。模型推理/量化加载不报错，但数值静默错误，只有检查反量化输出 shape/值才能发现。
+  trigger_surface: vLLM main 210f14df；NVFP4 量化；convert_swizzled_to_linear / dequantize_to_dtype；swizzled 2D 宽度 k=16/32/48 等非 64 倍数；H200 验证
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

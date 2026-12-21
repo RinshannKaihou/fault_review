@@ -1,0 +1,58 @@
+id: TRN-1001
+legacy_ids: []
+slug: verl_qwen25vl_video_mrope_drop_second_per_grid_ts
+aliases: []
+title: verl Qwen2.5-VL 视频 M-RoPE 漏传秒网格
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: verl
+    component: 视频 M-RoPE 位置编码传递
+  behavior: 训练侧 agent loop 与 Megatron 只传 grid/type ids，丢掉 second_per_grid_ts，get_rope_index 回落默认 1；rollout 用真实值，视频时间位置错位。
+effect:
+  objects:
+  - 输入编码
+  - 训练信号
+  detail: Qwen2.5-VL视频RL走agent loop(vLLM/SGLang)或Megatron engine且有效fps≠2：fps=1时rollout每帧4t、trainer 2t；默认fps=2误差≤1位多尾部/为0，max_frames截断扩大；logprob静默偏差。
+  visibility: 静默错误
+mitigation:
+  detect: 对 Qwen2.5-VL 视频样本比较 agent loop/Megatron 训练侧 processor.get_rope_index 与 rollout 侧返回的位置 id（含 second_per_grid_ts），检查采样 fps≠2 时 temporal id 是否一致。
+  fix: 待定（#9311 open，2026-12-16；建议 agent loop 与 Megatron model_forward/fused 把 second_per_grid_ts 透传给 get_rope_index，并对不接受该参数的 processor 做门控；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/9311
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'verl issue #9311（open，2026-12-16，main 6e278ed7，transformers 5.18，PyTorch 2.14）；由 Lean formal verification agent 发现并经人工复核，未跑 vLLM/SGLang server。Qwen2.5-VL 视频 token 的时间 M-RoPE id 为 floor(t * second_per_grid_t * tokens_per_second)，processor 根据 temporal_patch_size / sampled_fps 计算 second_per_grid_t 并放入 multi_modal_inputs。HF 的 get_rope_index 在未收到 second_per_grid_ts 时默认按 1 计算。verl 训练侧 agent loop 的 AgentLoopWorker._compute_position_ids 只传 image_grid_thw、video_grid_thw、mm_token_type_ids（及无调用方设置的 get_rope_index_kwargs hook），Megatron engine 的 model_forward.py/model_forward_fused.py 也只转发 pixel_values/image_grid_thw/pixel_values_videos/video_grid_thw，两处均丢掉 second_per_grid_ts；而 rollout 侧 SGLang payload 显式传该值、vLLM 从帧元数据推导，verl 自己的 SFT dataset 也传。于是 trainer 总是用 temporal id 2t，rollout 用 floor(2t*spt)。默认 fps=2 时 spt 接近 1、误差至多一个位置且常在尾部/为 0；fps=1 时 spt=2、rollout 每帧 4t 对 trainer 2t；max_frames 截断长视频时 spt 更大、偏差大。受影响：Qwen2.5-VL 视频 RL 走 agent loop（vLLM/SGLang）或 Megatron engine，且有效 fps≠2；仓库自带视频示例用 Qwen3.5 不受影响。issue 给出两处 diff（含对不支持 kwarg 的 processor 门控）与 Megatron-Bridge 接受该参数的事实。'
+  source: https://github.com/verl-project/verl/issues/9311 （open，2026-12-16）
+  behavior: 用 verl 对 Qwen2.5-VL 做视频 RL（agent loop 配 vLLM/SGLang 或 Megatron engine）且实际采样 fps 不是 2（例如 fps=1，或 max_frames 截断长视频）时，rollout 与 actor 对同一视频 token 使用不同的 M-RoPE 时间位置：fps=1 下 rollout 每帧用 4t、训练侧只用 2t，位置 id 系统性错位；无报错，只表现为训练/rollout 的 logprob 差悄悄变大、多模态训练目标偏离。fps=2 常规设置下误差通常 ≤1 个位置且多在片段尾部。
+  trigger_surface: verl main 6e278ed7（transformers 5.18）+ Qwen2.5-VL 视频 RL + agent loop 或 Megatron engine + 有效 sampled fps≠2 或 max_frames 截断；Qwen3.5 示例不受影响
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: RL训练回路
+        to: 位置编码
+    rewritten:
+    - detail

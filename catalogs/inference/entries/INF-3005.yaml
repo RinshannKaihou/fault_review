@@ -1,0 +1,66 @@
+id: INF-3005
+legacy_ids: []
+slug: sglang_dsa_deterministic_mode_silent_nondeterminism
+aliases: []
+title: DSA 确定性模式静默非确定
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sglang
+    component: DSA attention 确定性
+  behavior: 确定性模式下 DSA 仍按 batch shape 切换 dense/sparse、flashmla_sparse/kv 内核，Indexer 走 cuBLAS，top-k 索引顺序不定，>2048 token 时输出不可复现。
+effect:
+  objects:
+  - 输出内容
+  - 输出分布
+  detail: DSA 开启 --enable-deterministic-inference 后 flag 被接受且无报错，短 prompt 看似可复现；序列超过 2048 token 或 batch 改变后，同样输入多次运行产生不同 top-k 选择与输出 token。
+  visibility: 不可复现
+mitigation:
+  detect: 在确定性模式下对 DSA 模型跑多个不同 batch/序列长度（含 >2048 token）的相同请求，比较输出/logits 是否逐位一致；分别 pin 固定内核与 top-k 顺序。
+  fix: PR https://github.com/sgl-project/sglang/pull/59563 （open；固定 DSA 内核/调度与 top-k 规范序；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-19'
+remarks: 与 INF-0329（SGLang 确定性 flag 对量化+hybrid+drafter 静默失效）共享「确定性 flag 未固定对应路径内核/归约选择而静默失效」；本条为 DSA attention 路径。
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59563
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-0329
+pattern: PAT-INF-0094
+original:
+  mechanism: 'sgl-project/sglang PR #59563（open，2026-12-19 窗口内）：SGLang 的 DSA 在 --enable-deterministic-inference 下仍静默非确定，序列超过 2048 tokens（index_topk）后尤其明显，因为：set_dsa_prefill_impl 按 batch 内序列长度在 dense MHA/sparse MLA（2048 阈值）与 flashmla_sparse/flashmla_kv 间切换；Indexer 的 head-gate 投影用 @torch.compile(dynamic=True)，lowering 时 aten::mm.dtype 绕过 batch_invariant_ops 落到 cuBLAS 并在 token 数不同时切 tiny_gemm_bf16 与 torch.mm，超过 2048 后小的 batch-dependent 分数差会翻转 top-k cutoff 处被丢弃的 token；top-k 返回的索引顺序非确定，改变后续 sparse attention 的归约顺序；flashmla_kv decode 的 split-KV 数量也随 batch 大小变化。PR 在 is_batch_invariant_mode_enabled() 下允许 --attention-backend dsa，固定 kernels/schedules 并规范 top-k 索引顺序，新增 test_dsa_deterministic.py。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/sgl-project/sglang/pull/59563 （open；新增 test/registered/attention/test_dsa_deterministic.py）
+  behavior: 在 SGLang 上用 DSA 后端并开启 --enable-deterministic-inference 时，短 prompt 看起来可复现，但序列超过 2048 token 或并发 batch 改变后，同样的输入多次运行会给出不同的 top-k 选择与输出 token；没有报错、flag 实际被接受，只有跨 batch/跨次比较才发现确定性没有生效。
+  trigger_surface: SGLang main；DSA attention backend；--enable-deterministic-inference；序列长度越过 2048 index_topk 阈值或 batch shape 变化
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  updates:
+  - date: '2026-12-20'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 输出分布
+        to: 输出内容
+    rewritten:
+    - detail
+    uncertain:
+    - behavior

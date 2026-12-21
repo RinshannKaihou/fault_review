@@ -1,0 +1,49 @@
+id: TRN-1002
+legacy_ids: []
+slug: verl_qat_startup_check_partial_quant_mismatch
+aliases: []
+title: verl QAT 启动检查漏判部分量化配置
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: verl
+    component: QAT/rollout 量化配置一致性检查
+  behavior: 启动检查只比较 QAT 与 rollout 的 mode 集合，不看 linear/moe 各组覆盖；linear:null 或 moe:null 的部分配置被放行，QAT 却对全部可量化 linear 开伪量化。
+effect:
+  objects:
+  - 模型权重
+  - 训练信号
+  detail: linear:null,moe:MXFP8 或 moe:null 时 exporter 只量部分模块，启动检查仍 PASSED；配置枚举显示 QAT 与 rollout 对 24 个 HF 权重不一致（全量 MXFP8 为 0），训练见到的模型与 rollout 分布静默偏离。
+  visibility: 静默错误
+mitigation:
+  detect: 枚举 rollout.quantization.linear/moe 为 null 的部分配置，比较启动检查结果与导出/QAT 实际量化模块集合；检查 group_linear/group_moe 覆盖与 ignore 列表是否一致。
+  fix: 待定（#9312 open，2026-12-16；建议启动检查拒绝线性/专家部分未量化的 mode 配置，或按 rollout 覆盖自动禁用对应 QAT 量化器；未见 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/9312
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'verl issue #9312（open，2026-12-16，main 6e278ed7，verl pin transformers 5.18 / SGLang 1.0.0）。docs/low_precision/qat.md 支持部分 rollout 配置（如 linear: null, moe: FP8_BLOCK 只量化 routed experts），并声称启动会校验 QAT 模式与有效 rollout 配置一致；QAT config 也写明只有 rollout 量化的线性层才可启用量化。但 compressed_tensors.py:581 的检查只比较 mode 集合 `if qat_mode is not None and qat_modes != {qat_mode}: raise`，而 quant_config.py:158-166 的 qat_modes_for_config 只把每个配置组映射成 mode、忽略其覆盖哪些模块。因此 linear:null/moe:FP8_BLOCK 时 exporter 只含 group_moe、attention/dense linears 导出 BF16，检查仍通过；linear:FP8_BLOCK/moe:null 时 MOE_TARGET 被加入 ignore、experts 导出 BF16，检查也通过。QAT 侧 fp8/mxfp8 的 _FP8_BLOCK_QUANTIZER_CFG 却给每个可量化 linear 的 weight_quantizer/input_quantizer 开启（除默认禁用和 ignore_patterns 如 lm_head/*mlp.gate），没有任何逻辑按 rollout.quantization.linear/moe 收窄覆盖。issue 用配置枚举展示：linear=None 或 moe=None 配 qat.mode=mxfp8 时启动检查 PASSED 但 24 个 HF 权重 QAT 与 rollout 不一致（全量 MXFP8 为 0）。建议 dispatch_rollout_weight_quantizer 拒绝 partial 配置，或按 rollout 配置自动禁用未量化组的 QAT quantizer。由 Lean formal verification agent 发现并经人工复核。'
+  source: https://github.com/verl-project/verl/issues/9312 （open，2026-12-16）
+  behavior: 在 verl 里用 Megatron QAT 配部分量化 rollout 配置（例如 rollout.quantization linear=null、moe=MXFP8/FP8_BLOCK，或反之 moe=null 只量化 dense linear）启动训练时，启动校验只顾比较 qat.mode 与 rollout mode 而不看覆盖模块，所以检查照常 PASSED；但 QAT 侧仍给所有可量化线性层开伪量化，训练模型与 rollout 实际运行的 BF16/量化模块集合不一致，配置枚举显示 24 个权重在两者间分歧（全量配置为 0），误差随训练静默累积。
+  trigger_surface: verl main 6e278ed7 + Megatron QAT（qat.mode=fp8/mxfp8）+ 部分量化 rollout 配置 linear:null 或 moe:null；启动检查只比 mode
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

@@ -1,0 +1,57 @@
+id: TRN-1071
+legacy_ids: []
+slug: opsnn_add_rms_norm_dynamic_quant_overflow_mode
+aliases: []
+title: AddRmsNormDynamicQuant 溢出模式污染输出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: AddRmsNormDynamicQuant
+  behavior: arch35 SingleRow 外层 SetOverflowMode<T_Y>(0) 覆盖整行循环；当量化输出 T_Y 为 hifloat8/fp8_e4m3fn/fp8_e5m2 时 CTRL[60] 置为饱和模式 0。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 950PR V1/V2 SingleRow 且 dst_type 为 hifloat8/fp8_e4m3fn/fp8_e5m2 时，x1 全 NaN 致 y4/x_out 正确率 0%（PERF 100%）；float16 下 x1=x2=50000 的 x_out 应为 +inf 却写错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/merge_requests/21077（open，2026-12-19，收窄 SetOverflowMode 作用域；未合入/未发布）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21077
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2986
+original:
+  mechanism: cann/ops-nn !21077（open，2026-12-19，基线 master 65a5b183fd1b38a15ba6bfc0a42f430c3a7922e8）：norm/add_rms_norm_dynamic_quant/op_kernel/arch35/add_rms_norm_dynamic_quant_regbase_single_row.h 的 Process() 在最外层（L73-108）取 int64_t oriOverflowMode = GetOverflowMode<T_Y>() 并 SetOverflowMode<T_Y>(0)，直到整个行循环结束才恢复。arch35 上当量化输出 T_Y 为 hifloat8/fp8_e4m3fn/fp8_e5m2 时，SetOverflowMode<T_Y>(0) 把控制寄存器 CTRL[60] 置为饱和模式 0；与 NORMAL/PERF/SPLIT 模板不同，SingleRow 的残差输出 x_out（AddSingleRow）与 V2 非量化 RMSNorm 输出 y4（DataCopyY3AndY4）通过 MemBase AscendC::Cast(..., CAST_RINT, ...) 写回 bfloat16/float16，该指令遵循 CTRL[60]，于是 NaN/有限溢出输入下 x_out/y4 被错误改写。真机 Ascend950PR_9579 实测：AddRmsNormDynamicQuantV2_L0_049 形状 (238,9989) bfloat16、x1 全 NaN、dst_type=hifloat8、output_mask=[True,True,False,True] 命中 SingleRow(tilingKey=34/0x22)，y4/x_out 正确率均 0.0%，同条件 PERF(tilingKey=48) 与 int8 对照组 100.0%，V1/V2 在 bfloat16/float16 × hifloat8/fp8_e4m3fn/fp8_e5m2 的 SingleRow 探针同样 0.0%；有限溢出例 x1=x2=50000、gamma=1、shape (2,14000)、float16、dst_type=hifloat8 命中 SingleRow，数学上 x_out=100000>65504 应为 +inf，主线 SingleRow 正确率 0.0%。修复 PR !21077 把 SetOverflowMode 收窄到只包量化相关区间（并修正有符号 int64 承接 uint64 返回值）。
+  source: https://gitcode.com/cann/ops-nn/merge_requests/21077
+  behavior: 在 Ascend 950PR 上用 AddRmsNormDynamicQuant（V1/V2，RMSNorm+动态量化融合）做训练前向时，若命中 arch35 SingleRow 分支、量化 dst_type 是 hifloat8/fp8_e4m3fn/fp8_e5m2，且输入出现 NaN 或 FP16 有限溢出（如 x1=x2=50000 应为 +inf），非量化的残差输出 x_out 和 y4 会被写错（NaN 场景正确率 0%，PERF 分支 100%），没有报错；这些输出继续喂给后续层/residual，污染隐状态和梯度。正常有限输入不触发。
+  trigger_surface: Ascend 950PR（arch35）+ CANN 9.3.0（基线 65a5b183fd）；aclnnAddRmsNormDynamicQuant V1/V2 的 SingleRow 分支（tilingKey 34/0x22），dst_type hifloat8/fp8_e4m3fn/fp8_e5m2，输入含 NaN 或 FP16 有限溢出。
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail

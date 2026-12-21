@@ -1,0 +1,57 @@
+id: INF-3042
+legacy_ids: []
+slug: vllm_ascend_swap_blocks_impl_off_by_one_oob
+aliases: []
+title: swap_blocks_impl 块索引上界差一越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: swap_blocks_impl
+  behavior: max_src_block/max_dst_block 为块数，TORCH_CHECK 却用 <= 放行 size(0)，随后按越界块号计算偏移并提交 aclrtMemcpyAsync；同循环先提交后校验，返回码未检查。
+effect:
+  objects:
+  - KV状态
+  - 跨请求/跨样本数据
+  detail: Ascend A2/A3 的 swap_blocks 收到 dst_block_number==dst.size(0) 或 src==src.size(0) 时，aclrtMemcpyAsync 静默越界读写 block_size_in_bytes 字节，可能污染相邻 KV/张量。
+  visibility: 静默错误
+mitigation:
+  detect: 在 A2/A3 构建上构造 block_mapping 含 src/dst 等于 size(0) 的越界块号，调用 torch.ops._C_ascend.swap_blocks，用哨兵缓冲检查块外字节是否被读写。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27281 （open，改严格 < 并预校验全部行；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-20'
+remarks: 与 INF-2742（vLLM KV 写/搬运算子缺 slot 上界致静默越界）共享「KV 搬运/写入算子缺少严格上界校验，越界索引静默读写相邻内存」机制；本条为 vllm-ascend C++ swap_blocks_impl 的 <= 差一错误。
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/27280
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27281
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-2742
+pattern: PAT-INF-0185
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #27280（open，2026-12-20，A2 910B2，commit 8edc0f26）与 PR #27281：vllm_ascend 暴露 C++ 自定义算子 torch.ops._C_ascend.swap_blocks(x,y,z)（csrc/torch_binding.cpp 的 swap_blocks_impl，VLLM_ENABLE_ATB_AND_DIRECT_KERNELS 打开时在 A2/A3 编译），通过 aclrtMemcpyAsync 在 NPU HBM/CPU 间或同 NPU 内搬运固定大小 KV cache block。max_src_block=src.size(0)、max_dst_block=dst.size(0) 表示块数，合法零基索引是 [0,size(0)-1]，但两个 TORCH_CHECK 用 <= 而非 <，放行 src_block_number==src.size(0) 或 dst_block_number==dst.size(0)。越界块号计算 src_offset=block*block_size_in_bytes/dst_offset 后提交 aclrtMemcpyAsync：dst 越界时静默覆盖 dst 之后 block_size_in_bytes 字节（NPU HBM 或主机内存），src 越界时静默读取 src 之后同样字节写入目标。此外校验与提交在同一循环，后续行失败时前面已入队的拷贝仍会执行；aclrtMemcpyAsync 返回码被丢弃；src/dst rank、连续性、每块字节数一致、block_mapping 形状与 int64 dtype 均未校验；OptionalNPUGuard 在检查至少一个 tensor 在 NPU 前就构造。PR 改为严格 <、两遍预校验、校验 device/layout/mapping 并检查每个 memcpy 返回码。'
+  source: 2026-12-20 每日扫描（NPU 共享批次 batch-20261220T230022920045-jgmh8u9o）。https://github.com/vllm-project/vllm-ascend/issues/27280 （open）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/27281 （open）
+  behavior: 在 Ascend A2/A3 构建的 vllm-ascend 上调用 torch.ops._C_ascend.swap_blocks 做 KV 块搬运时，如果 block_mapping 里出现 src_block_number==src.size(0) 或 dst_block_number==dst.size(0) 的边界值（例如调度器/前缀缓存状态错乱或手工构造映射），算子不会报错，而是静默越界读/写 block_size_in_bytes 字节：可能覆盖相邻 KV、workspace 或其他张量，表现为无关请求回答跑题、同一 prompt 结果变化；检查算子层没有任何日志或错误。
+  trigger_surface: vllm-ascend main（commit 8edc0f26）；Ascend A2/A3（VLLM_ENABLE_ATB_AND_DIRECT_KERNELS 构建）；torch.ops._C_ascend.swap_blocks；block_mapping 含 size(0) 边界索引
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

@@ -1,0 +1,57 @@
+id: INF-2934
+legacy_ids: []
+slug: cann_moe_token_permute_routing_map_noncontig
+aliases: []
+title: MoeTokenPermuteWithRoutingMap 非连续出参致行错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: moe_token_permute
+  behavior: dropAndPad=true 且 sortedIndicesOut 为非连续视图时，ViewCopy 已正确写视图，但 910B 分支把原始非连续出参而非连续内部张量传给 GatherV2，按物理前 N 项取索引，搬运错行。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4+CANN9.3.0，sortedIndicesOut stride=[2]/storage=[8]，逻辑索引 [1,3,0,2] 的 ViewCopy 正确，但 permuteTokensOut 各行首元为 [2,1,4,1]（应 [2,4,1,3]，err 3.0）。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10075
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-1039
+original:
+  mechanism: cann/ops-transformer 的 aclnnMoeTokenPermuteWithRoutingMap（Ascend 910B4，CANN 9.3.0-20261202）执行 dropAndPad=true 且输出参数 sortedIndicesOut 为文档明确声明支持的非连续视图（viewShape=[4], strides=[2], storageShape=[8]）时，接口 L279 已拿到连续内部张量 sortedIndicesOpOut，并通过 l0op::ViewCopy 正确回写非连续用户出参（物理缓冲 [1,0,3,0,0,0,2,0]，逻辑视图 [1,3,0,2] 正确）；但 910B（isRegbase==false）的 dropAndPad==true 分支在 L302/L308 却把原始非连续用户出参 sortedIndicesOut（而不是内部连续张量）传给 GatherV2。结果 permuteTokensOut 按物理前 4 项 [1,0,3,0] 执行 Gather，各行首元变成 [2,1,4,1]（预期 [2,4,1,3]，max_abs_err=3.0），3/4 行错误；若物理跳过槽位是越界 int32 还会越界 GM 读。两段接口和 sync 均返回 0，连续对照正确。
+  source: https://gitcode.com/cann/ops-transformer/issues/10075
+  behavior: 在 Ascend 910B（CANN 9.3.0）上调用 aclnnMoeTokenPermuteWithRoutingMap，dropAndPad=true 且把 sortedIndicesOut 传成非连续视图（stride 2、storage 8）：接口返回成功，sortedIndicesOut 自身写出了正确的逻辑索引，但 permuteTokensOut 的行顺序按底层物理缓冲而不是逻辑视图搬运，4 行里 3 行内容错位（首元由 [2,4,1,3] 变 [2,1,4,1]）；传入连续输出时完全正确。下游 MoE 收到顺序错乱的 token。
+  trigger_surface: Ascend 910B4，CANN 9.3.0-20261202，aclnnMoeTokenPermuteWithRoutingMap，dropAndPad=true + 非连续 sortedIndicesOut
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: MoE路由
+        to: 算子/内核

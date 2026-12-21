@@ -1,0 +1,55 @@
+id: INF-2885
+legacy_ids: []
+slug: vllm_ascend_pcp_dcp_block_idx_swap
+aliases: []
+title: PCP/DCP 跨节点 KV block_idx 回绕错块
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: block port mapping
+  behavior: Decode 侧 pcp_size≠dcp_size（常见 d_pcp=2,d_dcp=1）时，反推 block_idx 的 pcp_rank 乘数误用 pcp_size 而非 dcp_size，致 block_idx 负或错位。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: 'd_pcp=2,d_dcp=1 时反推 block_idx=[0,-1,1,0]；无越界检查的 Python 负索引把远端 KV 块静默换成另一块；PR #26579 改为 pcp_rank*dcp_size 并加回归，未见端到端精度值。'
+  visibility: 静默错误
+mitigation:
+  detect: 用 parallel_info(d_pcp=2,d_dcp=1) 调 get_local_remote_block_port_mappings 检查 block_idx 序列（应为非负、连续覆盖），并核对 get_transfer_mappings 选中的 remote_block_ids；同时测 square (2,2)/(4,2) 对照。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/26579 （open，2026-12-16；改减 pcp_rank*dcp_size 并新增回归测试，未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/26575
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/26579
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend issue 26575（open，2026-12-16，main 03c375cb6f3a）：vllm_ascend/distributed/kv_transfer/utils/utils.py:245 的 get_local_remote_block_port_mappings() 在反推 block_idx 时用 pcp_rank * d_parallel_info.pcp_size + dcp_rank，而 logic_block_idx 的分解是 block_idx*(pcp_size*dcp_size)+pcp_rank*dcp_size+dcp_rank，应为 pcp_rank*dcp_size。当 Decode 侧 pcp_size≠dcp_size（常见 d_pcp=2,d_dcp=1）时算出负或错位的 block_idx（如 [0,-1,1,0]）；下游 get_transfer_mappings() 直接 remote_block_ids[block_idx] 无边界检查，Python 负索引会把远端 KV 块静默换成另一块而不是报错。修复 PR #26579 将 pcp_rank 乘数改为 dcp_size 并增加 (2,2)/(2,1)/(4,2) 回归测试；PR 未宣称吞吐/精度变化，未见端到端输出误差测量。'
+  source: GitHub vllm-project/vllm-ascend issue https://github.com/vllm-project/vllm-ascend/issues/26575 （open，2026-12-16，含最小复现）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/26579 （open）
+  behavior: 在 vllm-ascend PD 分离部署且 Decode 侧 PCP 与 DCP 大小不同（例如 d_pcp=2、d_dcp=1）时，远端 KV 块索引换算会得到负数或错位值，随后被 Python 列表负索引当成尾部块使用，直接把某个请求的远端 KV 块静默换成另一块；服务不报错，但解码读到的 KV 内容错位，生成结果偏离。
+  trigger_surface: vllm-ascend Decode 侧 PCP≠DCP（如 d_pcp=2,d_dcp=1）+ get_local_remote_block_port_mappings/get_transfer_mappings 的跨节点 KV 传输映射
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

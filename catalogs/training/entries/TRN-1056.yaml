@@ -1,0 +1,48 @@
+id: TRN-1056
+legacy_ids: []
+slug: opsnn_bmmv3_fp32_batchbias_no_splitk
+aliases: []
+title: BatchMatMulV3 fp32 batch bias 不切 K 误差放大
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: BatchMatMulV3 asw_basic
+  behavior: asw_basic 的 isSplitK 判断排除 isBroadcast_/isBatchBias_，fp32 逐 batch bias 走单链累加，朝零截断偏差随 K 放大为 K²
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950PR fp32 (25,2,8205)×(25,8205,10)+bias(25,1,10)：meanSigned 随 K=512→8205 由 -4.2e-5 增至 -1.04e-2（无 bias 基线 -1.3e-3 的 8 倍），TTK 0.001 容差 FAIL
+  visibility: 静默错误
+mitigation:
+  detect: fp32 + 逐 batch bias 的 BatchMatMulV3/Baddbmm 在 K=512/1024/2048/8205 与 fp64 参考比 meanSigned；检查 asw_basic isSplitK 是否排除 isBatchBias_
+  fix: '规避：PR #15162 commit ba439624 已让 aclnnBaddbmm 对 fp32+逐 batch bias 门控回退（未核实发布）；kernel 侧修复待定（#13241 open，2026-12-18，建议广播/逐 batch bias fp32 保留切 K 或更高精度累加）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13241
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn #13241（open，2026-12-18；Ascend950PR_958b、CANN 9.3.0 weekly 20261216.01）：BatchMatMulV3 在 Ascend950 上对 fp32 + 带 batch 维 bias 的用例由 BatchMatMulV3AswBasicTiling 承接（!18505 之后），但 batch_matmul_v3_asw_basic_tiling.cpp CheckTensorApiSupport 的 isSplitK = !(isBroadcast_ || isBatchBias_) && isFp32 && ... 把逐 batch bias 排除，导致全程单条累加链，fp32 累加朝零截断偏差随 K 增长放大为 K²。复现 A(25,2,8205)×B(25,8205,10)、bias(25,1,10)、fp32、cubeMathType=0、alpha=beta=1：K=512/1024/2048/8205 的 meanSigned 分别 -4.23e-5/-1.66e-4/-6.76e-4/-1.04e-2，而无 bias 或无 bias 带 batch 的回退路径在 K=8205 仅 -1.31e-3（1x 基线）；20261209 包在 !18505 前走 asw(BASE) 切 K 为 4x。kernel 级 TTK 用例 bmm_fp32_batchbias_k8205 在 20261216 包 0 PASS/1 FAIL（tolerance 0.001，dyn_tiling_key 1282）；该组合只能经 kernel 级或图模式 BatchMatMulV3(x1,x2,bias) 构造，主线 aclnn 接口无法构造。aclnnBaddbmm 的 bias 融合门禁已在 PR #15162 commit ba439624 对 fp32+逐 batch bias 回退（k8205_hit 回到 -1.32e-3），kernel 侧仍未修。'
+  source: https://gitcode.com/cann/ops-nn/issues/13241
+  behavior: 在 Ascend 950 上用 fp32 BatchMatMulV3（或图模式/内核带逐 batch bias）做大 K 矩阵乘时，结果会随 K 增大出现越来越大的确定性偏差：K=8205、形状 (25,2,8205)×(25,8205,10)+bias(25,1,10) 的平均带符号误差 -1.04e-2，是同样形状无 bias 基线 -1.3e-3 的约 8 倍，超过 0.001 精度门限 TTK FAIL；不报错、不 NaN，只是精度在长归约时按 K² 变差。
+  trigger_surface: 'cann/ops-nn BatchMatMulV3 Ascend950（asw_basic 广播模板）fp32 输入 + 逐 batch bias（bias batch>1，如 (25,1,10)），大 K；aclnnBaddbmm 路径已由 PR #15162 门控回退，kernel/图模式仍可直接触发'
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

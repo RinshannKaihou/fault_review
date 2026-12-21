@@ -1,0 +1,51 @@
+id: INF-3055
+legacy_ids: []
+slug: vllm_rdna3_w4a16_linear_row_stride_slice
+aliases: []
+title: RDNA3 W4A16 线性层把行 padding 当激活
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: RDNA3W4A16LinearKernel
+  behavior: apply_weights 按可见宽度而非原始行 stride 推进行地址；对列切片/非连续 view 的激活，后续行从 padding 区域读取而不是下一行起始位置。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 输出内容
+  detail: ROCm gfx1100 上 RDNA3 W4A16 线性层对列切片（如 storage[:, :128] 来自 256 列缓冲）静默读错行：第二行读到第一行尾部零，单位权重下点积从 2 变 0，输出静默错误且无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 在 gfx1100 上对非连续列切片与连续拷贝分别调用 RDNA3W4A16LinearKernel.apply_weights，比较输出与参考；检查 stride 是否参与行推进。
+  fix: PR https://github.com/vllm-project/vllm/pull/75959 （open，处理 RDNA3 W4A16 非连续输入；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/75945
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/pull/75959
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm issue #75945（open，2026-12-20，ROCm gfx1100 / vLLM 0.33.0+rocm72 / PyTorch 2.13.0 / HIP 7.2 / Triton 3.8.0）与 PR #75959：RDNA3W4A16LinearKernel.apply_weights 对 slice 与其连续拷贝会静默返回不同结果。例：两行 [[1,1,0,0],[1,1,0,0]] 取前两列，第二行在 storage 中仍从第 4 个元素开始；kernel 按可见宽度 2 推进行地址，第二行读到第一行尾部零，单位权重下第二行点积变 0 而非 2。合成复现用支持的尺寸：从 256 列缓冲切 storage[:, :128] 得到 stride (256,1)，layer 的 reshape(-1,128) 保留该 stride，kernel 从 offset 128 读下一行而实际下一行从 256 开始。读仍落在分配内，推理继续但激活错误。PR #75959 处理 RDNA3 W4A16 linear 的 strided 输入。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/vllm-project/vllm/issues/75945 （open）；修复 PR https://github.com/vllm-project/vllm/pull/75959 （open）
+  behavior: 在 AMD RDNA3（gfx1100）上用 vLLM 的 RDNA3 W4A16 线性层处理非连续/列切片激活时，算子不报错但会读错行：第二行读到上一行尾部的 padding 零而不是下一行数据，单位权重下点积从 2 变成 0，模型输出静默错误；连续拷贝同一数据结果正确，只有对比 slice 与 contiguous copy 才能发现。
+  trigger_surface: ROCm gfx1100（RDNA3）；vLLM 0.33.0+rocm72；RDNA3W4A16LinearKernel.apply_weights；激活为列切片或非连续 view（如 storage[:, :128] 来自 256 列缓冲）
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

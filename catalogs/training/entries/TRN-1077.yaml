@@ -1,0 +1,56 @@
+id: TRN-1077
+legacy_ids: []
+slug: opsnn_mse_loss_grad_copyout_32x_gm_oob
+aliases: []
+title: mse_loss_grad CopyOut 按字节当块数越界写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: mse_loss_grad CopyOut
+  behavior: CopyOut 的 DataCopyParams.blockLen 填字节数却按 32B 块计数，放大 32 倍越界写 GM；CopyIn 同被 uint16 截断，TQue 深度 1 与 InitBuffer 2 不匹配。
+effect:
+  objects:
+  - 梯度
+  - 数值结果
+  detail: 源码级：输出梯度 GM 越界写可踩坏相邻张量或被 uint16 截断；tileNum==0 时 CopyIn(-1) 下溢；typeLength==0 时 tiling 静默 GRAPH_SUCCESS，inputNum==0 致除零，负 shape 强转 UINT64_MAX。
+  visibility: 静默错误
+mitigation:
+  detect: 用 memcheck 跑正常 tile 与多 tile 用例观察越界写；校验 CopyOut 使用 DataCopyPad+DataCopyExtParams，并覆盖 tileNum==0、空/负 shape、FP16/BF16 大规模输入。
+  fix: 待定（issue 给出 DataCopyPad/DataCopyExtParams、TQue 深度改 2、补 PIPE_V 屏障、修 OOB UB slice、tile 校验与 64 位偏移、host tiling 返回 graphStatus；未见修复 PR/MR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13355
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn #13355（open，2026-12-21，master 8ead13e）：experimental/loss/mse_loss_grad。1）op_kernel/mse_loss_grad.h:121-125 的 CopyOut 把 DataCopyParams copyOutParams{1, (uint16_t)(processDataNum*sizeof(T)), 0, 0} 传给 AscendC::DataCopy(outGm, outLocal, copyOutParams)，而 blockLen 单位是 32 字节块，字节数被当成块数导致 32 倍 GM 越界写并在大 tile 时 uint16 截断；CopyIn 也用 DataCopyParams 做 uint16 截断。2）两处类声明 inQueueInput/inQueueTarget/inQueueDout/outQueueOutput 模板深度 1，Init() 在 usedDb==1 时按 BUFFER_NUM=2 初始化，违反 TQue 深度契约。3）Compute 两条路径 Cast→Sub→Muls→Mul→Cast 无 PipeBarrier<PIPE_V>，MseLossGradScale::Compute 还切 inLocal[2*tileDataNum] 超出已分配缓冲。4）tileNum==0 时 Process 的 loopCount-1 下溢并执行无条件尾拷贝，tile GM 偏移用 32 位乘法。5）host mse_loss_grad_tiling.cpp 的 CalculateMseLossGradTiling 返回 void，typeLength==0 时静默 GRAPH_SUCCESS；不拒绝空/负 shape（inputNum==0 导致 coreNum==0 除零与 1.0f/0.0f），负 shape 强转 UINT64_MAX。'
+  source: https://gitcode.com/cann/ops-nn/issues/13355
+  behavior: NPU 训练调用 experimental/loss/mse_loss_grad 做 MSE 梯度时，反向核把输出字节数当成 32 字节块数搬出，实际写长度被放大 32 倍：可能直接踩坏后面的 GM 张量（静默污染相邻梯度/参数）或在长度截断后只写回一部分梯度；开启双缓冲时 TQue 深度声明与实际初始化不一致，空 tile/空闲核还会执行 CopyIn(-1) 下溢。算子进程通常不报错，issue 只有源码级证据、没有上板日志。
+  trigger_surface: cann/ops-nn master 8ead13e 的 experimental/loss/mse_loss_grad；Ascend 910B / CANN 9.x，任意正常输入走 CopyOut，tileDataNum/usedDb>0 或 tileNum==0 空闲核
+  discovery: 2026-12-21 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - behavior

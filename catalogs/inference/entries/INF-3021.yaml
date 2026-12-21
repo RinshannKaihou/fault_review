@@ -1,0 +1,51 @@
+id: INF-3021
+legacy_ids: []
+slug: transformers_minp_softmax_underflow_masks_candidate
+aliases: []
+title: Min-P 采样在 softmax 下溢后屏蔽有限候选
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: transformers
+    component: Min-P logits processor
+  behavior: 按 softmax 概率与 min_p 阈值比较时，低概率但有限 logits 下溢为 0 与已屏蔽 token 并列，min_tokens_to_keep 选择最小 logits 集合时把第二个允许候选误屏蔽。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: transformers 约束 beam 采样（min_p, min_tokens_to_keep=2）在 SmolLM2-135M 上首步把两个允许答案中的 no 屏蔽成 -inf；分数应为 [-371.0,-502.7] 却成 [-371.0,-inf]，后续只能选 yes。
+  visibility: 静默错误
+mitigation:
+  detect: 在约束 beam 采样下用 min_p 与 min_tokens_to_keep=2 生成两个允许答案（yes/no），检查每步保留的 logits/概率与未屏蔽候选；对比 SmolLM2-135M 修复前后分数。
+  fix: PR https://github.com/huggingface/transformers/pull/52285 （open，按 logit 排序选最小保留集；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/pull/52285
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'huggingface/transformers PR #52285（open，2026-12-20）：在 constrained beam sampling 中，Min-P 可能把两个允许答案中的第二个屏蔽，即使 min_tokens_to_keep=2。CPU 上 SmolLM2-135M、prompt "Is the sky blue? Answer yes or no:"、choices yes/no，第一步两个 beam 的 scores 为 [-371.0, -inf]，no 被屏蔽；修复后为 [-371.0, -502.7]。原因：较低 score 在 softmax 后下溢为 0，与已被 prefix constraint 屏蔽的 token 并列；Min-P 按概率阈值筛选时把有限但下溢的候选当成已屏蔽。修复在选择最小保留集时按 logit 排序而不是按下溢后的概率，保留有限 score 的顺序，概率阈值本身不变；不保证后续 softmax 后采样概率非零。复现脚本使用 transformers AutoModelForCausalLM 与 generate。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/huggingface/transformers/pull/52285 （open）
+  behavior: 在 transformers 中用 constrained beam sampling + Min-P（min_tokens_to_keep=2）生成多个允许答案时，低概率但有限的候选在 softmax 下溢为 0 后被 Min-P 当成已屏蔽 token，第二个允许答案被置为 -inf；用户看到模型只能输出第一个答案，即使两个答案都合法。修复前后 SmolLM2-135M 的 yes/no 分数从 [-371.0,-inf] 变为 [-371.0,-502.7]，服务不报错。
+  trigger_surface: transformers；constrained beam sampling；Min-P / min_tokens_to_keep=2；CPU SmolLM2-135M 复现；低概率但有限候选
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

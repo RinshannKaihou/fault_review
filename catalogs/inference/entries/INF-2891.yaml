@@ -1,0 +1,47 @@
+id: INF-2891
+legacy_ids: []
+slug: triton_kernels_swiglu_noncontig_stride
+aliases: []
+title: triton_kernels swiglu 忽略外层 stride 读错行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: triton
+    component: triton_kernels swiglu
+  behavior: SwiGLU.forward 只 assert stride(-1)==1，却把 a.shape[-1] 当 stride_am 传给 kernel，忽略实际外层行 stride；列切片/行步长/广播/3D 视图会读邻近内存。
+effect:
+  objects:
+  - 数值结果
+  detail: triton3.7/A100：2D 列切片 stride(256,1) max_abs_diff 7.60（bf16 应<=0.031），行步长2 12.03，广播 10.06，3D 列切 10.22，batch 步长 6.06；无报错且 sanitizer 0。
+  visibility: 静默错误
+mitigation:
+  detect: 在 A100 上对 BF16 非连续输入运行 triton_kernels.swiglu 与 swiglu_torch：2D 列切片 shape(64,128)/stride(256,1)、行步长 2、expand 广播、3D 列切/batch 步长 2，逐元素比 max_abs_diff 并跑 compute-sanitizer。
+  fix: 待定（#13278 closed，2026-12-16；建议 reshape 成二维并按 a_2d.stride(0) 传 stride_am，修复 PR/发布未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/issues/13278
+  kind: github_issue
+relations: []
+original:
+  mechanism: triton-lang/triton issue 13278（closed，2026-12-16；A100-PCIE-40GB，triton 3.7.0，triton_kernels 1.0.0+gitb7fa781f，main 957fe92a 同样存在）：python/triton_kernels/triton_kernels/swiglu.py 的 SwiGLU.forward 只断言 a.stride()[-1]==1，却把 a.shape[-1] 硬编码为 kernel 的 stride_am 参数（_swiglu 本身已有 stride_am 并索引 off_m[:,None]*stride_am）。任何行连续但外层 stride≠shape[-1] 的 sliced/row-strided/broadcast/3D 视图都通过断言并从相邻内存读数据，输出静默损坏。实测 BF16：2D 列切片 shape(64,128) stride(256,1) max_abs_diff=7.5977（bf16 期望 <=0.0312）；2D 行步长2（shape64x128 stride256,1）12.0273；expand 广播 10.0605；3D 列切片 10.2153；3D batch 步长2 6.0559；3D transposed 6.4141。compute-sanitizer memcheck 报 0 错（访问仍在父张量分配内）。建议 reshape(M,N) 并传 a_2d.stride(0)。
+  source: GitHub triton-lang/triton issue https://github.com/triton-lang/triton/issues/13278 （closed，2026-12-16，含最小复现与 A100 数值）
+  behavior: 在 CUDA GPU 上把非连续的 BF16 张量（只保证最后一维 stride=1 的列切片、带行步长的视图、expand 广播或 3D 切片）直接喂给 triton_kernels 的 swiglu 时，函数不报错、compute-sanitizer 也查不出越界，却按错误的行宽读相邻内存：2D 列切片最大绝对差 7.6（BF16 正常应 0.03 内），行步长/广播/3D 视图差到 6~12。输出看起来是正常数值，只有和 swiglu_torch 对拍才发现整片错行。
+  trigger_surface: triton_kernels SwiGLU.forward + BF16 非连续输入（仅最内维 stride=1，外层 stride≠shape）；2D 列切片/行步长/expand 广播/3D 切片；连续输入正常
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

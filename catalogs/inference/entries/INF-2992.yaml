@@ -1,0 +1,51 @@
+id: INF-2992
+legacy_ids: []
+slug: vllm_ascend_mamba_positional_state_token_bias
+aliases: []
+title: vllm-ascend Mamba 位置状态误加 token bias 读错块
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: Mamba align 拷贝核
+  behavior: precopy/postprocess Mamba align 拷贝核在 conv_width<0 时仍把 token_bias 加到 block_table 源列，未按上游取 0，读到错误块状态。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: conv_width<0（Zaya 等位置递归状态）且 ZERO_TEMPORAL_TOKEN_BIAS=False/token_bias>0，或 ReplaySSM 下 postprocess 仍按 accept_token_bias 取块，静默复制错块状态。
+  visibility: 静默错误
+mitigation:
+  detect: 在投机解码+混合 Mamba 模型下构造 conv_width<0 的位置状态，开启 token_bias/accept_token_bias 检查拷贝源块与参考 block_table[req,src_col] 是否一致。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27242 （open；按上游加 tl.where 守卫并跳过自拷贝；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/27242
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR #27242（open，2026-12-19 窗口内）：修复 Ascend Triton Mamba align 拷贝核（precopy_mamba_align_fused_kernel、postprocess_mamba_fused_kernel）在上游对齐语义上的静默状态损坏。上游 vllm/v1/worker/mamba_utils.py 的 MambaSpecDecodeGPUContext.create() 用 state_conv_widths 区分三种状态：conv_width>0 滑动卷积、conv_width==0 时间递归（从 block_table[req, src_col+bias] 拷贝）、conv_width<0 位置递归（Zaya 等，所有投机 token 的条目都在同一块，必须无视 token_bias/accept_token_bias 从 block_table[req, src_col] 整块拷贝）；上游 _copy_mamba_state_block 用 src_bias = tl.where(conv_width < 0, 0, token_bias)。Ascend 的 precopy.py 在 conv_width<=0 时无条件 load block_table_base + src_col + token_bias，postprocess.py 也无条件加 accept_token_bias（即使 ReplaySSM 的 SKIP_TEMPORAL_STATE_COPY 也只跳过 conv_width==0，conv_width<0 仍执行带偏拷贝）。因此当 ZERO_TEMPORAL_TOKEN_BIAS=False 且 token_bias>0 时，位置递归状态被从错误块拷贝，静默破坏状态。修复在两处加入 tl.where(conv_width < 0, 0, ...) 守卫，并在 postprocess 跳过 src_block_idx==dest_block_idx 的 in-place 自拷贝。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://github.com/vllm-project/vllm-ascend/pull/27242 （open；上游 vllm/v1/worker/mamba_utils.py 对齐）
+  behavior: 在 vllm-ascend 上跑带投机解码的混合 Mamba 模型（如 Zaya 这类使用 conv_width<0 位置递归状态）时，只要 token_bias 或 accept_token_bias 非零、或走 ReplaySSM postprocess 路径，Mamba 状态会从错误的块复制：不报错、无 NaN，但下一 token 的 logits 偏离参考，长投机序列下持续错下去；关掉对应 bias 或换成 conv_width>=0 的状态时现象消失。
+  trigger_surface: vllm-ascend Ascend Triton Mamba align 路径；conv_width<0 位置递归状态 + 投机解码；ZERO_TEMPORAL_TOKEN_BIAS=False 且 token_bias>0；ReplaySSM postprocess 的 accept_token_bias
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

@@ -1,0 +1,50 @@
+id: INF-2976
+legacy_ids: []
+slug: vllm_dynamic_int8_azp_constant_row_divzero
+aliases: []
+title: 动态 INT8 AZP 常量行除零重建为 0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: dynamic INT8 AZP quant
+  behavior: per-token scale=(max-min)/255；有限常量行 max==min 使 scale=0，zp 与 1/scale_sh 变非有限，量化后重建不再是输入；CPU DNNL 同公式同除零。
+effect:
+  objects:
+  - 数值结果
+  detail: 'main 上全 5.0 行得 scale=0、azp=INT32_MIN、q=-1，反量化重建为 0.0 而非 5.0；无报错；PR #75633 对 constant row 用 scale=1 或 |c|、azp=0，并修 CPU 路径。'
+  visibility: 静默错误
+mitigation:
+  detect: 用全常数行（如全 5.0）跑 dynamic_scaled_int8_azp_quant，检查 (q-azp)*scale 是否重建原值；同时覆盖 CUDA 与 CPU DNNL 实现。
+  fix: PR https://github.com/vllm-project/vllm/pull/75633 （open，未核实合入/发布；常量行 scale=1 或 |c|、azp=0）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75633
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm csrc/quantization/w8a8/int8/scaled_quant.cu 的 dynamic_scaled_int8_azp_quant_kernel 用 per-token scale=(max-min)/255.f。对有限常量行 mm.max==mm.min 时 scale=0，zp=nearbyintf(-128.f - mm.min / s) 与 1.f/scale_sh 变成非有限；全 5.0 行在 main 上得到 scale=0、azp=INT32_MIN、q=-1，按 (q-azp)*scale 重建为 0.0 而不是 5.0。csrc/cpu/dnnl_kernels.cpp 使用同样 (max-min)/255 公式也有相同除零。PR #75633（open，fixes #75622）对常量行用 scale=1（c==0）或 |c|、azp=0，使重建精确等于原值，并同步修 CPU 实现。'
+  source: 'https://github.com/vllm-project/vllm/pull/75633 （open，2026-12-18，fixes #75622）'
+  behavior: 在 vLLM 上用动态 INT8 AZP 量化处理全常量 token 行（例如整行都是 5.0）：kernel 不报错，但量化 scale 变成 0、azp 变成 INT32_MIN、量化码为 -1，反量化后重建为 0.0 而不是 5.0，整行数值静默丢失；非恒定行正常。
+  trigger_surface: vLLM dynamic_scaled_int8_azp_quant CUDA kernel 或 CPU DNNL 实现；per-token 有限常量行（max==min，如全 5.0）
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

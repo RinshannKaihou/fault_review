@@ -1,0 +1,54 @@
+id: TRN-1042
+legacy_ids: []
+slug: opplugin_embedding_renorm_rescales_below_max_norm
+aliases: []
+title: NPU embedding_renorm_ 未超限也改写行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: op-plugin EmbeddingRenorm
+  behavior: aclnnEmbeddingRenorm 对每个被选中的行无条件乘 max_norm/norm，未判断 norm>max_norm；本应保持原值的行被缩放。
+effect:
+  objects:
+  - 模型权重
+  detail: Ascend950/CANN9.2：两行范数<1、max_norm=1 时 CPU 保持原值，NPU 把权重改写成 [.09,.102,.114]/[.1428,.1564,.170]；仅 norm>max_norm 缩放时与 CPU 差 0。
+  visibility: 静默错误
+mitigation:
+  detect: 构造行 L2 范数小于 max_norm 的 embedding 权重，调用 embedding_renorm_ 后断言权重逐位不变；再测 >max_norm 行应缩放到 max_norm。
+  fix: 修复 PR https://gitcode.com/Ascend/op-plugin/pull/6632（open，2026-12-17）：只在 norm>max_norm 时缩放；未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/914
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/op-plugin/pull/6632
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'Ascend/op-plugin（Ascend950、CANN 9.2.0）的 aclnnEmbeddingRenorm（embedding_renorm、embedding_renorm_、.out 共用同一 inplace 内核）会改写每一个被选中的行：issue 用权重 [[0.30,0.34,0.38],[0.42,0.46,0.50]]、indices=[0,1]、max_norm=1、norm_type=2 实测，两行 L2 范数都小于 1，CPU 保持原值，NPU 写成 [[0.09,0.102,0.114],[0.1428,0.1564,0.170]]（每行被额外乘 max_norm/norm 且又被 norm 归一）。只在 norm>max_norm 时乘 max_norm/norm 的实现与 CPU 差异为 0，超过阈值、p=1 与重复下标的差为 0 或 6e-8。修复 PR #6632 改为仅在行范数超过 max_norm 时缩放。'
+  source: https://gitcode.com/Ascend/op-plugin/issues/914（open，2026-12-17）+ 修复 PR https://gitcode.com/Ascend/op-plugin/pull/6632
+  behavior: 在 Ascend 950 上使用带 max_norm 约束的 Embedding 层（PyTorch 会自动调 embedding_renorm_）时，即使所有被选中行的范数都远小于 max_norm，NPU 也会把每一行重新缩放改写（[[0.30,0.34,0.38]] 变 [[0.09,0.102,0.114]]）；无报错，等于每次前向都在篡改 embedding 权重，训练信号被持续扭曲，与 CPU 行为对照才能发现。
+  trigger_surface: Ascend950 + CANN 9.2.0，torch_npu op-plugin；aclnnEmbeddingRenorm / torch.embedding_renorm_（indices 选中任意行，max_norm 大于当前行范数时必现）；embedding_renorm、embedding_renorm_、.out 同受影响。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

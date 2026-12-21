@@ -1,0 +1,58 @@
+id: TRN-1069
+legacy_ids: []
+slug: opstransform_recurrent_kda_arch22_pipe_barrier
+aliases: []
+title: RecurrentKda arch22 缺屏障读陈旧尾元素
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: RecurrentKda arch22
+  behavior: arch22 RecurrentKda 在 auto-sync=off 下 ReduceSumDispatch 后漏 PipeBarrier<PIPE_V>；flags=00 跳过状态写回后 Cast 紧跟归约，读陈旧值且非确定。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 910B4 仅 outputFinalState/inplaceFinalState 均关时，attnOut 每个 V 分块最后 2 个元素读到上一步/上一段陈旧值并非确定；flags=00 12/12 FAIL，max_abs 最大约0.19，其余 PASS，同输入 100 次 5 个哈希。
+  visibility: 不可复现
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://gitcode.com/cann/ops-transformer/merge_requests/20194（open，2026-12-19，补 PipeBarrier<PIPE_V>()；未合入/未发布）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10114
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/merge_requests/20194
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2987
+original:
+  mechanism: 'cann/ops-transformer #10114（open，2026-12-19，master db36b2181ed0a6d11096d94adf8709572035e81c，真机基线 f55540a9a2898f264e814a5efec4488be6d02092）：attention/recurrent_kda/op_host/CMakeLists.txt:21 显式启用 --cce-auto-sync=off；op_kernel/arch22/recurrent_kda_arch22.h:104 置 shouldStoreState_=(inplaceFinalState==1||outputFinalState==1)。同文件 NormalizeQKRows:476-482 与 Compute:859-860 的 ReduceSumDispatch 后都有 PipeBarrier<PIPE_V>()，唯独 Compute:879 的 ReduceSumDispatch(attnInUb, broadTmpInUb, curSingleV) 后缺失屏障；当 flags=00（outputFinalState=False && inplaceFinalState=False）跳过 881-900 状态写回分支时，901 行 Cast(attnOutLocal, attnInUb, CAST_RINT, curSingleV) 紧随 WholeReduceSum 发射，PIPE_V→PIPE_V RAW 读陈旧值。Ascend 910B4/arch22 + CANN 9.2.0（PyTorch 2.10.0/torch_npu 2.10.0）实测：正式轮 C3 48 例中 flags=00 12/12 FAIL（max_abs 0.004218~0.192571，最大误差位置恒 max_abs_idx%128==46，即 vStep-2），flags=01/10/11 36/36 PASS（max_abs<=1.2e-4）；单变量 100 次重复 flags=00 100/100 FAIL 且产出 5 个不同 output SHA-256，flags=01/10/11 300/300 PASS 各 1 哈希；真机 .pt 取证显示 t=1..4 末 2 元素逐位等于 t-1 真值，t=0 第 2/3 块等于 t=4 真值，非尾元素超 1 ULP 为 0。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10114 ；修复 PR：https://gitcode.com/cann/ops-transformer/merge_requests/20194
+  behavior: 在 Ascend 910B4 上训练/前向使用 RecurrentKda（线性注意力/门控 delta 网络）且同时关闭 outputFinalState 与 inplaceFinalState（不写回最终状态）时，attnOut 每个 V 分块的最后 2 个元素会读到上一步/上一段的陈旧值并出现非确定性：同一输入跑 100 次能得到 5 种不同输出，单次误差 max_abs 最大约 0.19；只要打开任一状态写回（flags=01/10/11）就全部正常。无报错，短测/单次跑很难发现，长序列或重复运行会看到输出漂移或非确定。
+  trigger_surface: Ascend 910B4（arch22）+ CANN 9.2.0，自定义构建 commit f55540a9（master db36b218 同源码）；aclnnRecurrentKda；flags=00（outputFinalState=False 且 inplaceFinalState=False）。
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

@@ -1,0 +1,53 @@
+id: INF-2972
+legacy_ids: []
+slug: vllm_moe_silu_mul_deep_gemm_oob_expert
+aliases: []
+title: MoE FP8 量化 H%128 不整除时专家越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: deep_gemm silu_mul quant
+  behavior: host 用 ceil 分块启动 grid=(E*G,)，kernel 内 G 用 floor H//128；H=192 时 e=pid//G 索引专家 0..2E-1 越界读写且 g=1 组不执行，H<128 时 G=0 除零。
+effect:
+  objects:
+  - 数值结果
+  detail: vLLM ROCm/XPU fallback 的 _silu_mul_fp8_quant_deep_gemm，H%128!=0（如192/64）时，读取 counts_ptr[e] 并写 y_q/y_s 越出 E 范围，尾部列组漏算；无报错，可能静默错值或进程异常；H 为128倍数正常。
+  visibility: 静默错误
+mitigation:
+  detect: 取 H=192、128 不整除的 MoE hidden size 调 batched_deep_gemm_moe 的 FP8 量化路径，检查专家数越界写与尾部列是否被计算；对照 H 为 128 倍数的结果。
+  fix: PR https://github.com/vllm-project/vllm/pull/75550 （open，未核实合入/发布；kernel G 改 tl.cdiv 并修正尾列 mask）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75550
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm/model_executor/layers/fused_moe/experts/batched_deep_gemm_moe.py 的 persistent_masked_m_silu_mul_quant 在 line 214 用 ceiling division 算 128 元素组数 G=(H+127)//128 并以 grid=(E*G,) 启动 ROCm/XPU Triton fallback kernel _silu_mul_fp8_quant_deep_gemm（line 253）；但 kernel 内 line 100 用 floor division G=H//GROUP_SIZE。H=192 时 host 启动 E*2 个 program，kernel 算 G=1，于是 e=pid//G 遍历专家 0..2E-1，读取 counts_ptr[e] 并写 y_q/y_s 越出 E 范围，且 g=1 组从未执行；0<H<128（如 H=64）时 G=0 造成 pid//G 除零。修复 PR #75550 用 tl.cdiv(H, GROUP_SIZE) 并补尾列 mask。'
+  source: https://github.com/vllm-project/vllm/pull/75550 （open，2026-12-18）
+  behavior: 在 vLLM 的 MoE FP8 量化回退路径（ROCm/XPU 的 _silu_mul_fp8_quant_deep_gemm）上，当 hidden size 不能被 128 整除（如 192 或 64）：kernel 不报错，但会读写专家表之外的内存、尾部列组漏算，导致量化结果错误或进程异常；hidden size 是 128 倍数时结果正常。
+  trigger_surface: vLLM batched_deep_gemm_moe + ROCm/XPU Triton fallback；FP8 MoE 激活量化 _silu_mul_fp8_quant_deep_gemm；H % 128 != 0（尤 H=192 或 H<128）
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 量化
+    rewritten:
+    - detail

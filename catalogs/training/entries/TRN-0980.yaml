@@ -1,0 +1,48 @@
+id: TRN-0980
+legacy_ids: []
+slug: opsmath_dropout_keep_prob_narrowing
+aliases: []
+title: Dropout keep_prob 窄化致掩码/缩放错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnDropout keep_prob
+  behavior: keep_prob 提前窄化到输入 dtype 致 BF16/FP16 Dropout 缩放偏移；arch35 IsProbEqual 捷径使小 p 跳过 mask、FP16 近 p=1 清零。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4 BF16 p=3/1024 输出 1.0078125（应 1.0）；950 arch35 仿真 p=1e-8 不读 mask 原样拷贝 x、FP16 近 p=1 清零；9999 点 BF16 24.99% 缩放偏移，FP16 backward scale=65504 溢出 +Inf。
+  visibility: 静默错误
+mitigation:
+  detect: 在 910B/950 上用 BF16/FP16 x=1,mask=1 扫 p（含 1e-8、3/1024、1-2^-25）走 aclnnDropout/DoMask/Backward，对比精确缩放与 mask 语义。
+  fix: 待定（#6206 open，2026-12-15，CANN 9.3.0；源码定位 dropout_common.h 与 drop_out_do_mask）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6206
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-math issue #6206（open，2026-12-15；Ascend 910B4 CANN 9.3.0 实测 + Ascend 950 arch35 源码/位级仿真，源码基线 e3ae2a01）。共享 L2 dropout_common.h 提前把 keep_prob 从 double 窄化到输入 dtype，BF16/FP16 下缩放 1/(1-p) 误差偏移；arch35 核内 IsProbEqual(prob_,1/0) 捷径又把小概率判成 1.0，走 CopyIn<false>+CopyOutProb1 完全不读 mask 原样拷贝 x（p=1e-8 等），FP16 近 p=1 判成 0.0 走 Compute_Prob0 全零，抹掉本应 2048.0 的有限结果。9999 点扫频 BF16 24.99%、FP16 25.65% 缩放偏移，常规 BF16 p=0.1 x=100 得 111.5 应 111.0；FP16 backward scale=65504 溢出 +Inf。910B4 BF16 p=3/1024 实测 1.0078125 vs 1.0。'
+  source: https://gitcode.com/cann/ops-math/issues/6206
+  behavior: 在 NPU 上训练用 aclnnDropout/DoMask/DropoutBackward 时，keep_prob 在内部被提前降成 BF16/FP16 精度，导致 Dropout 的缩放系数和掩码行为静默偏离：BF16 p=3/1024、x=1 时输出 1.0078125 而不是 1.0；在 Ascend 950 上小 dropout 概率（如 1e-8）会被当成 p=1 完全不读 mask、原样拷贝输入，FP16 接近 p=1 又把本应放大的输出清零；整条训练梯度缩放和正则强度随 p/dtype 漂移，接口不报错。
+  trigger_surface: Ascend 910B/950 arch35 + CANN 9.3.0 + aclnnDropout/DoMask/DropoutBackward + BF16/FP16；小 p（<=2^-9 BF16/2^-12 FP16 等）或近 1。
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

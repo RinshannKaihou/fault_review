@@ -1,0 +1,70 @@
+id: TRN-0988
+legacy_ids: []
+slug: opstransform_ffn_worker_batching_ready
+aliases: []
+title: FfnWorkerBatching 部分就绪误判空快照
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: ffn_worker_batching
+  behavior: Ascend 950 异步 RECV 按全部 session ready flag 全局累加和判就绪；多个部分就绪 session 凑满阈值即发空快照、消费 0 个并推进游标。
+effect:
+  objects:
+  - 可用性/进度
+  - 训练样本流
+  detail: 代码走查（未上板）：两 session 各 4 flag、总阈值 8 即误判；预期至少一个 session 自身满值才消费。修复 PR !17451 同时改 flags[8] 描述符，与 !16550 配套。
+  visibility: 静默错误
+mitigation:
+  detect: 在 Ascend 950 syncFlag=True 异步 RECV 构造多个各只有部分 ready flag 的 session（如两个各 4），检查等待判定、快照行与游标推进。
+  fix: 修复 PR https://gitcode.com/cann/ops-transformer/pull/17451 （open，与 !16550 配套）；未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9941
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0424
+pattern: PAT-TRN-0099
+original:
+  mechanism: 'cann/ops-transformer issue #9941（open，2026-12-15；Ascend 950 arch35，ffn_worker_batching arch35 源码走查，未上板复现）。syncFlag=True 的 RECV 异步接收分支中，等待阶段按所有 session 的 ready flag 全局累加和判断是否达到 8（ffn_wb_a5_context.h:188 与 ffn_wb_a5_prepare.h:117-142），没有逐 session 判定；两个尚未完成、各只有 4 个 flag 的部分就绪 session 相加就能凑满阈值，算子提前结束等待并发布空 snapshot（0 个可消费 session），同时推进扫描游标，相当于把尚未完成的 session 跳过。修复 PR !17451（open）改为逐 session 判断并把 ReadyFlag 描述符由 [flag,...] 改为 [flags[8],...]；配套生产侧 PR !16550。'
+  source: https://gitcode.com/cann/ops-transformer/issues/9941
+  behavior: 在 Ascend 950 上使用 FfnWorkerBatching 的异步接收模式（syncFlag=True）时，如果同时有多个只部分就绪的 session（例如两个各收到 4 个 ready flag），算子会按全局总和误判已就绪，发布一个空快照、本步消费 0 个 session 却把扫描游标向前推进：对应的 MoE/FFN token 批次被静默跳过、后续流水线空转，接口不报错；逐 session 判定才能修复。
+  trigger_surface: Ascend 950 arch35 + ffn_worker_batching + syncFlag=True 异步 RECV，多 session 部分 ready；CANN 版本未知，源码走查。
+  discovery: 2026-12-16 每日扫描
+  notes:
+  - '2026-12-18 回访：来源 cann/ops-transformer #9941 已 closed（2026-12-17），修复/发布未核实。'
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  updates:
+  - date: '2026-12-16'
+    fields:
+    - pattern
+  - date: '2026-12-18'
+    fields:
+    - original.notes
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 训练样本流
+        to: 可用性/进度
+    uncertain:
+    - detail

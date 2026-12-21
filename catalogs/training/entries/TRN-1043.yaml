@@ -1,0 +1,63 @@
+id: TRN-1043
+legacy_ids: []
+slug: opsmath_var_correction_var_mean_zero_var_inf
+aliases: []
+title: aclnnVarCorrection/VarMean 全等输入返 +Inf
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: reduce_var 除零分支
+  behavior: correction>1 且 shapeProd<=correction 时走提前填充分支填 +Inf，不读输入，无法区分常值零方差；N=1 且 correction>=1 早退返回 NaN。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B3/CANN9.3.0.P253：fp32[4] 全 1、correction=4 → varOut +Inf（torch.var/资料公式 NaN）；非等值 [1,2,3,4] correction=4 的 +Inf 合法；两段 rc=0，VarMean 同。
+  visibility: 数值异常
+mitigation:
+  detect: 对 aclnnVarCorrection 与 aclnnVarMean 构造全等输入且 correction>=N，断言输出为 NaN 而非 +Inf；同时测非等值输入保持 +Inf。
+  fix: '待定（#6275/#6281 open，2026-12-17；#6275 追溯 #4179 遗留零平方差子场景，未见修复 PR）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6275
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-math/issues/6281
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0533
+pattern: PAT-TRN-0103
+original:
+  mechanism: 'cann/ops-math 的 reduce_var 实现在 correction>=N 时走提前填充分支：math/reduce_var/op_api/aclnn_var.cpp:322-328 的 (correction > 1) && (shapeProd <= correction) 条件调用 CheckFillScalarShapeStdAndVar(out, INFINITY, ...)，不读取输入数据，无法区分分子为零方差（常值输入）与非零分子。issue #6275（aclnnVarCorrection）：self=fp32[2,2,2,2] 全等、dim=[0]、correction=4（N=4）、keepdim=false 时输出 +Inf，按资料公式 1/max(0,N-δN)*Σ(x-mean)^2 得 0/0 应为 NaN（torch.var([2,2,2,2], correction=4)=nan，仓库 golden 也用 torch.var）；同接口 N=1、correction>=1 早退分支返回 NAN，行为自相矛盾；#4179（closed，pending-confirmation）已指出该分支未读数据区分常量输入。issue #6281（aclnnVarMean）：self=[1,1,1,1]、correction=4/5 时 varOut 实测 +inf（应 NaN），meanOut 正确；非等值 [1,2,3,4]、correction=4 的 +inf 符合 IEEE（分子 5/分母 0）。'
+  source: https://gitcode.com/cann/ops-math/issues/6275（open，2026-12-17）与 https://gitcode.com/cann/ops-math/issues/6281（open，2026-12-17）
+  behavior: 在 NPU 训练/评估里用 var、var_mean 或 aclnnVarCorrection/aclnnVarMean 做方差/归一化统计时，如果一段数据是常量（方差 0）且 correction 参数大于等于样本数 N，算子会返回 +Inf 而不是 NaN（0/0 语义）；两段接口都返回 0 不报错。下游把 +Inf 当有效值继续算，归一化或 loss 整段溢出，且无法用 isnan 捕获（只有 isinf 才看得到）。
+  trigger_surface: Atlas A2 910B3 + CANN 9.3.0.P253（源码 master bd22c0e4）；aclnnVarCorrection / aclnnVarMean，fp32 全等输入（如 [1,1,1,1]）且 correction>=N（N=2/4），dim 归约 keepdim=true/false；C++ 与 Python API 可复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

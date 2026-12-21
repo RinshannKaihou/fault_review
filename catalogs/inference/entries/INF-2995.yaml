@@ -1,0 +1,48 @@
+id: INF-2995
+legacy_ids: []
+slug: vllm_ascend_fused_eh_norm_int32_offset_overflow
+aliases: []
+title: fused_eh_norm int32 偏移溢出与 65535 grid 越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: fused_eh_norm Triton
+  behavior: token 偏移用有符号 int32 乘 2H，长上下文回绕越界写；Ascend Triton 1D grid 限 65535 被超过；N=0 仍启动 0-grid。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: H=8192 且 N≥131073 时 (N-1)*2*H≥2^31 回绕为负、越界写；N>65535 超出 Ascend Triton coreDim 限制；N=0 启动空 grid；修复改 int64+grid-stride+空批早退。
+  visibility: 静默错误
+mitigation:
+  detect: 用 H=8192、N=131073 与 N=70000 的输入运行 fused_eh_norm，与参考对比并检查 grid 大小、越界及 N=0 路径。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27244 （open，改 tl.int64 与 65535 grid-stride；上游 vllm#75868 同源；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/27244
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR #27244（open，2026-12-19 窗口内）修复 vllm_ascend/ops/triton/linearnorm/fused_eh_norm.py（GLM5Next MTP 与 HY4 DFly 使用）三处长上下文/边界缺陷：① _fused_eh_norm_kernel 的 tok=tl.program_id(0) 为有符号 int32 并乘 out_stride=2*H，当 (N-1)*2*H >= 2^31（如 H=8192, N>=131073）或大 stride 切片时 tok*out_stride 回绕为负并越界写；② Ascend Triton 1D grid 上限 coreDim<=65535，原实现直接 launch [(n,)]，N>65535 的超长 prefill 触发越界；③ N==0 时仍启动 0-program grid 而不是返回空张量。修复：从 tok_idx 转 tl.int64 并给 embeds_stride/prev_stride/out_stride 标 int64，launch grid 上限 min(n,65535) 并用 grid-stride 循环（do_not_specialize=[num_tokens]），n==0 早退。该 int32 溢出此前由上游 vllm#75868 识别，本 PR 对 NPU Triton 内核对齐修复。测试新增 N==0、N=70000 grid cap(65535)、多轮 grid-stride 与参考比对等 CPU 单测。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://github.com/vllm-project/vllm-ascend/pull/27244 （open；引用上游 vllm#75868）
+  behavior: 在 vllm-ascend 上用 fused_eh_norm（GLM5Next MTP / HY4 DFly）处理超长上下文（H=8192 且 token 数超过 131073，或 N>65535）时，内核不报错地写越界：部分 token 的 norm 结果落到缓冲区外、输出缺失或相邻内存被写坏；N=0 的空批也会异常启动空 grid。普通长度、H 较小时结果正常，长上下文才出现静默损坏。
+  trigger_surface: vllm-ascend main；vllm_ascend/ops/triton/linearnorm/fused_eh_norm.py；H=8192、N>=131073 或 N>65535 的长上下文 prefill；N=0 空批
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

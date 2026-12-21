@@ -1,0 +1,60 @@
+id: INF-2894
+legacy_ids: []
+slug: sglang_gdn_beta_bf16_roundtrip_verify_diverge
+aliases: []
+title: GDN 解码与投机验证 beta 舍入不同致分歧
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sglang
+    component: Triton GDN kernels
+  behavior: FP32 recurrent state 下，串行 packed_decode 将 sigmoid(beta) 先转 BF16 再转回 FP32，投机 target_verify 默认保持 FP32，致同一 beta 舍入不一致。
+effect:
+  objects:
+  - 隐状态
+  - 输出分布
+  - 输出内容
+  detail: FP32 状态 GDN：packed_decode vs target_verify，BF16 输出一致率 69.19%（2524/8192 错，1.22e-4），FP32 状态 99.9955%（1048529/1048576）不同，1.34e-3；统一后 100%。
+  visibility: 静默错误
+mitigation:
+  detect: 在 L40S/RTX A6000 上跑 FP32 recurrent state 的 GDN（Qwen4-35B-A3B/Qwen3.5/3.6）对比串行 AR packed_decode 与投机 target_verify 的 BF16 输出与 FP32 循环状态，检查 sigmoid(b) 是否被 round 到 BF16。
+  fix: 待定（#58726 open，2026-12-16；统一 packed_decode 与 target_verify 的 beta 舍入为单行修复，PR 状态未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/58726
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'sgl-project/sglang issue 58726（open，2026-12-16，main ada63… 核对存在）：Triton GDN 后端在 FP32 recurrent state（Qwen4-35B-A3B、Qwen3.5/3.6 默认）下，串行 AR decode 走的 fused_recurrent_gated_delta_rule_packed_decode_kernel（python/sglang/kernels/ops/attention/fla/fused_recurrent.py:258）把 beta_val = tl.sigmoid(b_val) 先转成 b.dtype（BF16）再转回 FP32；而投机 target_verify 走的 fused_sigmoid_gating_delta_rule_update_kernel（.../fused_sigmoid_gating_recurrent.py:448）保持 1/(1+exp(-b_b)) 在 FP32（除非显式 round_beta_to_input_dtype）。同一条轨迹的 AR decode 与 target_verify 因此对同一 beta 采用不同舍入：BF16 输出逐位一致率降到 69.19%（2524/8192 元素不同，max_abs 1.22e-4），FP32 隐状态 99.9955% 元素不同（1048529/1048576，max_abs 1.34e-3）。报告者在 L40S（SM89）和 RTX A6000（SM86）验证统一 1 行后 100% bit-exact；关联 #38977/#57285。'
+  source: GitHub sgl-project/sglang issue https://github.com/sgl-project/sglang/issues/58726 （open，2026-12-16，含位置、对照数值与修复验证）
+  behavior: 在 SGLang 上用 Triton GDN 后端（Qwen4-35B-A3B 或 Qwen3.5/3.6，默认 FP32 recurrent state）做投机解码时，串行 AR 解码与投机 target_verify 对门控 beta 的舍入不一致（一边先压成 BF16 再算），同一输入下两种执行路径的 BF16 输出只有约 69% 逐位一致，FP32 循环状态 99.9955% 元素不同；表现为投机解码的接受/输出与串行解码不可无损等价，精度测试或批对比才发现，无报错。
+  trigger_surface: SGLang Triton GDN 后端 + FP32 recurrent state（Qwen4-35B-A3B/Qwen3.5/3.6）+ 投机解码 target_verify 与串行 packed_decode 对比；统一 beta 舍入后一致
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 不可复现
+        to: 静默错误
+    rewritten:
+    - behavior
+    uncertain:
+    - effect

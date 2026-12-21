@@ -1,0 +1,49 @@
+id: INF-2907
+legacy_ids: []
+slug: flashinfer_cute_dsl_per_token_group_quant_nan_zero
+aliases: []
+title: FlashInfer per_token_group_quant 静默错量化
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: flashinfer
+    component: per_token_group_quant
+  behavior: SM90 CuTe-DSL 内核组最大归约用非 NaN 传播 max.bf16x2；+Inf 组、全零且 eps=0 组经倒数与乘法产生 NaN，输出钳位 max.f32 将其钳成 -448。
+effect:
+  objects:
+  - 数值结果
+  detail: SM90 上 backend=auto 的 per_token_group_quant_8bit：含 NaN 的组反量化后变有限值而非 NaN，+Inf 符号翻成 -Inf，全零组 eps=0 时输出了 -448 而不是 0；组 scale 与量化值均静默错误。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/issues/11003
+  kind: github_issue
+relations: []
+original:
+  mechanism: flashinfer/quantization/kernels/cute_dsl/per_token_group_quant_8bit_cute_dsl.py（commit 96bbc0ef，SM90 上 backend=auto 使用）有三处 PTX 选择缺陷：1）组最大归约用非 NaN 传播的 max.bf16x2，输出钳位用 max.f32(...,-448.0)，输入 [NaN,2.0,0,...] 时 amax 得 2.0、NaN*inv_scale 被钳成 -448，反量化 q*s 得到有限值 [-2,2,0] 而丢掉 NaN；2）[+inf,1,0] 时 scale=+inf、_rcp(+inf)=0，( +inf)*0=NaN 再被 max.f32 钳成 -448，反量化变成 -inf，符号翻转；3）eps==0 的全零 BF16 组 scale=0、_rcp(0)=+inf、0*(+inf)=NaN，128 个 lane 全部输出 -448。最小复现直接调用 per_token_group_quant_fp8_g128_cute_dsl 即可观察。
+  source: https://github.com/flashinfer-ai/flashinfer/issues/11003
+  behavior: 在 H200（sm_90a，cutlass-dsl 4.9.0，PyTorch 2.13+cu130）上使用 FlashInfer 的 per_token_group_quant_8bit（backend=auto 走 CuTe-DSL）：输入含 NaN 的行量化再反量化后变成有限数值；含 +inf 的行符号被翻成 -inf；当 eps=0 且整组为 0 时，128 个量化值全部变成 -448 而不是 0。算子没有抛出异常，下游量化矩阵乘因此得到静默错误的结果。
+  trigger_surface: SM90/H200，FlashInfer per_token_group_quant_8bit 默认 backend=auto，FP8 E4M3 量化
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

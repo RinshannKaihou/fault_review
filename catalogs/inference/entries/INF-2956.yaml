@@ -1,0 +1,53 @@
+id: INF-2956
+legacy_ids: []
+slug: vllm_ascend_mooncake_connector_v1_mtp_swa_block_omission
+aliases: []
+title: MooncakeConnectorV1 裁剪遗漏 MTP 滑窗 KV 块
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: MooncakeConnectorV1
+  behavior: MooncakeConnectorScheduler 按原始 sliding_window 裁剪 prompt block IDs，未计入 multi-module MTP 额外保留历史，边界页可能被裁掉。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: '32-token 窗口、16-token 页、额外 2 token 需 33 token 历史，当前上限 3 页而规则允许 4 页；81-token prompt 可能漏 token47 所在页；PR #26912 隔离 scheduler 测试复现，真实 P/D 未复现。'
+  visibility: 静默错误
+mitigation:
+  detect: 构造滑窗 32、页 16、multi-module MTP 额外保留 2 token 的 81-token prompt，对比传输页集合与 cache manager 有效历史页（含未对齐边界页）。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/26912 （open，未核实合入/发布；隔离 scheduler 测试复现并修复，真实 P/D 传输与 prefix 验证 pending）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/26910
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/26912
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend 的 MooncakeConnectorV1 调度器（vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake_connector.py:1830-1848，main 9b22124e3）用原始 sliding_window 裁剪 prompt block IDs，而 cache manager 为 multi-module MTP 保留额外历史。32-token 窗口、16-token 页、2 个额外保留 token 时管理器需要 33 token 历史，当前传输上限为 3 页，上游规则允许 4 页（含未对齐边界页）；对 81-token prompt，若 decoder 在位置 80 恢复，旧上限会漏掉包含 token 47 的页，留下陈旧 KV。报告为 source-level finding，PR #26912（draft）在隔离 scheduler 测试复现被省略页并恢复，不发送 draft-only 页；真实 P/D transfer 与 prefix-cache 验证 pending，tracked in #19120。'
+  source: https://github.com/vllm-project/vllm-ascend/issues/26910 （open，2026-12-18）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/26912 （open）
+  behavior: 在 vllm-ascend 上对带 multi-module MTP 的 SWA 模型使用 MooncakeConnectorV1 做 P/D 传输：调度器裁剪 prompt KV 页时按原始 sliding window 算，可能漏掉 cache manager 为 MTP 额外保留的边界页；请求后续命中 prefix 时 decoder 拿不到那一页而继续用陈旧 KV，不报错但可能生成错误内容。修复前该省略已在隔离 scheduler 测试复现，真实 P/D 失败尚未复现。
+  trigger_surface: vllm-ascend MooncakeConnectorV1（独立 Ascend 路径）+ SWA 模型 + multi-module MTP 额外保留历史 + 页边界未对齐；main 9b22124e3 / releases 分支
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

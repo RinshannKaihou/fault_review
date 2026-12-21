@@ -1,0 +1,56 @@
+id: INF-2903
+legacy_ids: []
+slug: alltoallv_grouped_matmul_33_experts_missing_rows
+aliases: []
+title: AlltoAllvGroupedMatMul 33专家漏写gmmY尾4行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: AlltoAllvGroupedMatMul
+  behavior: 每卡 33 专家超设备侧 MAX_EXPERT_PER_RANK=32；开启 permuteOutFlag 走通用路径时专家 32 的 4 行输出未写，permuteOut 正确，关闭开关则正常。
+effect:
+  objects:
+  - 数值结果
+  detail: 950DT/CANN9.3.0.P257 2 卡 FP16/BF16：e=33、permuteOutFlag=true 时每卡 gmmY 第128~131行保留预填 0x7fc0，每卡 512 元素未写（合计1024）；permuteOut 33792 全对；关闭开关正确，V1/V2 均中。
+  visibility: 静默错误
+mitigation:
+  detect: 在 Ascend 950DT 2 卡上跑 AlltoAllvGroupedMatMulV2/V1 FP16/BF16、每卡 33 专家、permuteOutFlag=true，gmmY 预填 0x7fc0 后检查未写元素数，并与 permuteOutFlag=false 对照。
+  fix: 待定（#9969 open，2026-12-16；建议对齐 host 上限与设备 MAX_EXPERT_PER_RANK 容量或走正确路径，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9969
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-1010
+original:
+  mechanism: cann/ops-transformer issue 9969（open，2026-12-16；Ascend950DT A5，CANN 9.3.0.P257，2 卡与 4 卡，master 314cf8eb6/8ca6b9f23 及 3cd8302a2 仍相同）：非量化 aclnnAlltoAllvGroupedMatMulV2 在两卡、每卡 33 个专家、permuteOutFlag=true 时，工作区查询、执行和流同步均返回 0，但两张卡的 gmmY 各有最后 4 行（第 128~131 行，对应专家 32）未写入，合计 1024 个元素保留预填值 0x7fc0；额外输出 permuteOut 33,792 个元素全部正确。相同输入仅把 permuteOutFlag 关闭后 gmmY 完全正确；V1 接口同样复现，FP16/BF16、ai_cpu/ccu 通信模式均复现。定位线索：host 专家数校验允许每卡最多 48 个，而设备侧公共常量 MAX_EXPERT_PER_RANK=32，开启重排输出时走通用计算路径，导致专家 32 的 4 行缺失。
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9969 （open，2026-12-16，含双卡复现与日志）
+  behavior: 在 Ascend 950DT 上用 AlltoAllvGroupedMatMul（V1/V2）做多卡专家并行、每卡 33 个专家并开启 permuteOutFlag 时，接口返回成功、重排输出 permuteOut 完全正确，但主输出 gmmY 每张卡最后 4 行（专家 32）保持预填垃圾值不写，共约 1024 个元素漏算；关闭 permuteOutFlag 反而全部正确。调用方只查返回码发现不了，下游会拿到未经矩阵乘的占位行。
+  trigger_surface: Ascend950DT（A5）+ CANN 9.3.0.P257 + AlltoAllvGroupedMatMul V1/V2 + 每卡 33 专家 + permuteOutFlag=true；关闭该开关或专家数≤32 不触发
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  updates:
+  - date: '2026-12-17'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

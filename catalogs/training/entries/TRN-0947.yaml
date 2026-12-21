@@ -1,0 +1,71 @@
+id: TRN-0947
+legacy_ids: []
+slug: megatron_triton_fusion_int32_offset_overflow
+aliases: []
+title: Megatron Triton 融合核 int32 偏移溢出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: megatron-lm
+    component: MLA/GDN Triton 融合核
+  behavior: fused_mla_yarn_rope_apply 4 核与 fused_pre_gated_delta_rule 7 核用 int32 乘 stride 算行偏移，总元素偏移达 2^31 时回绕为负并符号扩展，读写越界或静默错值。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: 长上下文/大 batch 下 (tokens-1)*stride≥2^31 触发：AbsorbedMLA 29,129 local tokens 起可溢出，前向读错或反向 d_qkvzba 写错，可能 CUDA illegal memory access 或静默错读/错写。
+  visibility: 静默错误
+mitigation:
+  detect: 用长序列 MLA/GDN 配置与 fp64/torch 参考逐位比对；检查 kernel 中 pid/偏移乘法是否提升为 int64；issue 的 RTX PRO 6000 最小复现可直接跑。
+  fix: 待定（issue open，2026-12-14；未见 PR；同类修复为 program_id 与偏移乘法转 int64）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-15'
+remarks: 与 TRN-0147（DeepSpeed Triton swiglu/AutoEP int32 偏移回绕）同机制，本条是 Megatron 训练融合核的新实例。
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10578
+  kind: github_issue
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10596
+  kind: github_issue
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10861
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0147
+pattern: PAT-TRN-0013
+original:
+  mechanism: megatron/core/fusions/fused_mla_yarn_rope_apply.py 的四个 Triton 核（_mla_rope_fwd_inplace_kernel、_mla_rope_bwd_inplace_kernel、_mla_rope_fwd_kv_split_kernel、_mla_rope_bwd_kv_split_kernel）以 tl.program_id 与 int32 stride 相乘计算 Q/DO/KV/O_KEY/O_VALUE/DKV/DK/DV 的行偏移；当 (total_tokens-1)*stride_seq≥2^31 时乘积回绕为负，符号扩展后指向张量前约 4 GiB（BF16）或越界，造成静默错读/错写或 CUDA illegal memory access。DeepSeek-V3 TP=1 下 AbsorbedMLA 的 q_absorbed stride=73,728，29,129 local tokens 即溢出；标准 MLA 在 65,537–131,073 tokens 间溢出。同理 megatron/core/fusions/fused_pre_gated_delta_rule.py 的七个前反向 Triton 核（conv_silu_project、conv_silu_project_thd、compute_g_and_beta、qk_l2norm_repeat_backward、v_layout_to_conv、z_layout_to_qkvzba、g_beta_backward）用 int32 计算 sequence/batch 偏移，GatedDeltaNet 开启 gdn_pre_gated_delta_rule_fusion 时 B=4、S≥32,642 或默认头数 B=4、S=65,536 即溢出；文件内 _get_thd_token_idx 已局部 cast int64，但四个调用核仍为 int32。两个 issue 均附 RTX PRO 6000（PyTorch 2.14.0+cu130、Triton 3.8.0）最小复现，open，未给修复 PR。
+  source: 'NVIDIA/Megatron-LM issue #10578（open，2026-12-14，MLA RoPE 4 核，含阈值表与复现）https://github.com/NVIDIA/Megatron-LM/issues/10578 ；同根因 #10596（open，2026-12-14，GDN 7 核，含阈值与复现）https://github.com/NVIDIA/Megatron-LM/issues/10596'
+  behavior: 用 Megatron-LM 长上下文 MLA 或 GatedDeltaNet 训练时，序列/token 规模一大（例如 AbsorbedMLA 约 2.9 万 local tokens、GDN B=4/S≈3.3 万），前向 MLA RoPE 或 GDN 融合核会因 int32 偏移回绕读到错误位置或把梯度 d_qkvzba 写到错误位置：轻则 loss/梯度悄然偏离参考，重则 CUDA illegal memory access 直接崩；常规短序列单测覆盖不到。
+  trigger_surface: megatron-lm main（fused_mla_yarn_rope_apply.py / fused_pre_gated_delta_rule.py）；长上下文 MLA/AbsorbedMLA（TP=1、CP=1 或 4）与 gdn_pre_gated_delta_rule_fusion=True 的大 batch/长序列；RTX PRO 6000 + torch 2.14.0+cu130 + Triton 3.8.0 复现。
+  discovery: 2026-12-15 每日扫描
+  notes:
+  - '2026-12-19 回访与新实例：原 #10578/#10596 均 closed（2026-12-15/16）；NVIDIA/Megatron-LM #10861（open，2026-12-18）报同机制在 CSA output rotation：_mla_rope_fwd_inplace_kernel（前向，dev 已由 #7787 修复）与 _mla_rope_reconstruct_output_kernel（反向，所有分支均无修复）用 pid_m*stride_x_seq int32 算行偏移，从行 2^31/(heads*head_dim) 起回绕到 -2^31，读写该位置前 4GiB BF16 内存且原行值不变；两核需把偏移提升为 int64。'
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  updates:
+  - date: '2026-12-15'
+    fields:
+    - pattern
+  - date: '2026-12-19'
+    fields:
+    - evidence
+    - original.notes
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

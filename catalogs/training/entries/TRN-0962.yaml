@@ -1,0 +1,55 @@
+id: TRN-0962
+legacy_ids: []
+slug: op_plugin_fp16_normalization_denominator_overflow_zero_grad
+aliases: []
+title: op-plugin FP16 大分母溢出清零梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: 加权 CE / pooling 反向归一化
+  behavior: 反向归一化把总权重或窗口元素数（65536）按输入类型转成 FP16 时溢出为 inf，除法后梯度全部变为 0 或反向路径丢失；前向 loss 仍正确。
+effect:
+  objects:
+  - 梯度
+  detail: FP16 加权 CE：权重和 65536、loss=1.3867 但首样本梯度全 0（应 [-0.375,0.125,0.125,0.125]）；FP16 256×256 自适应平均池化反向 grad 总和 0（应 1）。loss 正常、无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 用 FP16 大权重和/大窗口做加权 CE 与 adaptive_avg_pool2d，检查 loss 是否有限、input grad 是否被清零并与 FP32 参考对比。
+  fix: 待定（issue open，2026-12-14；归一化改 FP32 可保留梯度，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/894
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/op-plugin/issues/888
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend/op-plugin 两个 FP16 反向路径都把超过 FP16 最大有限值 65504 的归一化分母按输入类型转成 FP16 后溢出为 inf，导致梯度被清零或丢失，而前向 loss 仍正常。（1）#894 加权交叉熵：Ascend910B2 / CANN 9.2.0 / torch_npu 2.15.0，x=zeros(3,4,fp16,requires_grad)、target=[0,1,-100]、weight=full((4,),32768,fp16)，F.cross_entropy(reduction="mean") 输出 loss=1.38671875（正确），但 dx[0]=[-0.0,0,0,0]（正确应为 [-0.375,0.125,0.125,0.125]）；负对数似然均值反向用按输入类型保存的总权重，两个有效样本权重和 65536 超出 FP16 范围溢出，分母 inf 使分子/分母变 0。定位建议权重归一化用 FP32。（2）#888 全局平均池化：x=ones(1,1,256,256,fp16,requires_grad)，adaptive_avg_pool2d(x,(1,1))，输出梯度 1 时 dx 每个元素应为 1/65536≈1.5259e-5、总和 1，实测 dx 全 0；反向把窗口元素数 65536 先转 FP16 溢出，但其倒数可在 FP16 精确表示，建议大标量除法在 FP32 计算再写回。
+  source: 'Ascend/op-plugin issue #894（open，2026-12-14，加权交叉熵最小复现）https://gitcode.com/Ascend/op-plugin/issues/894 ；同根因 #888（open，2026-12-14，adaptive_avg_pool2d 最小复现）https://gitcode.com/Ascend/op-plugin/issues/888'
+  behavior: 在 NPU 上用 FP16 训练时，如果加权交叉熵的类别权重和达到 65536（或对 256×256 特征做自适应平均池化），前向 loss 数值看起来正常，但反向算出的输入梯度全部为 0：loss 不降、参数完全不更新，日志无 NaN 无报错；只有与 FP32 参考对拍或检查梯度非零元素才能发现。
+  trigger_surface: Ascend910B2 / CANN 9.2.0 / torch_npu 2.15.0（op-plugin 源码构建 99a3a6243207）；FP16 加权 cross_entropy（有效权重和 65536）或 FP16 adaptive_avg_pool2d 大窗口（256×256）反向。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

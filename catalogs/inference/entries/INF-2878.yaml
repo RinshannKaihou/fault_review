@@ -1,0 +1,48 @@
+id: INF-2878
+legacy_ids: []
+slug: sgl_kernel_npu_causal_conv1d_mixed_initial_state_final_state
+aliases: []
+title: causal_conv1d 混合初始状态存错最终状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sgl-kernel-npu
+    component: causal_conv1d_fn
+  behavior: torch_native 对混合 has_initial_state 批给所有行前置缓存历史，但最终状态 gather 仍按 (~has_initial_state) 减 width-1，fresh 行保存输入 token 而非窗口。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: GDN chunked 续写与 fresh prompt 同批（has_initial_state=[True,False]）时，width4 fresh [1,2,3,4] 保存状态 [0,0,1]（应 [2,3,4]），后续解码 5 得 6 而非 14；前置输出正确，只在 decode 暴露。
+  visibility: 静默错误
+mitigation:
+  detect: 在 NPU 上跑 width=4、has_initial_state=[True,False] 混合批的 causal_conv1d_fn，断言最终 conv state 等于最后 width-1 个输入，并继续解码一个 token 与参考比较；分别测 chunked 续写与 fresh prompt 同批。
+  fix: 待定（#1220 open，2026-12-16；建议 base = seqlens if initial_states is not None，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/issues/1220
+  kind: github_issue
+relations: []
+original:
+  mechanism: sgl-project/sgl-kernel-npu issue 1220（open，2026-12-16）：torch_native causal_conv1d_fn 在批内只要任意一行 has_initial_state=True，就给所有行前置 width-1 列缓存历史（initial_states = index_select(conv_states,0,cache_indices)*has_initial_state[:,None,None] if has_initial_state.any() else None），但最终状态 gather 仍用 base = seqlens - (width-1)*(~has_initial_state)。混合批 has_initial_state=[True,False] 时 fresh 行也被零前置（x 变成 width-1+seqlen），其最终状态就是最后 width-1 列，再减 width-1 就保存了输入 token 而不是卷积窗口。实测 width=4、fresh 输入 [1,2,3,4]：prefill 输出正确，但保存状态为 [0,0,1]（应为 [2,3,4]），随后解码 5 返回 6 而非 14。影响 sglang GDN prefill 中 chunked continuation（has_initial_state=True）与 fresh prompt（False）同批，包括 --disable-radix-cache；前置精度检查通过，只在后续 decode 暴露。建议 base = seqlens if initial_states is not None else seqlens - (width - 1)。
+  source: GitHub sgl-project/sgl-kernel-npu issue https://github.com/sgl-project/sgl-kernel-npu/issues/1220 （open，2026-12-16，含复现代码、144 CPU 用例与 sglang#54333 讨论）
+  behavior: 在 NPU 上跑 GDN/卷积混合模型时，如果一个批里同时有带初始状态的续写请求和全新 prompt，causal_conv1d 会为每一行都拼上缓存历史，却仍按无初始状态的方式截取最终 conv state：fresh 行的状态被存成输入开头几个 token（如 [0,0,1] 而不是 [2,3,4]）。当前 prefill 输出正确，但后续 decode 立刻错（下一个 token 6 而非 14），服务不报错。
+  trigger_surface: sgl-kernel-npu torch_native causal_conv1d_fn + 混合 has_initial_state（chunked continuation 与 fresh prompt 同批，含 disable-radix-cache 服务）
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

@@ -1,0 +1,64 @@
+id: INF-3036
+legacy_ids: []
+slug: sglang_topk1_logprobs_ignore_temperature
+aliases: []
+title: top_k=1 采样 logprob 忽略 temperature
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: sglang
+    component: sampler all-greedy path
+  behavior: top_k=1 且 temperature>0 时 all-greedy 路径跳过 temperature scaling，混批路径却按请求温度打分；同一行 logits 因 batch 组成不同得到不同 logprob。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: SGLang 请求 top_k=1、temperature=0.5 时，单独运行返回 logprob -0.313262（未除温度），与 top_k=2/temperature=1 请求混批返回 -0.126928；token 相同，logprob 随 batch 变化。
+  visibility: 不可复现
+mitigation:
+  detect: 同一 top_k=1、temperature=0.5 请求单独跑与和 top_k=2/temperature=1 请求混批跑，比较返回 logprob 与 log_softmax(logits/T) 参考；覆盖 pre-watermark 与投机接受位置。
+  fix: PR https://github.com/sgl-project/sglang/pull/59833 （open，greedy 选 token 但按请求温度计分；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-20'
+remarks: 与 INF-1050（vLLM V1 Sampler 混批致其他请求 logprob 变 -inf）共享「采样器按 batch 组成走不同路径，使返回 logprob 依赖同批其他请求」机制；本条为 SGLang top_k=1 全 greedy 路径忽略 temperature 缩放。
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59833
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-1050
+pattern: PAT-INF-0259
+original:
+  mechanism: 'sgl-project/sglang PR #59833（open，2026-12-20）：top_k=1 且 temperature=0.5 的请求返回的 logprob 会因同一 batch 里其他请求而不同。SGLang 把 temperature=0 归一化为 top_k=1 与 temperature=1，但调用方也可显式设 top_k=1 并保留正 temperature。全 greedy 路径跳过 temperature scaling，而 mixed-batch 路径按请求 temperature 打分；对 logits [2.0,1.0]，两路径都选 token 0，但正确 logprob 应为 log_softmax([2.0,1.0]/0.5)[0]=-0.126928；单独运行返回 -0.313262，与 top_k=2/temperature=1 请求混批返回 -0.126928。PR 保持 greedy token 选择为 argmax，但在普通 decoding、pre-watermark logits 与每个投机接受位置应用请求 temperature；全 greedy 与 mixed batch 在 sampler RL on-policy 路径使用相同 BF16 rounding；SGLANG_RETURN_ORIGINAL_LOGPROB=1 时保留未缩放分数；用采样参数池标记是否所有活跃行 temperature=1。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/sgl-project/sglang/pull/59833 （open）
+  behavior: 在 SGLang 上发 top_k=1、temperature>0（如 0.5）的请求时，返回的 logprob 取决于它和哪些请求同批：单独跑得到未除温度的 -0.313262，与其他 top_k=2 请求混批得到正确的 -0.126928；选出的 token 相同，服务不报错，但 RL rollout/评测中的 logprob 指标随 batch 组成漂移。
+  trigger_surface: SGLang；top_k=1；temperature>0（如 0.5）；all-greedy 路径与 mixed-batch 路径；返回 logprobs
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现
+    uncertain:
+    - behavior

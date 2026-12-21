@@ -1,0 +1,52 @@
+id: INF-3044
+legacy_ids: []
+slug: sglang_nvfp4_kv_hybrid_swa_sm120_garbage
+aliases: []
+title: SM120 NVFP4 KV 滑窗层读取垃圾
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sglang
+    component: SWAKVPool
+  behavior: NVFP4 KV + hybrid SWA on SM120 时 SWA 路径缺 page table、窗口尺寸未暴露、dequant workspace 填窗口首段而非末段、SWA 子池无 dequant 调度，读到垃圾 KV。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  - 输出内容
+  detail: SGLang 在 RTX 5090(SM120) 用 --kv-cache-dtype nvfp4 服务 hybrid-SWA 模型时，每个滑窗层读取错误 KV（page table/窗口区域错位），输出垃圾且无报错；FP8/BF16 KV 或非 SWA 层正常。
+  visibility: 静默错误
+mitigation:
+  detect: 在 SM120 上用 --kv-cache-dtype nvfp4 跑 hybrid-SWA 模型（含滑动窗口层），检查 SWA page table、dequant workspace 窗口区域与输出，并与 fp8/bf16 KV 对照。
+  fix: PR https://github.com/sgl-project/sglang/pull/59826 （open，补 SWA page table/workspace 与 NVFP4 分支；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59826
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sglang PR #59826（open，2026-12-20）：--kv-cache-dtype nvfp4 配合 hybrid-SWA 模型在 SM120（RTX 5090）上使每个滑动窗口层读到垃圾。四个缺口：(1) FlashInferIndicesUpdaterPrefill.update_sliding_window 抛 RuntimeError（NVFP4 custom KV indices 仅支持单 wrapper FlashInfer 路径），SWA wrapper 没有指向 FP8 dequant workspace 的 page table；(2) FlashInferAttnBackend 未暴露 sliding_window_size（只有 indices updater 有），SWA 表无法构建；(3) _prepare_dequant_extend_workspace 用窗口第一段 prefix token 填 windowed dequant 区域，而 kernel 读的是最后 min(prefix,window) 个（window_read），且 SWA 子池按 SWA ids 存行；(4) SWAKVPool 缺 get_raw_kv_buffer / dequant-workspace dispatch，SM120 XQA trtllm_mha.forward_extend 没有 target-verify 的 NVFP4 分支（uses_native_fp4 仅 SM100）。PR 补共享 _dq_workspace_starts/_dq_page_table、从 model_runner 取 sliding_window_size、dq_page_table_swa 指向 window 尾部、SWAKVPool 的 raw buffer/dequant dispatch 及 SM120 NVFP4 分支，并覆盖 #49928 留下的 SM120 prefill 拒绝路径。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/sgl-project/sglang/pull/59826 （open）
+  behavior: 在 SM120（RTX 5090）上用 SGLang 的 --kv-cache-dtype nvfp4 服务 hybrid-SWA 模型时，每个滑动窗口层会读到错误 KV（page table 缺失、dequant workspace 窗口首尾错位、SWA 子池未走 NVFP4 dispatch），生成内容变成垃圾且服务不报错；换 fp8/bf16 KV 或非滑窗层正常。只有对比输出或检查 SWA KV 读取才能发现。
+  trigger_surface: SGLang；SM120（RTX 5090）；--kv-cache-dtype nvfp4；hybrid-SWA 模型；FlashInfer prefill/SWA 路径
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

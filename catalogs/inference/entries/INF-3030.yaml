@@ -1,0 +1,53 @@
+id: INF-3030
+legacy_ids: []
+slug: triton_copied_mma_operand_race_wrong_results
+aliases: []
+title: Triton copied MMA 操作数共享内存竞争
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton
+    component: Triton pipeliner
+  behavior: 操作数 layout 与 TMA load 不一致时经寄存器拷到第二块 smem，pipeliner 仍按直接读 TMA 缓冲的时机等待，下一迭代提前覆盖；2 CTA 时另一 CTA 未等待拷贝完成即读。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Triton 编译带 copied MMA 操作数的 kernel（如 fp32、B 以 [k,n] 加载）时，B200 400 个 kernel×20 次运行中 285 次结果错误，无编译/运行报错；修复后 0 次错误。
+  visibility: 静默错误
+mitigation:
+  detect: 在 B200 上编译/运行 layout 与 TMA load 不一致（fp32、B [k,n]）的 MMA kernel，重复 400 kernel×20 次并与精确参考比对；覆盖 1 CTA 与 2 CTA、num_stages=1。
+  fix: PR https://github.com/triton-lang/triton/pull/13346 （open，按 layout 差异提前等待并加 cluster barrier；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/pull/13346
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'triton-lang/triton PR #13346（open，2026-12-20，fixes #12485）：当 MMA 操作数的 layout 与 TMA load 的 layout 不一致（例如 fp32、B 以 [k,n] 加载）时，编译器把操作数经寄存器复制到第二块 shared memory，MMA 读该副本。存在两个竞争：(1) 覆盖过早——pipeliner 仍假设 MMA 直接读 TMA 缓冲，因此比实际晚一个 stage 等待 MMA 完成，下一迭代可能在 MMA 仍读副本时覆盖它；修复比较两种 layout，不同时在 copy 前等待。(2) 读取过早——2 CTA 时一个 MMA 会读两个 CTA 的副本，但没有任何同步等待另一 CTA 写完副本，num_stages=1 也发生；修复在 MMA 前加一个 cluster barrier。在 B200 上测试 400 个 kernel、每个 20 次并检查精确结果：main 有 285 次错误，修复后 0 次；新增 loop-pipeline-blackwell.mlir 与 membar-cluster.mlir 用例。等待时机变化对 1-CTA kernel 速度约中位持平（38% 快至 41% 慢）。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/triton-lang/triton/pull/13346 （open）
+  behavior: 用 Triton 编译带 copied MMA 操作数的 kernel（例如 fp32 输入、B 以 [k,n] 加载，layout 与 TMA load 不一致）时，生成的 kernel 不报错但会随机产生错误结果：B200 上 400 个 kernel 各跑 20 次有 285 次结果不对，1 CTA 与 2 CTA、num_stages=1 均可能命中；修复后 0 次错误。只有与精确参考逐次比对才能发现。
+  trigger_surface: Triton main；MMA 操作数 layout 与 TMA load 不一致（如 fp32、B [k,n]）；pipeliner；1 CTA/2 CTA；num_stages=1；B200 验证
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility

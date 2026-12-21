@@ -1,0 +1,51 @@
+id: INF-3002
+legacy_ids: []
+slug: vllm_failed_kv_load_recompute_wrong_output
+aliases: []
+title: KV 加载失败回退后使用未加载块输出错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: KV connector 加载回退
+  behavior: 异步 KV load 在 recompute 策略下跳过旧块、只加载近块；近块失败回滚后仍复用被跳过的旧块，从未加载的 KV 被当作已加载用于注意力。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: 滑窗/全 Mamba 模型 + 异步 KV load + kv_load_failure_policy=recompute：12 条 prompt 中 main 0/12 输出与无 KV load 一致，修复后 12/12 一致；SmolLM2-135M 回归 1 failed→pass。
+  visibility: 静默错误
+mitigation:
+  detect: 对滑窗/全 Mamba 模型分别以无加载与带失败 KV load 跑 12 条 prompt，要求两者输出逐 token 相同；注入近期块加载失败并走 recompute 策略。
+  fix: PR https://github.com/vllm-project/vllm/pull/75883 （open；失败且此前有 skip 时重算整段 prompt；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75883
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm PR #75883（open，2026-12-19 窗口内）：在异步 KV loading + kv_load_failure_policy=recompute 且全部层为 sliding window 或全部为 Mamba 的模型上，KV connector 可以先加载 recent blocks、跳过 old blocks；若某个 recent block 加载失败，vLLM 会退回到该块之前重新计算，但从那里开始时仍会使用之前被跳过、从未加载的旧块，导致注意力读到未加载/陈旧 KV，输出错误。修复：当一次 load 失败且更早存在被跳过的块时，重新计算整个 prompt。验证：12 条 prompts 每组分两次运行（不加载任何 KV / 带一次失败的 KV load），main 在滑窗与 Mamba 两组均为 0/12 相同，修复后 12/12 相同；新增单测 test_failed_load_sliding_window_model_recomputes 在 main 失败、修复后 5 passed（SmolLM2-135M，RTX 3050 Ti）。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/vllm-project/vllm/pull/75883 （open；含真实模型 12 prompt 对比与新增单测）
+  behavior: 在 vLLM 上开启异步 KV connector 加载并把 kv_load_failure_policy 设为 recompute，模型为全滑窗或全 Mamba 结构时，一次近期 KV 块加载失败会让引擎退回到失败点前重算，却同时继续使用更早被跳过、从未加载的 KV 块：引擎不报错，生成输出与完全重算结果不同（12 条 prompt 全部不一致），影响生成内容的正确性。
+  trigger_surface: vLLM main（db6f004d7）；异步 KV loading + kv_load_failure_policy=recompute；全 sliding-window 或全 Mamba 模型；最近加载块失败且更早块被 skip
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

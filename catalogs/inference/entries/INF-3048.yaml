@@ -1,0 +1,59 @@
+id: INF-3048
+legacy_ids: []
+slug: triton_kernels_compaction_strided_oob
+aliases: []
+title: triton_kernels compaction 非连续输入越界错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: triton
+    component: triton_kernels.compaction
+  behavior: compaction 假定 yv/yi 连续并硬编码 (K,1) 偏移，empty_like 保留非连续 stride，slice/transpose 视图错位、stride-0 越界读；1D bitmask 两函数 IndexError。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 调用 triton_kernels.compaction/compaction_torch 传 1D (B,) bitmask 直接 IndexError；传列切片/转置/stride-0 的 yv/yi 时静默输出错位或越界读取，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 用 1D bitmask、列切片/转置/stride-0 的 yv/yi 调 compaction 与 compaction_torch，与参考比对输出并检查是否 IndexError/越界；覆盖连续对照。
+  fix: PR https://github.com/triton-lang/triton/pull/13349 （open，规范化 1D bitmask、显式 2D stride 与连续输出；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/issues/13347
+  kind: github_issue
+- url: https://github.com/triton-lang/triton/pull/13349
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'triton-lang/triton issue #13347（open，2026-12-20，main 73f70d6）与 PR #13349：triton_kernels.compaction.compaction 及 PyTorch 参考 compaction_torch 有两类输入处理缺陷。(1) 文档声明支持 1D bitmask (B,)，但 compaction() 无条件访问 bitmask.stride(1) 抛 IndexError；compaction_torch() 用 (bitmask.unsqueeze(-1)&w)!=0 得 (B,32) 后 bits.flatten(start_dim=-2) 把 batch 维也压成 1D (B*32,)，mask.gather(1, yi.long()) 同样 IndexError。(2) compaction() 假定 yv/yi 连续但不校验/强制 stride：_masked_compaction 硬编码连续 (K,1) 偏移，而 compaction() 用 torch.empty_like 分配输出会保留非连续 stride（slice/transpose 视图），导致静默错值；stride-0 广播视图还会越界读。PR 在 compaction 与 compaction_torch 把 1D bitmask 规范成 (B,1)、用 bits.flatten(start_dim=1) 保留 batch 维，向 _masked_compaction 传显式 2D stride 并用 64-bit 行索引，输出分配连续张量；在 CUDA RTX 5060 上用 issue 复现与 test_compaction.py 验证（1D 连续/strided/expanded bitmask 与列切片/转置/stride-0 yv/yi）。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/triton-lang/triton/issues/13347 （open）；修复 PR https://github.com/triton-lang/triton/pull/13349 （open）
+  behavior: 调用 triton_kernels.compaction（或 compaction_torch）时，如果 bitmask 是文档允许的 1D (B,) 张量，会直接抛 IndexError；如果 yv/yi 是列切片、转置或 stride-0 广播等非连续视图，函数不报错但返回错位/错误结果，stride-0 情况还会越界读。连续 2D bitmask 与连续输入正常，只有检查输出或查看 stride 才能发现。
+  trigger_surface: triton_kernels.compaction / compaction_torch；1D (B,) bitmask；yv/yi 为列切片/转置/stride-0 非连续视图；CUDA RTX 5060 验证
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 编译器
+        to: 算子/内核
+    uncertain:
+    - behavior

@@ -1,0 +1,48 @@
+id: INF-2996
+legacy_ids: []
+slug: vllm_ascend_dsa_v41_c2_metadata_shared_buffers
+aliases: []
+title: DSA V4.1 C2 压缩元数据共享读未初始化缓冲
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: DSA V4.1 C2 Metadata
+  behavior: 多个 state builder 共享 common_v41_metadata 时，后续 builder 跳过 build_c2_metadata 却把 c2 字段指向自己未填充的 replay buffer，并设错 group_id。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: 共享 C2 compressor metadata 时消费者可能读未初始化 buffer 或等待错误 group_id（含混合 in_graph 调用者）；单一 builder 行为不变，新增共享/负测试。
+  visibility: 静默错误
+mitigation:
+  detect: 让两个 AscendDSAV41StateMetadataBuilder 共享 common_v41_metadata，检查第二个 builder 的 c2_* 张量是否复用 publisher 的 data_ptr 与 group_id，并覆盖误用缺 bundle/布局不符路径。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27194 （open，打包 6-tuple bundle 共享 group_id；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/27194
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR #27194（open，2026-12-19 窗口内）：多个 AscendDSAV41StateMetadataBuilder 实例共享同一个 common_v41_metadata dict 时，_publish_task 在 "c2:compressor" 已存在后跳过为后续 builder 调度/运行 build_c2_metadata()；但 _build_compressor_cache 仍把 req.c2_complete_mask、req.c2_ring_metadata、req.c2_source_positions、req.c2_source_cos、req.c2_source_sin 指向消费 builder 自己未填充的 replay buffers，并把 req.c2_metadata_group_id 设为 id(self._c2_complete_mask) 而不是发布者缓冲的 id。结果消费者可能读取未初始化缓冲或等待错误 group ID 同步（混合 _device_metadata_in_graph 调用者时尤其危险）。修复在 vllm_ascend/attention/dsa_v41.py 的 "c2:compressor:bundle" 下保存 6-tuple (complete_mask, ring_meta, source_positions, source_cos, source_sin, group_id)，其中 group_id 取发布者（self._device_metadata_in_graph 时 None，否则 id(published_complete_mask)）；后续 builder 解包复用发布者的张量与 group_id，缺 bundle 时抛 RuntimeError，并以 (req.num_reqs, req.num_input_tokens, _supports_device_ops) 做无同步复用校验。新增共享/延迟/负向单测验证 eager 与 deferred 两种情况。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://github.com/vllm-project/vllm-ascend/pull/27194 （open；新增 test_dsa_v41_shared_metadata）
+  behavior: 在 vllm-ascend 上运行 DSA V4.1 混合模型并让多个 state metadata builder 共享 C2 compressor 元数据时，第二个 builder 不报错却读取自己尚未填充的元数据缓冲（或等待错误的 group_id 同步），导致压缩 KV 的位置/cos/sin/ring 元数据不一致，注意力输出与单 builder 路径不同；单 builder 或未共享时正常，需对拍共享场景的 data_ptr/group_id 与输出才能发现。
+  trigger_surface: vllm-ascend main + DSA V4.1（Ascend950/A5 路径）；多 builder 共享 common_v41_metadata；eager/deferred（_device_metadata_in_graph）混合调用
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

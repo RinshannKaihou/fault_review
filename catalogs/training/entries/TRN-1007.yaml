@@ -1,0 +1,60 @@
+id: TRN-1007
+legacy_ids: []
+slug: cann_maxpool3dgrad_ndhwc_stride_truncation
+aliases: []
+title: MaxPool3DGrad NDHWC stride 与输出维截断
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MaxPool3DGrad NDHWC
+  behavior: NDHWC big kernel 把 LoopMode Src/DstStride 强转 uint32 写入 uint64 字段；SIMT 输出 Di/H/W 为 int32；pad 起始坐标按无符号回绕，超大 shape 下偏移截断。
+effect:
+  objects:
+  - 梯度
+  detail: C=H=W=1024 fp32 时 loop2SrcStride=1024^3*4=2^32 截为 0，GM 平面偏移错并 MTE2 搬运越界；输出单维≥2^31 时 int64 索引被 int32 截断；pad 起点依赖无符号回绕。issue 为源码检视推导，未附实机错值。
+  visibility: 静默错误
+mitigation:
+  detect: 在 arch35 上构造超大 NDHWC shape（C=H=W=1024 fp32 使 loop2SrcStride=2^32）和输出单维≥2^31 用例，比较 MaxPool3DGrad 与 CPU 参考并检查 stride 是否截断；覆盖非零 pad。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/merge_requests/20521（merged，2026-12-18；LoopMode stride 保持 64 位、SIMT 输出维 int64、起始坐标改为有符号安全计算）；发布版本未核实
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: 来源为代码检视报告 maxpool3dgrad_review_summary.md 的 RED-9/RED-4，无实机复现；修复 PR !20521 open。
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12943
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/20521
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'cann/ops-nn issue #12943（open，2026-12-16；Ascend950 arch35，CANN 9.3.0）：MaxPool3DGrad 有三处 32 位截断/回绕风险，issue 注明来自代码检视报告 maxpool3dgrad_review_summary.md 的 RED-9/RED-4，日志栏写无实机输出。1) NDHWC big kernel op_kernel/arch35/max_pool3d_grad_ndhwc_big_kernel.h:268-272 与 max_pool3d_grad_ndhwc_impl_scatter.h:302-305 把 LoopModeParams loop1/loop2 Src/DstStride static_cast<uint32_t> 后写入 uint64_t 字段：C=H=W=1024、fp32 时 loop2SrcStride=1024^3*4=2^32 截成 0，GM 平面偏移错、MTE2 搬运越界。2) op_kernel/arch35/max_pool3d_grad_simt_kernel.h:103,155-156 的 outputDi/outputHeight/outputWidth 为 int32_t 而 tiling 为 int64，int64 索引路径下单输出维≥2^31 会在入口截断。3) 两个 SIMT kernel 中 pd*strideD-padD 按无符号计算，pad 区回绕为极大值后依赖有符号转换恢复负值（RED-4）。修复 PR !20521（open，2026-12-16）：LoopMode stride 以 64 位保存、SIMT 输出维 int64、起始坐标改为有符号安全计算。'
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12943 （open，2026-12-16，源码检视）；修复 PR https://gitcode.com/cann/ops-nn/merge_requests/20521 （open）
+  behavior: 训练用到 3D 最大池化反向（如视频/3D 卷积网络的 MaxPool3DGrad）时，在 Ascend 950 的 NDHWC arch35 路径上，若 shape 很大（C=H=W=1024、fp32 时平面 stride 达到 2^32，或某个输出维≥2^31），LoopMode stride/输出维会被截成 32 位，反向梯度偏移算错并可能触发 MTE2 越界；非零 padding 的边缘坐标计算还依赖无符号回绕。issue 来自源码检视推导，尚无实机错值复现，接口本身不报错。
+  trigger_surface: Ascend950（arch35）+ CANN 9.3.0 + MaxPool3DGrad NDHWC big kernel 或 SIMT 路径 + 超大 shape（C=H=W=1024 fp32 / 输出单维≥2^31）或非零 padding
+  discovery: 2026-12-17 每日扫描
+  notes:
+  - 2026-12-19 回访：#12943 已 closed（02:59），修复 PR !20521 merged（07:38）；发布版本与端到端验证未核实。
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+  updates:
+  - date: '2026-12-19'
+    fields:
+    - mitigation.fix
+    - original.notes

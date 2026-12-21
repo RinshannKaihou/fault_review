@@ -1,0 +1,58 @@
+id: TRN-1036
+legacy_ids: []
+slug: msswift_v5_parallel_tool_response_misalign
+aliases: []
+title: ms-swift v5 并行工具结果错配调用
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 数据管线
+    stack: ms-swift
+    component: v5 工具消息转换
+  behavior: v5 OpenAIConverter 顺序发射并行 tool_calls/tool 与 tool_use/tool_result，normalize_messages 只回填 name 不对齐 batch；canonical 丢弃 id。
+effect:
+  objects:
+  - 训练样本流
+  detail: 'OpenAI/Anthropic 并行工具结果乱序返回时，v5 按到达顺序生成 tool_response，与 tool_calls 错位（带图 tool_result 还错配 image 占位）；v4 #10174/#10293 已对齐，v5 遗漏；CPU 复现。'
+  visibility: 静默错误
+mitigation:
+  detect: 构造 tool_calls=[call_nyc,call_tyo] 而 tool 消息按 [call_tyo,call_nyc] 到达，检查 OpenAIConverter().convert 与 normalize_messages 输出的 tool_response 内容顺序；Anthropic 同理检查 tool_use_id。
+  fix: '待定（#10842 open，2026-12-17；v4 已有 #10174/#10293 可参考对齐实现，v5 未见 PR）'
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10842
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'ms-swift v5（5.0.0.dev，main 0bd3c867d）的两个入口在把 OpenAI/Anthropic 并行工具调用转换成 SWIFT canonical 消息时丢掉 call id 却没有先按 id 对齐：1) swift/dev/dataset/format_converter/openai.py 的 OpenAIConverter.normalize_content 按到达顺序把 tool_calls 与后续 tool 消息顺序发射，不按 tool_call_id 排序；Anthropic 分支同样按到达顺序展开 tool_use/tool_result 块，包含图片的 tool_result 还会把 lifted images 与 <image> 占位错位。2) swift/dev/template/utils.py 的 normalize_messages 只从 tool_call_id 回填 name，不对齐同一批并行 tool/tool_response 与 tool_calls 的顺序。SWIFT canonical 的 tool_call/tool_response 是位置配对，因此结果被挂到错误的调用上。v4 已在 #10174（OpenAI normalize_openai_tool_calls）与 #10293（Anthropic anthropic_to_messages）做了对齐，v5 遗漏。'
+  source: https://github.com/modelscope/ms-swift/issues/10842（open，2026-12-17，含最小 CPU 复现）
+  behavior: 用 ms-swift v5 处理 agentic 对话数据做 SFT 时，如果模型一轮发出多个并行工具调用而工具结果以不同顺序返回，转换后的训练样本会把每个 tool_response 配给错误的 tool_call（例如把 Tokyo 天气当 NYC 的返回），带图工具结果还会让图片对应错占位；JSON 结构合法、没有报错或警告，训练数据和 reward/评测都在错误配对上计算。
+  trigger_surface: ms-swift v5 的 OpenAIConverter / normalize_messages，输入含同一 assistant turn 多个并行 tool_calls 且 tool 结果乱序（OpenAI tool_call_id 或 Anthropic tool_use_id）；CPU 可复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: github_issue
+  notes:
+  - 2026-12-19 回访：#10842 已 closed（11:51）；修复/发布未核实，机制判定不变。
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+  updates:
+  - date: '2026-12-19'
+    fields:
+    - original.notes

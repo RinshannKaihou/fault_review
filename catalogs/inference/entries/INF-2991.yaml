@@ -1,0 +1,57 @@
+id: INF-2991
+legacy_ids: []
+slug: vllm_ascend_softmax_batch_invariant_fp16_overflow
+aliases: []
+title: softmax_batch_invariant FP16 大词表溢出输出全零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: softmax_batch_invariant
+  behavior: dtype=None/False时直接以fp16/bf16计算exp/sum；float16归约维超FP16最大值且logits均匀/近均匀时sum_exp溢出+inf，静默返回全0非合法概率分布；空张量致amax抛IndexError。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  detail: softmax_batch_invariant(full zeros (2,70000), fp16) 返回全 0；torch.softmax 对应结果 sum=1.0014；大词表 128256/151936 同样溢出。
+  visibility: 静默错误
+mitigation:
+  detect: 用 fp16 大词表（70000/128256）均匀/近均匀 logits 调用 batch-invariant softmax，与 torch.softmax 比较行和与最大误差；覆盖空张量与 dtype 参数。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27190 （open，上转 FP32 累加；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/27190
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR #27190（open，2026-12-19 窗口内）：vllm_ascend/ops/triton/batch_invariant/softmax.py 的 softmax_batch_invariant 在 dtype 为 None 或 False 时，直接以 float16/bfloat16 计算 torch.exp 与 torch.sum。对于归约维超过 FP16 最大值的 float16 张量（标准 LLM 词表如 Llama-3 128256、DeepSeek 129280、Qwen 151936），均匀或近均匀 logits 下 sum_exp 溢出 +inf，exp_x/sum_exp 静默返回全 0（sum=0.0）而非合法概率分布；空张量（如 shape (2,0)）时 torch.amax 抛 IndexError。修复将 float16/bfloat16 输入上转 float32 做 amax/exp/sum/div 再转回 out_dtype，并处理空张量。验证：修复前 softmax_batch_invariant(torch.zeros((2,70000),dtype=fp16)) 全零、torch.softmax sum=1.0014；修复后 5 个新单测（fp16 2x70000、fp16/bf16 2x128256、half_to_float、显式 fp32/fp64、空张量）通过。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://github.com/vllm-project/vllm-ascend/pull/27190 （open；单测复现修复前全零）
+  behavior: 在 vllm-ascend 的 batch-invariant 模式下对 FP16 大词表 logits 做 softmax（如 Llama-3/Qwen 词表 128k~152k 的近均匀分布）：算子不报错，但返回的概率整行全是 0.0，采样/损失计算随之得到退化结果；换 FP32 或小词表正常，只有检查行和或与 torch.softmax 对比才能发现。
+  trigger_surface: vllm-ascend v0.35/main；FP16/BF16 输入，归约维（词表）>65504；softmax_batch_invariant 在 dtype 未指定或为 False 时
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 输出分布
+        to: 数值结果
+    rewritten:
+    - behavior

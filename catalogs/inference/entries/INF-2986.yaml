@@ -1,0 +1,63 @@
+id: INF-2986
+legacy_ids: []
+slug: add_rms_norm_dynamic_quant_overflow_mode_leak
+aliases: []
+title: AddRmsNormDynamicQuant arch35 溢出模式污染输出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: AddRmsNormDynamicQuant
+  behavior: arch35 SingleRow外层SetOverflowMode<T_Y>(0)作用域过大；量化输出hifloat8/fp8_e4m3fn/fp8_e5m2时，非量化x_out/y4的Cast受饱和影响，NaN或FP16有限溢出被错误改写
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: Ascend950PR 实测：NaN 输入时 x_out/y4 正确率 0.0%（同条件 PERF 分支 100%）；x1=x2=50000 fp16 时 x_out 应为 +inf 却 0.0%，gamma=50000 时 y4 仅 84.36%。
+  visibility: 静默错误
+mitigation:
+  detect: 在 arch35 上跑 AddRmsNormDynamicQuantV1/V2 SingleRow 探针，覆盖 NaN 与 x1=x2=50000 等 FP16 有限溢出输入，比较 x_out/y4 与参考及 PERF 分支。
+  fix: PR https://gitcode.com/cann/ops-nn/merge_requests/21077 （open，已真机复现并修复；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21077
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: TRN-1071
+original:
+  mechanism: cann/ops-nn PR !21077（open，2026-12-19 窗口内）：AddRmsNormDynamicQuant V1/V2 在 arch35（RegBase）的 SingleRow 模板中，外层 SetOverflowMode<T_Y>(0) 作用域过大，将控制寄存器 CTRL[60] 置为饱和模式 0。当量化输出类型为 hifloat8/fp8_e4m3fn/fp8_e5m2 时，非量化残差输出 x_out（AddSingleRow）与 V2 的非量化 RMSNorm 输出 y4（DataCopyY3AndY4）通过 AscendC::Cast(CAST_RINT) 写回 bf16/fp16，该指令遵循 CTRL[60]，因此在外层全程置 0 的影响下，NaN 或有限溢出输入（如 FP16 超 65504）会被错误改写；此外原代码用有符号 int64_t 承接 uint64_t 的 GetOverflowMode 返回值。修复将 SetOverflowMode 收窄到 ComputeDynamicQuant 动态量化子阶段内部，并在 Process() 入口以 uint64_t 保存原始 CTRL[60]。基于 master 65a5b183fd 的 Ascend950PR_9579 实测：NaN 输入下 SingleRow 的 y4/x_out 正确率 0.0%，同条件 PERF 分支 100%；x1=x2=50000、gamma=1 的 fp16 输入 x_out 正确率 0.0%（PERF 对照 100%）；gamma=50000 使 y4 溢出时 y4 正确率 84.36%。PR 同时在 V1/V2 ST 用例表补充有限输入 FP16 溢出回归。
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://gitcode.com/cann/ops-nn/merge_requests/21077 （open；Ascend950PR_9579 复现与回归）
+  behavior: 在 Ascend 950PR 的 arch35 上使用 AddRmsNormDynamicQuant（V1/V2，量化输出为 hifloat8/fp8）处理含 NaN 或 FP16 大值溢出的隐藏态时，算子不报错、量化输出看起来正常，但一并输出的非量化残差 x_out 和 y4 被静默改写：NaN 输入时整片正确率 0%，x1=x2=50000 时本应溢出为 +inf 的 x_out 全部错误；换到 PERF 分支或 int8 量化输出时结果正常。
+  trigger_surface: Ascend 950PR（arch35 RegBase）+ hifloat8/fp8_e4m3fn/fp8_e5m2 量化输出；AddRmsNormDynamicQuant V1/V2 SingleRow 模板；输入含 NaN 或 FP16 有限溢出（如 x1=x2=50000）
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  updates:
+  - date: '2026-12-20'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 量化
+    rewritten:
+    - behavior

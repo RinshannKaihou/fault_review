@@ -1,0 +1,59 @@
+id: INF-2873
+legacy_ids: []
+slug: npu_batch_isend_irecv_zero_stale_data
+aliases: []
+title: batch_isend_irecv 接收全零或旧传输数据
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: torch_npu
+    component: batch_isend_irecv HCCL
+  behavior: 910B3 双卡 HCCL 下 batch_isend_irecv 返回后用 Work.wait/synchronize 仍偶发读到全零或同组上一轮传输值；直接调 HCCL 批量接口或独立 isend/irecv 正常。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 910B3/CANN9.1/torch_npu2.10：一次失败进程中，默认批量传11时接收首元素0、524288/524288元素错；传15/16/18时接收首元素14（上一轮值）、全部524288错；直接HCCL批量传14、独立isend/irecv传17正确。
+  visibility: 静默错误
+mitigation:
+  detect: 双卡跑含 W/A/B 子组的 batch_isend_irecv 循环（连续不同发送值、负数预填接收），Work.wait+sync 后逐元素比较；用直接 backend.batch_isend_irecv 与独立 isend/irecv 作对照。
+  fix: 待定（#6911 open，2026-12-16；默认批量与直接 HCCL 批量不一致，根因未定位）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6911
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-1012
+original:
+  mechanism: Ascend/pytorch issue 6911（open，2026-12-16；单机双卡 Ascend910B3，Ubuntu 22.04 aarch64，CANN 9.1.0，PyTorch 2.10.0+cpu，torch_npu 2.10.0.post4，HCCL 后端）：连续 BF16 张量 [1,256,2048]（每次 1MiB）用 torch.distributed.batch_isend_irecv([op]) 传流水段激活，接收端 Work.wait() 与 torch.npu.synchronize() 之后偶发读到全零或同组之前传输的值，调用正常返回无异常。一次失败进程结果：默认批量传 11 时接收首元素 0、524288/524288 元素错；传 15、16、18 时接收首元素 14（上一轮值）、全部 524288 错；而直接 backend.batch_isend_irecv 传 14 正确、独立 dist.isend/irecv 传 17 正确。同进程反向收发正确；换接收缓冲、加 barrier/设备同步或清理进程 NPU 显存缓存均未稳定消除；不同进程复现程度不同。构造涉及 W 全局组与 A/B 子组，交替 all_reduce 与多轮 P2P。
+  source: GitCode Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6911 （open，2026-12-16，含双卡 groups.py 复现与对照表）
+  behavior: 在 Ascend 910B3 双卡上用 torch.distributed.batch_isend_irecv 做流水线激活收发时，调用方等 Work.wait 和设备同步都正常返回、没有任何异常，但接收端偶发拿到全零或上一轮同一传输组发过的旧数据（一次 1MiB 缓冲区 524288 个元素全错）。用独立 isend/irecv 或直接 HCCL 批量接口反而正确；表现为下游流水段输入悄悄变成旧值或 0，训练/推理结果不可复现。
+  trigger_surface: Ascend910B3 单机双卡 + CANN 9.1.0 + PyTorch 2.10/torch_npu 2.10 + HCCL batch_isend_irecv 传输约 1MiB BF16 连续张量；多次 W/A/B 子组交替
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  updates:
+  - date: '2026-12-17'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

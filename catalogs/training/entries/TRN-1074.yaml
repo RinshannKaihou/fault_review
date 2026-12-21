@@ -1,0 +1,57 @@
+id: TRN-1074
+legacy_ids: []
+slug: opsnn_foreach_nonfinite_unscale_autosync_off_hazards
+aliases: []
+title: ForeachNonFiniteCheckAndUnscale 漏同步
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: NonFiniteCheck foreach 核
+  behavior: CMake 显式 AUTO_SYNC false：FP32/FP16/BF16 缺 S→V 同步，FP16/BF16 缺 PIPE_V 屏障，foundInfGM 标量写后缺 DataCacheCleanAndInvalid。
+effect:
+  objects:
+  - 梯度
+  - 训练信号
+  detail: Ascend 910B3 / CANN 9.1.0，racecheck 在 FP16 复现 S→V WAR 与 V→V RAW；foundInfGM 标量写未刷回时 host 可能读不到 Inf 标志；运行不报错，issue 未给端到端错值实测。
+  visibility: 静默错误
+mitigation:
+  detect: 按 issue 构造 2 核、每核 4 tile 的最小驱动，用 --cce-auto-sync=off --cce-enable-sanitizer 编译并跑 mssanitizer racecheck；三处补齐后 racecheck No error detected 且 synccheck 无新增告警。
+  fix: 待定（issue 给出三处修复建议：两处 HardEvent::S_V、ORIG_DTYPE_SCALED_GRADS!=DT_FLOAT 路径补 PIPE_V 屏障、两处 foundInfGM 写后 DataCacheCleanAndInvalid；未见修复 PR/MR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13338
+  kind: gitcode_issue
+relations: []
+pattern: PAT-TRN-0106
+original:
+  mechanism: 'cann/ops-nn #13338（open，2026-12-20，master 8ead13e）：foreach/foreach_non_finite_check_and_unscale/op_kernel 的 CMakeLists.txt 对 ascend310p / ascend910b / ascend910_93 / kirinx90 / kirin9030 显式配置 AUTO_SYNC false。在 Ascend 910B3（dav-2201）、CANN 9.1.0 上用 bisheng --cce-auto-sync=off --cce-enable-sanitizer -gline-tables-only 编译并用 mssanitizer --tool=racecheck 运行，foreach_non_finite_check_and_unscale_n_d.h 实测三类缺陷：1）L193 float maxValue = workLocal.GetValue(0)（PIPE_S 读）后直接 L199 ReduceMin<float>(workLocal, ...)（PIPE_V 覆写同一 workLocal），L203 minValue=workLocal.GetValue(0) 后下一 tile L189 ReduceMax 复用同一缓冲，两处缺 HardEvent::S_V；2）FP16/BF16（ORIG_DTYPE_SCALED_GRADS != DT_FLOAT）路径中 CastToFloat L242 Cast 与 Compute L189 ReduceMax、Compute L211 Muls 与 CastToOriginalType L252 Cast 之间因 TQue 只同步搬运不插 PIPE_V 屏障，产生 V→V RAW；3）L195/L205 foundInfGM.SetValue(0, 1.0) 后未调 DataCacheCleanAndInvalid<float, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>，标量写回可能未及时落盘；对照同家族 ops-math NonFiniteCheckND 已有刷回。复现驱动为 2 核、每核 4 tile（N=4096, scaledGradsUbSize=4096）。该算子是混合精度训练梯度反缩放与 Inf 检测的标准路径；racecheck 证据明确，但 issue 未给端到端数值错误。'
+  source: https://gitcode.com/cann/ops-nn/issues/13338
+  behavior: 混合精度训练在 Ascend 910B 系列上调用 _foreach_non_finite_check_and_unscale 时，算子配置关闭编译器自动同步：FP16/BF16 梯度反缩放路径存在向量流水写后读竞争与标量同步冒险，foundInf 标志写回还可能停在标量缓存里。训练进程不会报错，racecheck 可稳定抓到 S→V WAR 与 V→V RAW；一旦竞争命中，反缩放后的梯度或 found_inf 标志可能错误，进而让 GradScaler 用错跳过/缩放决策，或者把未正确反缩放的梯度交给优化器。是否实际发生数值错误取决于流水排布，issue 未做端到端实测。
+  trigger_surface: cann/ops-nn foreach_non_finite_check_and_unscale（AUTO_SYNC=false 构建）+ Ascend 910B3 / dav-2201 / CANN 9.1.0 + FP32/FP16/BF16 混合精度反缩放；mssanitizer racecheck
+  discovery: 2026-12-21 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

@@ -1,0 +1,58 @@
+id: INF-2974
+legacy_ids: []
+slug: vllm_silu_mul_token_quant_fp16_overflow_nan
+aliases: []
+title: silu_mul_token_quant FP16 溢出致整行损坏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: silu_mul_token_quant
+  behavior: kernel 把 silu*up 经 .to(fp16) 按 IEEE RNE 舍入，|act|>=65520 溢出 ±inf 而非饱和；单个 outlier 使 amax=inf、scale=inf，整行正常通道 act/inf 变 0。
+effect:
+  objects:
+  - 数值结果
+  detail: 'FP16 MoE token 行任一 channel |silu(gate)*up|>=65520 时整行量化被毁：amax=+inf，scale=+inf，正常通道除 inf 变 0；无报错；PR #75549 在 cast 前 clamp。'
+  visibility: 数值异常
+mitigation:
+  detect: 构造 FP16 gate/up 使 silu(gate)*up>=65520 的单 outlier token 行，检查 per-row FP8 量化 scale 是否 inf、正常通道是否归 0。
+  fix: PR https://github.com/vllm-project/vllm/pull/75549 （open，未核实合入/发布；cast 前对激活 clamp 到 FP16 范围）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75549
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm/model_executor/layers/fused_moe/silu_mul_token_quant.py 的 _silu_mul_token_quant_kernel 在动态 per-row FP8 量化前把 silu*up 经输入 dtype 中转：silu=(gate*sigmoid(gate)).to(dt).to(float32)；act=(silu*up).to(dt).to(float32)。注释称超过 fp16 范围会饱和，但 Triton 的 .to(tl.float16) 采用 IEEE-754 round-to-nearest-even，|act|>=65520.0 时溢出为 ±inf 而非 65504。单个 outlier channel 溢出后整 token 行 amax=+inf、scale=amax/fp8_max=+inf，正常通道 act/inf 变 0，整行损坏。PR #75549 在 cast 前 clamp FP16 silu*up。'
+  source: https://github.com/vllm-project/vllm/pull/75549 （open，2026-12-18）
+  behavior: 在 vLLM 的 FP16 MoE（silu_mul_token_quant）中，只要某 token 行里有一个 channel 的 silu(gate)*up 接近或超过 65520：kernel 不报错，但该 channel 先溢出为 inf，进而把整行 per-row 量化 scale 推成 inf，同一行其他正常 channel 全部被量化成 0，整行输出损坏。
+  trigger_surface: vLLM silu_mul_token_quant（FP16 MoE）；gate/up 为 FP16；任一 channel |silu(gate)*up|>=65520
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 数值异常
+    rewritten:
+    - title
+    uncertain:
+    - behavior

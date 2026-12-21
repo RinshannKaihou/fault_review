@@ -1,0 +1,52 @@
+id: INF-2964
+legacy_ids: []
+slug: vllm_ascend_padded_query_tail_rows_uninitialized
+aliases: []
+title: 注意力 padding 尾行未初始化 NaN 污染隐状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: attention backend 输出缓冲
+  behavior: FlashComm1/SP 把 query padding 到 TP 对齐时，Step5 DSA/FIA/FA/FA3 只写 output[:num_tokens]，new_empty 尾行保留 HBM 旧值（大数/NaN）。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 'Ascend 950PR vLLM 0.34.0/main：nt=5138→5140、TP=4 时，尾行未初始化并流入 gated_scale→o_proj→sp_reduce_scatter→LayerNorm→MoE；PR #27067 在 5 个后端对尾行清零。'
+  visibility: 数值异常
+mitigation:
+  detect: 开 FlashComm1/SP，构造 nt 非 TP 对齐的 Step5 prefill（如 5138→5140），把输出缓冲预填 NaN/哨兵，检查 [num_tokens:query_rows] 是否被写。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27067 （open，未核实合入/发布；5 个后端仅清零 [num_tokens:query_num_tokens]，增 UT）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/26940
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27067
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend（Ascend 950PR/A5，vLLM 0.34.0，releases/v0.34.0 da6293eff 与 main 9b22124e3 均复现）：当 FlashComm1/SP 把 hidden_states/query padding 到 TP 对齐 token 数（query.shape[0] > num_actual_tokens，如 Step-5 prefill nt=5138→nt_pad=5140 或 nt=12914→12916，TP=4）时，attention 层用 q.new_empty/torch.empty_like 分配 (query_rows,num_heads,head_dim) 输出缓冲，但只写有效前缀 output[:num_tokens]，padded 尾行 output[num_tokens:query.shape[0]] 保持未初始化 HBM 内存（大浮点/NaN），随后传播进 gated_scale→o_proj→sp_reduce_scatter→post_attention_layernorm→MoE。受影响路径：Step5 DSA（models/step5/model.py:581 / sparse_attention.py:925-971）、FIA（attention_v1.py:1017-1163，含 chunked prefill split）、FA（fa_v1.py:264）、FA3（flash_attention_v3.py:503、fa3_v1.py:113,152）。PR #27067 在 5 个后端对 [num_tokens:query_num_tokens] 清零。'
+  source: https://github.com/vllm-project/vllm-ascend/issues/26940 （open，2026-12-18）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/27067 （open）
+  behavior: 在 Ascend 950PR 上开 FlashComm1/SP 跑 Step5 prefill，当 padding 后 query 行数大于实际 token 数（如 5138→5140）：服务不报错，但 attention 输出的 padding 尾行保留未初始化 HBM 内容（大数、NaN），经 gated_scale、o_proj、SP reduce-scatter、LayerNorm 和 MoE 一路传播，污染后续层；未 padding 或关 FlashComm1 时不出现。
+  trigger_surface: Ascend 950PR/A5 + vLLM 0.34.0 + vllm-ascend releases/v0.34.0 或 main 9b22124e3；FlashComm1/SP 或 ACLGraph padding 使 query_rows>num_tokens；Step5 DSA / FIA / FA / FA3 attention
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

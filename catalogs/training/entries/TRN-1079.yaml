@@ -1,0 +1,61 @@
+id: TRN-1079
+legacy_ids: []
+slug: opsnn_l2_loss_workspace_clobbers_syncall_kl_div_v2
+aliases: []
+title: kl_div_v2 原始 workspace 覆盖 SyncAll 系统区
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: kl_div_v2 kernel
+  behavior: 传原始 workspace 而非 GetUserWorkspace，多核写 workGM 覆盖 SyncAll 系统区 offset 0；DataCopyParams 长度按 uint16 截断，8 步向量链缺 PIPE_V 屏障。
+effect:
+  objects:
+  - 数值结果
+  - 训练信号
+  detail: 源码指出多核归约 workGM 覆盖 16MiB 系统区、CopyIn/CopyOut 长度大于 65535 字节被截断、SyncAll 后 Core 0 用标量 D-cache 读 workGM 可能陈旧；issue 为源码审计，无上板实测。
+  visibility: 静默错误
+mitigation:
+  detect: 检查 kl_div_v2 是否经 GetUserWorkspace；用哨兵覆盖系统 workspace offset 0、构造 >65536 字节 CopyIn/CopyOut 与 ≥65536 元素输入跑对拍，并跑 racecheck。
+  fix: 待定（issue 给出 GetUserWorkspace、DataCopyExtParams/DataCopyPadExtParams、64 位偏移、补齐 PipeBarrier 与 Fetch/ReleaseEventID、空张量/负 shape 校验；未见修复 PR/MR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-21'
+remarks: 与 l2_loss 同属“原始 workspace 覆盖 SyncAll 系统区”机制（不同仓库：ops-math vs ops-nn）。
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6389
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-1076
+pattern: PAT-TRN-0107
+original:
+  mechanism: 'cann/ops-math #6389（open，2026-12-20，master 6f62196）：experimental/math/kl_div_v2。1）op_host/kl_div_v2_tiling.cpp:198 预留 ws[0]=GetLibApiWorkSpaceSize()+finalCoreNum*sizeof(float)（16MiB 系统区+用户区），但 op_kernel/kl_div_v2.cpp:31/36/41 与 kl_div_v2.h:93/254/257 传原始 workspace 而非 AscendC::GetUserWorkspace(workspace)，多核 DataCopyPad(workGM[GetBlockIdx()], ...) 会覆盖 SyncAll() 系统 workspace offset 0。2）kl_div_v2.h:115/179 的 DataCopyParams{1,(uint16_t)(num*sizeof(T)),0,0} 把 ≥65536 字节长度按 uint16 截断，应用 DataCopyExtParams/DataCopyPadExtParams。3）ComputePointwise L142-155：logTarget_==1 的 Exp/Sub→Mul 与 logTarget_==0 的 Maxs→Log→Sub→Mul→Maxs→Adds→Div→Mul 共 7-8 个 RAW/WAR 依赖链条没有任何 PipeBarrier<PIPE_V>()。4）多核归约在 SyncAll() 后 Core 0 直接 workGM.GetValue(c) 走标量 D-cache 而不经 MTE2/失效缓存，可能读陈旧值；SetFlag/WaitFlag 硬编码 event ID 0。5）totalNum==0 时 tiling 返回 GRAPH_SUCCESS 且 tileDataNum=0，Init 传 0 字节给 InitBuffer、Process 调 Duplicate/ReduceSum 0 长度；totalNum<0 也被当空张量放行。'
+  source: https://gitcode.com/cann/ops-math/issues/6389
+  behavior: 在 NPU 上调用 experimental/math/kl_div_v2 做 KL 散度计算时，多核归约的临时写会从系统 workspace 起始处开始，可能踩坏 AscendC SyncAll 依赖的 16MiB 系统区；CopyIn/CopyOut 在元素字节数超过 65535 时被 uint16 截断，只搬一部分数据；逐元素计算链的向量指令之间缺屏障，且归约后 Core 0 可能从标量缓存读到旧值。进程通常不报错，输出 loss 可能部分错值或跨核不一致，属于潜行的数值错误；issue 未附实际板上复现数据。
+  trigger_surface: cann/ops-math master 6f62196 的 experimental/math/kl_div_v2；多核、字节数≥65536 的输入、空张量或负动态 shape
+  discovery: 2026-12-21 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

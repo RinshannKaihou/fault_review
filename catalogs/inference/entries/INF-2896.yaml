@@ -1,0 +1,48 @@
+id: INF-2896
+legacy_ids: []
+slug: vllm_row_parallel_loader_truncates_oversized
+aliases: []
+title: row_parallel_weight_loader 超宽权重静默截断
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: vllm
+    component: row_parallel loader
+  behavior: shard_size 取目标参数而非 checkpoint 形状，narrow(start_idx, shard_size)；checkpoint 宽于 tp_size*shard_size 时多余行静默丢弃，窄时 IndexError。
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: checkpoint 行数超目标几何（q_proj 扩到 4096 行）时 narrow 成功、启动 health=200 继续服务，日志无警告；VLLM 0.15/2×RTX6000 Ada；过窄报 IndexError。
+  visibility: 静默错误
+mitigation:
+  detect: 不加载完整 checkpoint，直接调 vllm.model_executor.model_loader.weight_utils.row_parallel_weight_loader：目标参数 [1024,64]、TP=2、loaded_weight 提供 4096 行，检查是否报错/告警；再测过窄（如 512 行）对照。
+  fix: 待定（#74846 open，2026-12-16；建议校验 checkpoint 总行数与目标几何一致或至少告警，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/74846
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'vllm-project/vllm issue 74846（open，2026-12-16；vLLM 0.15.0，PyTorch 2.9.1+cu128，2×RTX 6000 Ada）：vllm/model_executor/model_loader/weight_utils.py:1014 的 row_parallel_weight_loader 从目标参数而不是 checkpoint 张量取 shard 大小：shard_size=param.data.shape[shard_dim]；start_idx=tp_rank*shard_size；loaded_weight=loaded_weight.narrow(shard_dim, start_idx, shard_size)。当 checkpoint 张量比 tp_size*shard_size 更宽时，narrow 成功并静默丢弃多余行，无错误无警告，模型正常启动、health=200 并继续服务，使用的是只消耗了一部分权重的模型（例如目标层 q_proj 被扩到 4096 行与 checkpoint 不匹配时启动成功且日志无 warning）；而 checkpoint 比期望更窄时同一代码报 IndexError: start out of range（如 [-1024,1024] 却得 1536）。该 loader 用于 chameleon.py:211、commandr.py:83、baichuan.py:463 等模型，linear.py:81-85 的 merged/QKV loaders 也有同模式。与 #74155（ShardedStateLoader 接受过小 shard）方向相反、不同 loader。'
+  source: GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/74846 （open，2026-12-16，含 CPU 最小复现与日志）
+  behavior: 在 vLLM 上加载行并行切分的模型权重时，如果 checkpoint 对应参数的行数比目标模型多（比如扩了 q_proj 或加载错配的 TP 尺寸），row_parallel_weight_loader 会把多余的行直接 narrow 掉，不报错也不打警告；服务照常启动、health=200、生成看似正常的文本，但模型实际只加载了部分权重。反过来 checkpoint 偏窄会立刻 IndexError，形成一静一响的不对称。
+  trigger_surface: vLLM row_parallel_weight_loader（chameleon/commandr/baichuan 等）+ TP 权重加载 + checkpoint 行数 > tp_size*param_rows；偏窄路径反而抛 IndexError
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

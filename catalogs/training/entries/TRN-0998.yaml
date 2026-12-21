@@ -1,0 +1,56 @@
+id: TRN-0998
+legacy_ids: []
+slug: deepspeed_tiledmlp_chunk_shards_zero_no_reduce
+aliases: []
+title: TiledMLP 分片不足致 ZeRO 漏归约梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: deepspeed
+    component: TiledMLP 梯度就绪标记
+  behavior: TiledMLP.backward 只在 i+1==请求的 shards 时置 ds_grad_is_ready；torch.chunk 返回片数少于 shards 时标记永不置位，ZeRO 不把该梯度放进归约桶。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: 2 rank、每 rank 5 token、shards=4：ZeRO-1/2 两步 SGD 后 TiledMLP 权重偏离普通 DP 4.0e-2（普通路径 0）；单步 ZeRO-2 gate_proj/down_proj 仅与本 rank 局部梯度一致，ZeRO-3 三投影权重不动；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 对比 TiledMLP 与普通 MLP 在 ZeRO-1/2/3 下的跨 rank 梯度：用 token 数不能整除 shards（5 token、shards=4）并检查 ds_grad_is_ready 是否在最后一片置位。
+  fix: 待定（#9321 open，2026-12-16；修复方向为 shards=len(x_shards) 按实际分片数判末片，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: '#8434 已修 SequenceTiledCompute、#9217 已修 TiledFusedLogitsLoss（issue 所述）；同一 torch.chunk 少片问题在 TiledMLP 仍未修。'
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9321
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'DeepSpeed issue #9321（open，2026-12-16，DeepSpeed 0.20.3 / torch 2.15.0+cpu，源码 checkout 6d55c485，双 CPU rank 复现；report 附 AI 辅助复现脚本）。TiledMLP.backward 用 torch.chunk(x, chunks=shards) 把 token 行切成 shards 片，但只在 i+1 == shards 的最后一片设 ds_grad_is_ready=True；torch.chunk 请求片数大于行数时会返回更少片（5 行按 4 分得 2,2,1 三片），循环结束后标记仍 False，DeepSpeed ZeRO 不把这些参数梯度加入归约桶。结果：ZeRO-1/2 在 2 rank、每 rank 5 token、shards=4、两步 SGD 后 TiledMLP 权重与 plain DP 相差 4.0e-2（plain DP 为 0）；单步 ZeRO-2 中 gate_proj 与 rank0 局部梯度差 <2.8e-7、down_proj 与 rank1 局部梯度差 <2.5e-7（未跨 rank 归约），ZeRO-3 的 gate_proj/up_proj/down_proj 权重完全不动（单 rank 也不动）；64 与 5 token、16 shards 的教程式配方中 rank1 只有 5 片，ZeRO-1/2 归约桶大小变为 112 vs 16 元素。issue 指出 #8434 修了 SequenceTiledCompute、#9217 修了 TiledFusedLogitsLoss，但 TiledMLP 未修；建议按实际 len(x_shards) 判末片。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9321 （open，2026-12-16）
+  behavior: 用 DeepSpeed ZeRO-1/2/3 训练 TiledMLP 模型时，只要每个 batch 的 token 行数不能均匀切成设定的 shards（例如 5 token、shards=4，torch.chunk 只返回 3 片），TiledMLP 的权重梯度不会被放进 ZeRO 归约桶：多 rank 训练时 gate_proj/down_proj 只含本 rank 局部梯度（与 plain DP 两步后偏 4.0e-2），ZeRO-3 下三个投影权重甚至完全不动；训练不报错、loss 照常下降，只有对比普通 MLP/单卡权重或检查跨 rank 梯度才发现。
+  trigger_surface: DeepSpeed TiledMLP + ZeRO-1/2/3；token 行数不能整除 shards（如 5 行分 4 片）或不同 rank 长度不均；DeepSpeed 0.20.3 / torch 2.15 CPU 复现。
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 优化器
+        to: 并行切分

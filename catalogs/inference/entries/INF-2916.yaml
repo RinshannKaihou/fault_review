@@ -1,0 +1,51 @@
+id: INF-2916
+legacy_ids: []
+slug: vllm_fp8_reciprocal_scale_subnormal_overflow
+aliases: []
+title: FP8 倒数缩放对次正规 scale 溢出致 NaN/+448
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: fp8 common.cuh
+  behavior: fp8_reciprocal_scale 只判断 scale==0；0<|scale|<FLT_MIN 时 1.0f/scale 溢出 ±inf，0*inf=NaN，标量路径经 fminf/fmaxf 静默饱和成 +448.0f。
+effect:
+  objects:
+  - 数值结果
+  detail: w8a8 FP8 量化静态 scale 为次正规值时，零元素在 VLLM_FP8_CVT_X2 路径输出 FP8 NaN，标量 fallback 输出 +448 而不是 0；无异常，下游矩阵乘结果/输出分布异常。
+  visibility: 数值异常
+mitigation:
+  detect: 待定
+  fix: 'PR #75368 [https://github.com/vllm-project/vllm/pull/75368]（open，未核实合入与发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/75365
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/pull/75368
+  kind: github_pr
+relations: []
+original:
+  mechanism: vLLM main 52ba6222 的 csrc/quantization/w8a8/fp8/common.cuh fp8_reciprocal_scale(scale) 仅对 scale==0.0f 做保护；任意 FP32 次正规 scale（0<|scale|<FLT_MIN）使 1.0f/scale 溢出为 ±inf，于是零输入算 0*inf=NaN：VLLM_FP8_CVT_X2 路径的 scaled_fp8_conversion_vec 直接产出 FP8 E4M3FN NaN（0x7f），标量 scaled_fp8_conversion 走 fminf/fmaxf 回退把 NaN 静默变成饱和值 +448.0f（0x7e）。未钳位的 static-scale 调用点包括 scaled_fp8_quant_kernel_strided_group_shape、scaled_fp8_quant_kernel_strided_dynamic 与 merge_attn_states.cu。报告含 sm_70 独立 CUDA 复现。
+  source: https://github.com/vllm-project/vllm/issues/75365 https://github.com/vllm-project/vllm/pull/75368
+  behavior: 在 V100/CUDA 12.6（sm_70）上运行 vLLM w8a8 FP8 量化内核：当静态 scale 是 FP32 次正规数时，输入张量里的 0.0 元素在向量路径被量化成 FP8 NaN，在标量 fallback 路径被静默量化成 +448.0 而不是 0。算子不报错；后续 FP8 矩阵乘会因 NaN 产生整片 NaN，或因 +448 出现极端输出，量化模型精度静默崩溃。
+  trigger_surface: vLLM main 52ba6222，w8a8 FP8 scaled quant，FP32 scale 为次正规数（0<|scale|<FLT_MIN）
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

@@ -1,0 +1,61 @@
+id: TRN-1049
+legacy_ids: []
+slug: trl_gemma3_token_type_ids_bos_shift
+aliases: []
+title: TRL Gemma3 图片 prompt 的 token_type_ids 错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 分词/模板
+    stack: trl
+    component: Gemma3 processor 分词
+  behavior: 图片 prompt 的 prompts_text 已含 <bos>，processor 再次分词未加 add_special_tokens=False，token_type_ids 比 input_ids 多一个 BOS 并整体后移一位
+effect:
+  objects:
+  - 输入编码
+  - 训练信号
+  detail: Gemma3 评分 pass：input_ids (2,287)、token_type_ids (2,288)；每行首图 token 被标文本、末图后 token 被标图，补全 logprob 平均偏 0.03 nats（最大 0.13），无异常
+  visibility: 静默错误
+mitigation:
+  detect: 用 forward_pre_hook 在 scoring pass 比对 token_type_ids[:, :len(input_ids)] 与 input_ids==image_token_id，断言形状一致且 mismatch=0
+  fix: issue 2026-12-20 closed completed（维护者指派报告者修复，未记录关联 PR/commit；发布状态未核实）；修复规则仍为 add_special_tokens 仅在渲染文本不以 BOS 开头时开启
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/9113
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'huggingface/trl #9113（open，2026-12-18）：image prompts 下 GRPOTrainer/RLOOTrainer/DistillationTrainer 先按 chat template 渲染 prompts_text，再在评分阶段把该文本交给 processor（grpo_trainer.py:2861、rloo_trainer.py:1737、distillation_trainer.py:2043）。Gemma3 模板本身已产出 <bos>，这次调用又会补一个 BOS（#4153 丢掉了 add_special_tokens=False），导致 token_type_ids 比 prompt_ids 多一个 token 并整体偏移一位。最小复现 trl-internal-testing/tiny-Gemma3ForConditionalGeneration、GRPOConfig max_steps=1 use_cpu=True：scoring pass 的 input_ids (2,287) 而 token_type_ids (2,288)，若截到 input_ids 长度则每行 4 个位置不一致——首个图像 token 被标为文本、末图像 token 之后的一个 token 被标为图像。Gemma3 依赖 token_type_ids 为每个图像构造双向注意力块，评分 pass 用错一个 token 的块，生成却用正确块；tiny 模型 completion 的 per-token logprob 平均偏 0.03 nats、最大 0.13，没有报错。issue 检查 25 个 tiny VLM checkpoint，当前二次分词对 Gemma3/Idefics3/Muse Glimmer 会不同，其中仅 Gemma3 返回 per-token 字段；建议统一规则 add_special_tokens=bos_token is None or not prompts_text[0].startswith(bos_token)。'
+  source: https://github.com/huggingface/trl/issues/9113
+  behavior: 用 TRL 的 GRPO/RLOO/Distillation 在 Gemma3 多模态数据上训练时，scoring pass 里 token_type_ids 因重复 BOS 比 input_ids 长一位并错位：每行的第一个图像 token 被当成文本、最后一个图像 token 之后的 token 被当成图像，图像的因果/双向注意力块随之错位；训练不会报错，但评分 logprob 相对真实前向平均偏 0.03 nats（最大 0.13），打分与压缩梯度都建立在错位的图上。
+  trigger_surface: TRL main 726b6fdc（TRL 1.21.0.dev0）+ Gemma3 多模态模型（含 vision）+ GRPO/RLOO/Distillation 图片 prompt 评分 pass；transformers 5.27.1
+  discovery: 2026-12-19 每日扫描
+  notes:
+  - 2026-12-21 回访：issue 于 2026-12-20T06:49Z 由维护者 albertvillanova 关闭为 completed（2026-12-18 指派给报告者，要求同步修 GRPO/RLOO/Distillation 并补无 BOS 模板用例）；events 未记录关联 PR/commit，发布状态未核实。
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - original.notes
+  - date: '2026-12-21'
+    fields:
+    - mitigation.fix

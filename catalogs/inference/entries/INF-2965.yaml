@@ -1,0 +1,54 @@
+id: INF-2965
+legacy_ids: []
+slug: vllm_ascend_token_combine_inactive_rows_uninitialized
+aliases: []
+title: MC2 token_combine 非活跃行未初始化 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: vllm-ascend
+    component: TokenDispatcherWithMC2
+  behavior: global_bs==0 且传 x_active_mask 时 CANN npu_moe_distribute_combine_v2 跳过 mask=0 行不写，token_combine 直接返回未清零缓冲，非活跃行残留旧 HBM 位型。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: Ascend 950PR DP2×TP2 EP4 MC2 global_bs=0：空闲 DP rank mc2_mask=False 时 routed_out 读出 1.7e38/3.2e38/NaN，流入 shared expert/finalize/后续层；两种 multistream 均复现。
+  visibility: 数值异常
+mitigation:
+  detect: DP 空闲 rank 触发 mc2_mask==False 的 dummy step，检查 routed_out 中 mask=0 行是否为 0；用预填 NaN/Inf 的 combine 输出可强化。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/26947 （open，未核实合入/发布；masked_fill_ 清零 inactive rows，支持 bool/int 掩码）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/26941
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/26947
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend vllm_ascend/ops/fused_moe/token_dispatcher.py:360-366 的 TokenDispatcherWithMC2.token_combine（Ascend 950PR/A5，DP=2 TP=2 EP=4，MC2，global_bs==0 且传 x_active_mask/combine_metadata.mc2_mask）：torch_npu.npu_moe_distribute_combine_v2 在 x_active_mask == 0 的行（idle DP dummy-batch 或 padding 行）跳过写操作，而调用方未零初始化输出缓冲，这些行保留陈旧 HBM 位型——实测解码为 BF16 1.7e+38、3.2e+38 和 NaN，直接作为 routed_out 返回并流入 shared-expert 加法、finalize 和后续层。multistream_overlap_shared_expert=True/False 均复现。PR #26947 在 combine 返回后按 mask 对 inactive 行 masked_fill_ 清零（避免乘 0 无法清 NaN 位型）。'
+  source: https://github.com/vllm-project/vllm-ascend/issues/26941 （open，2026-12-18，含 A5 现场复现）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/26947 （open）
+  behavior: 在 Ascend 950PR 上用 DP2×TP2 EP4 的 MC2 MoE token dispatcher：一个 DP rank 走真实 decode step、另一个走 idle dummy step（mc2_mask=False）时，空闲 rank 的 routed_out 非活跃行不是 0，而是读出 1.7e38、3.2e38 或 NaN 等垃圾值，无报错并继续流入 shared expert/finalize/后续层；非空闲 step 或未传 x_active_mask 时没有该现象。
+  trigger_surface: Ascend 950PR/A5 + vllm-ascend main 9b22124e3 / releases v0.34.0；TokenDispatcherWithMC2；global_bs==0 且传入 x_active_mask；空闲 DP dummy step（mask 全 0）
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 隐状态
+        to: 数值结果

@@ -1,0 +1,51 @@
+id: TRN-1047
+legacy_ids: []
+slug: msswift_qwen4moe_pt_template_wrapper
+aliases: []
+title: ms-swift Qwen4Moe 预训练注入 20 token 包装
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 分词/模板
+    stack: ms-swift
+    component: Qwen4MoeTemplate 预训练编码
+  behavior: Qwen4MoeTemplate 编码不检查 use_chat_template 与 add_non_thinking_prefix，megatron pt 也强制加 system/think/im_end 包装
+effect:
+  objects:
+  - 输入编码
+  - 训练样本流
+  detail: megatron pt 每个 CPT 块 +20 token；离线 packed max_length=2048 且 truncation_strategy=delete 时 2029..2048 token 块静默溢出被丢弃（19.17%），连续 10 次取不到样本即 ValueError。
+  visibility: 静默错误
+mitigation:
+  detect: use_chat_template=False 编码单 token 原文断言 delta=0；检查输出是否含 <|im_start|>system/<think>；统计 packing 溢出丢弃率
+  fix: 待定（issue 建议 use_chat_template=False 时回退原始 token 编码或暴露 --add_eos；已验证规避 --template dummy（delta=1）或逐样本 add_eos:false（delta=0）；未见 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10847
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'modelscope/ms-swift #10847（open，2026-12-18）：megatron pt 下 PretrainArguments 强制 use_chat_template=False（swift/megatron/arguments/pretrain_args.py:8），Template.__init__ 调 to_generate_template_meta 把 default_enable_thinking 从 None 重置为 False（swift/template/base.py:119-120、template_meta.py:52,59-68），但 Qwen4MoeTemplate 重写 _swift_prepare_inputs/_swift_encode 时完全不检查 self.use_chat_template 或 self.add_non_thinking_prefix。_resolve_effort 在 enable_thinking=False 时返回 ''off''（qwen4_moe.py:84-93）；_system_turns 无条件前置完整 system 轮 ''<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n''（:327-341）；_assistant_parts 无条件把原文包成 ''<|im_start|>assistant\n<think></think>'' 并追加 ''<|im_end|>\n''（:237,268,274-275）；add_non_thinking_prefix 只在 base.py:1533-1535 且 use_chat_template=True 时检查，故 --no_add_non_thinking_prefix 对此模板无效。CPU 复现：Qwen4-35B-A3B tokenizer 对原文 ''hello''（[14556]）在 add_prefix=True/False 下都得 21 个 id（delta=20）。影响：每个 CPT 块 +20 token，离线 packed max_length=2048 且 truncation_strategy=delete 时 2029..2048 token 的块静默溢出被丢弃（293,818 块中 19.17%），n_try_fetch=10 连续取不到即 ValueError: Failed to retrieve the dataset。已验证规避 --template dummy 或 add_eos:false；未见修复 PR。'
+  source: https://github.com/modelscope/ms-swift/issues/10847
+  behavior: 用 ms-swift megatron pt 在 Qwen4-MoE 上做继续预训练时，即使 PretrainArguments 已把 use_chat_template 设为 False，每个原始训练文档仍被静默加上约 20 个 chat/reasoning 控制 token（system 说 'Reasoning effort is set to off.'、assistant 外壳和 <think></think>）；编码长度整体变大，2048 长度 packing 下约 19% 临界块被丢弃，最后可能以数据集取不到样本报错，而 loss/日志里看不出样本被加壳。
+  trigger_surface: ms-swift megatron pt + Qwen4MoeTemplate（Qwen4-35B-A3B）；use_chat_template=False 的 CPT 数据路径；--no_add_non_thinking_prefix 无效
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

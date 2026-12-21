@@ -1,0 +1,49 @@
+id: TRN-1062
+legacy_ids: []
+slug: megatron_dsa_online_softmax_masked_tile_nan
+aliases: []
+title: Megatron DSA 在线 softmax 全掩码首块 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: megatron-lm
+    component: DSA 在线 softmax kernel
+  behavior: 在线 softmax 以 running_max=-inf 起步且不守卫全掩码块：首块 topk_indices 全为未来 token 时 exp(-inf-(-inf)) 变 NaN 并永久污染 running_sum。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 当 topk_indices 的前 BLOCK_K 块全被因果掩码（选中 token 全在未来）而后续块有有效键时，该 query 的 attention 输出整行为 NaN 且不抛异常；后续块再有效也无法恢复。
+  visibility: 数值异常
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，2026-12-19；建议 running_max==-inf 时 old_scale=0 并对 block_probs 按 valid 置零；未见修复 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10880
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'NVIDIA/Megatron-LM #10880（open，2026-12-19，main 44d5c0cb16c90ad9b072954874f6c9a291827e40）：megatron/core/transformer/experimental_attention_variant/dsa_min_memory_triton.py 的 _dsa_sparse_attention_forward_kernel（L1109-L1142）初始化 running_max=-inf、running_sum=0，对 topk_indices 分块做 online softmax 时没有 running_max==-inf / new_max==-inf 守卫。topk_indices 不保证按序列位置排序，首块 BLOCK_K 选中索引全为未来 token 时 valid 全 False，scores 全 -inf，block_max=-inf，new_max=-inf，old_scale=exp(-inf-(-inf))=NaN，block_probs=exp(-inf-(-inf))=NaN，running_sum 永久变 NaN。报告者在 Tesla V100-PCIE-32GB（sm_70，CUDA 12.6.85）用等价 CUDA 最小程序复现：修前 buggy_rsum=nan，修后 fixed_rsum=1.000000；issue 建议用 tl.where(running_max == -inf, 0.0, tl.exp(running_max - new_max)) 并把无效位置 block_probs 置 0。'
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10880
+  behavior: 训练/前向使用 Megatron 的 DSA min-memory Triton 稀疏注意力时，如果某个 query 的 topk_indices 首块恰好全是未来 token（因果掩码全挡）而后面块还有有效键，这个 query 的注意力输出会变成整行 NaN，后续有效块也救不回来；没有报错，NaN 会继续污染 residual/LayerNorm 和 loss。只有检查输出或对拍才能发现，换一块排序不同的索引集合就可能不复现。
+  trigger_surface: Megatron-LM main 44d5c0cb16c9；dsa_min_memory_triton.py _dsa_sparse_attention_forward_kernel；topk_indices 未按序列位置排序且首个 BLOCK_K 块全为未来 token、后续块含有效因果键。报告复现硬件 Tesla V100-PCIE-32GB (sm_70) + CUDA 12.6.85。
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

@@ -1,0 +1,50 @@
+id: INF-3008
+legacy_ids: []
+slug: sglang_phi3_longrope_threshold_off_by_one
+aliases: []
+title: Phi3 LongRoPE 长表切换阈值差一
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: sglang
+    component: Phi3 LongRoPE Rotation
+  behavior: forward 用 positions>k 判长表，但短表覆盖 0..k-1；长度 k+1（位置 k）时不切换，位置 k 读 long 表 position 0。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 序列长度 k+1 或 decode 位于位置 k 时，位置 0..k-1 读短表，位置 k 索引 long_short 第 k 行，该行是 long_cos_sin_cache[0]（位置 0 而非 k），RoPE 旋转相位全错；修复前 k 边界测试与 CUDA 版本 256/288 元素不匹配。
+  visibility: 静默错误
+mitigation:
+  detect: 对 Phi3 模型构造长度 k-1、k、k+1 的位置序列，比较 long_short_cos_sin_cache 选中的 cos/sin 与参考；覆盖 CPU/CUDA。
+  fix: PR https://github.com/sgl-project/sglang/pull/59674 （open；> 改 >=；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59674
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sglang PR #59674（open，2026-12-19 窗口内）：python/sglang/srt/layers/rotary_embedding/rope_variant.py 的 Phi3LongRoPEScaledRotaryEmbedding 将 short_cos_sin_cache（长度 k=original_max_position_embeddings，索引 0..k-1）与 long_cos_sin_cache（长度 max_position_embeddings，索引 k..）拼成 long_short_cos_sin_cache，但 forward 里判断长提示偏移用 torch.any(positions > k) 而非 >= k。当序列长度为 k+1（0-based 位置 0..k）或 decode 步位于位置 k 时，positions > k 为 False，long_prompt_offset 保持 0：位置 0..k-1 从 short 表读，位置 k 索引 long_short 的第 k 行，而该行是 long_cos_sin_cache[0]（位置 0 而非位置 k），RoPE 旋转相位全错。修复改为 positions >= k。验证：新增 test_phi3_longrope.py 覆盖 k-1/k/>k 边界，修复前 test_long_boundary_at_k_uses_long_table 与 CUDA 版本 256/288 元素不匹配，修复后 4 passed（H20，PyTorch 2.15）。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/sgl-project/sglang/pull/59674 （open；新增 test_phi3_longrope.py）
+  behavior: 在 SGLang 上运行 Phi-3 LongRoPE 模型，当输入长度刚好超过 original_max_position_embeddings（位置到 k 边界，长度 k+1）或在第 k 个位置继续 decode 时，算子不报错，但使用了短 RoPE 表且位置 k 套用了 long 表 position 0 的 cos/sin，注意力旋转相位错误、输出偏离参考；比 k 短或明显超过 k 的序列正常，只有边界长度出问题。
+  trigger_surface: SGLang Phi3LongRoPEScaledRotaryEmbedding（rope_variant.py）；序列长度 k+1（位置 0..k）或 decode 位于 position k；k=original_max_position_embeddings
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

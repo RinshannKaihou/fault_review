@@ -1,0 +1,65 @@
+id: INF-2928
+legacy_ids: []
+slug: cann_moe_finalize_routing_v2_drop_k1_when_skip_null
+aliases: []
+title: MoeFinalizeRoutingV2 省略输入丢 k=1
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: moe_finalize_routing_v2
+  behavior: BF16 CutH K=4 且 x1/x2Optional=nullptr 时，!initFlag_ 分支写出 k=0 后仅计算 k=1 中间量即置 initFlag_=true，漏掉 k=1 结果累加/缩放写出。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: Ascend 910B4+CANN9.3.0，H=10240/K=4/dropPadMode 0 或 2/x1Optional=nullptr、expandedX=[1,2,3,4] 时整行 10240/10240 输出 8.0（应 10.0）；显式全 0 x1 对照正常。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10007
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-1029
+original:
+  mechanism: cann/ops-transformer 的 aclnnMoeFinalizeRoutingV2（MoeFinalizeRoutingV2）在 Ascend 910B4/arch22、CANN 9.3.0 上正式支持 BF16 2D (NUM_ROWS*K,H)、dropPadMode∈{0,2}，且接口允许 x1Optional/x2Optional 为 nullptr。kernel moe_finalize_routing_v2_bf16_cuth_k4.h 中，当 skip1IsNull==1 && skip2IsNull==1（省略 x1/x2）时将 initFlag_ 置 false；在 !initFlag_ 分支里先对专家 k=0 做 Muls（write 到输出），再对专家 k=1 做 Muls 到另一个寄存器（expandedPermutedRowsCastUb1），随后立即置 initFlag_=true 并离开 if/else，漏掉了把 k=1 结果累加/缩放写出的后续步骤。实机：H=10240、K=4、dropPadMode=2、x1=nullptr、expandedX=[1,2,3,4]、scales=1，两段返回 0，输出 10240/10240 全为 8.0（应 10.0）；dropPadMode=0 同样 8.0；显式传全 0 x1 的对照 10.0 正确，且 H=128（非 CutH 模板）也正确。
+  source: https://gitcode.com/cann/ops-transformer/issues/10007
+  behavior: 在 Ascend 910B（CANN 9.3.0）上调用 aclnnMoeFinalizeRoutingV2 做 MoE 收尾：当 H 较大（如 10240）进入 BF16 CutH K=4 模板、dropPadMode=0 或 2，并且按文档省略可选输入 x1Optional/x2Optional（传 nullptr）时，接口正常返回、无报错，但整行输出固定为 8.0（理论应为 10.0，差了专家 k=1 的 2.0 贡献）；显式传入全零 x1 时输出正常。MoE 每层因此静默少算一个专家的加权结果。
+  trigger_surface: Ascend 910B4/arch22，CANN 9.3.0，aclnnMoeFinalizeRoutingV2 BF16 CutH K=4，x1/x2 Optional=nullptr
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: MoE路由
+        to: 算子/内核
+    rewritten:
+    - behavior
+    uncertain:
+    - detail

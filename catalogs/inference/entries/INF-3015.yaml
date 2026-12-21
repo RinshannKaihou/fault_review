@@ -1,0 +1,56 @@
+id: INF-3015
+legacy_ids: []
+slug: ops_math_log_add_exp_missing_barriers
+aliases: []
+title: log_add_exp 缺同步屏障与空闲核防护
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: log_add_exp kernel/tiling
+  behavior: 通用广播与FP32特值修正缺S→V/V→S/S→MTE3屏障，向量链缺PIPE_V；空闲核当blockFactor*GetBlockIdx()>=totalLength仍传<=0长度；tiling未校验rank>8、非正维、int64溢出。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: log_add_exp走通用标量广播、FP32 inf+nan特值修正、多tile或空闲核时可不报错但可能返回错值/NaN；rank>8输入在kernel偏移计算时越界读stride数组，空张量在tiling阶段整数除零崩溃。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 FP32 inf+nan、标量广播、空闲核、多 tile 与 rank>8/空维输入，与 torch 逐元素比对并开启 racecheck。
+  fix: PR https://gitcode.com/cann/ops-math/merge_requests/9731 （open，补屏障、空闲核防护与 tiling 校验；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6384
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-math/merge_requests/9731
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'cann/ops-math issue #6384（open，2026-12-20）基于 master 6f62196 源码审计 experimental/math/log_add_exp：CopyIn 通用广播路径用 PIPE_S SetValue 写 xLocal/yLocal 后经 inputQueue 的 EnQue/DeQue（只同步 MTE2→V，不同步 S→V）进入 Compute，缺 S→V 竞争屏障；FP32 Compute 在 Add(PIPE_V) 后立刻用 PIPE_S 读 tmp2/outLocal 并 SetValue 写回，再 EnQue(outputQueue)（只同步 V→MTE3，不同步 S→MTE3），缺 V→S 与 S→MTE3 屏障；FP32 与 FP16/BF16 多条依赖向量链（Max/Sub/Abs/Muls/Exp/Adds/Ln/Add、Cast/Compare/Select 等）之间无 PipeBarrier<PIPE_V>()。空闲核当 blockFactor*GetBlockIdx()>=totalLength 时 remainderLength<=0、blockLength_<=0 仍传给 SetGlobalBuffer。Host tiling 未拒绝 maxDim>8（xStrides/yStrides/outStrides 只存 8 个却写 tiling->dimNum=maxDim，kernel ComputeOffset 越界读），也未校验非正维度与 totalLength*=outShape[i] 的 int64 溢出（空张量 totalLength=0/blockFactor=0 导致 CeilDiv 除零）。PR #9731 补 PIPE_ALL/PIPE_V 屏障、空闲核早退、rank/维度/溢出校验及 FP32 特值/广播/空闲核 ICPU 回归。'
+  source: 2026-12-20 每日扫描（NPU 共享批次 batch-20261220T230022920045-jgmh8u9o）。https://gitcode.com/cann/ops-math/issues/6384 （open）；修复 PR https://gitcode.com/cann/ops-math/merge_requests/9731 （open）
+  behavior: 在 CANN ops-math 上调用 experimental/math/log_add_exp 时，若走通用标量广播、FP32 inf+nan 特值修正、多 tile 或存在空闲核，算子不报错但可能返回错误数值或 NaN；rank>8 的输入会在 kernel 偏移计算时越界读取 stride 数组，空张量会在 tiling 阶段整数除零崩溃。单看输出无法与正确实现区分，需要与 torch 逐元素比对或 racecheck 才能暴露。
+  trigger_surface: cann/ops-math master 6f62196；experimental/math/log_add_exp；FP32/FP16/BF16 通用广播、多 tile、空闲核、rank>8 或空张量
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail

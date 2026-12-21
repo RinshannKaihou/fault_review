@@ -1,0 +1,52 @@
+id: TRN-1026
+legacy_ids: []
+slug: hcomm_hccl_group_end_swallow_error_skip_ops
+aliases: []
+title: HcclGroupEnd 吞错且后续算子未执行
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: cann
+    component: hcomm HcclGroupEnd
+  behavior: groupLaunch 忽略 asyncJobLaunch 与 doLaunches 返回值且硬编码返回；HcclLegacyGroupEnd 等多处丢弃错误码返回 HCCL_SUCCESS。
+effect:
+  objects:
+  - 数值结果
+  - 指标/日志
+  detail: 双进程 910B：组内 BFP16+PROD 返回 start/enq/end=0 且 HcclGetCommAsyncError asyncErr=0；同 group 首算子失败后合法 AllReduce 16/16 输出保持 -777.0 哨兵（对照组全为 10.0）；错误完全不可见。
+  visibility: 静默错误
+mitigation:
+  detect: 在 group 内提交一个非法算子（如 BFP16+PROD 的 AllReduce）后再提交合法 AllReduce，检查返回码、asyncErr 与输出是否更新；对比非组独立调用应报 HCCL_E_NOT_SUPPORT。
+  fix: 待定（#1730 open，2026-12-17，已定位 hccl_group.cc groupLaunch/HcclLegacyGroupEnd 多处丢弃 CHK_RET；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/hcomm/issues/1730
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/hcomm 的 HcclGroupStart/HcclGroupEnd 组调用路径：hccl_group.cc L282-L302 的 groupLaunch() 忽略 asyncJobLaunch() 与 doLaunches(comm) 的返回值且硬编码返回；HcclLegacyGroupEnd() 等多处直接丢弃错误码返回 HCCL_SUCCESS。issue 在 910B 双进程实测：组内 BFP16+PROD 的 AllReduce 本应报 HCCL_E_NOT_SUPPORT(5)，但 startRet/enqRet/endRet 均为 0，随后 HcclGetCommAsyncError 也返回 asyncErr=0，同步与异步错误查询都看不到失败；若同一 group 内先放一个失败算子再放合法 AllReduce（输入 3.0+7.0，应 10.0），合法算子 16/16 输出保持哨兵 -777.0（对照组独立/合法组内均 16/16=10.0），即组出错后后续合法算子没执行。源码 9.3.0 与 master 两个文件 blob 一致。
+  source: https://gitcode.com/cann/hcomm/issues/1730（open，2026-12-17）
+  behavior: 在 Ascend 训练中通过 HcclGroupStart/End 批量提交集合通信时，如果组内某个算子参数非法/不支持，HcclGroupEnd 和异步错误查询都返回成功，调用方以为通信已完成；但实际上组里后续合法算子也没生效，相关通信张量保持调度前的旧值（如哨兵 -777）。没有异常、没有错误码，训练继续用错误/陈旧数据。
+  trigger_surface: cann/hcomm 9.3.0/master，HcclGroupStart/HcclGroupEnd 组调用，组内任一算子失败（如 BFP16+PROD AllReduce）；910B 双进程可复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

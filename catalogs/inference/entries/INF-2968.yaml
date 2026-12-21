@@ -1,0 +1,58 @@
+id: INF-2968
+legacy_ids: []
+slug: flashinfer_layernorm_diff_of_squares_negative_var
+aliases: []
+title: LayerNorm 单遍方差抵消负值致整行 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: flashinfer
+    component: single-pass LayerNorm
+  behavior: norm.cuh 单遍 LayerNorm 用 E[x^2]-E[x]^2 算方差，float32 累加与 FMA 收合在大均值小方差时抵消为负，rsqrtf(负数) 得 NaN。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 'finite 常数输入 x=[10000.1]*8, eps=1e-5 时 variance=-19.73（数学应 0），rsqrtf 返回 NaN 污染整行；两遍路径为正确非负值；PR #11031 在 rsqrtf 前 fmaxf(var,0)。'
+  visibility: 数值异常
+mitigation:
+  detect: 用大均值小方差（如 [10000.1]*8）做单遍 LayerNorm，检查 variance 是否为负及输出是否 NaN；同时跑两遍路径对照。
+  fix: 'PR https://github.com/flashinfer-ai/flashinfer/pull/11031 （open，未核实合入/发布；rsqrtf 前 fmaxf(var,0) 钳位，修复 #11029）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-18'
+remarks: 与 INF-2441（GroupNormSiluQuant rstd 整块 NaN）共享 E[x²]−E[x]² 灾难性抵消为负后 rsqrt NaN 的机制；本条是 FlashInfer CUDA 单遍 LayerNorm。
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/pull/11031
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-2441
+pattern: PAT-INF-0254
+original:
+  mechanism: 'flashinfer include/flashinfer/norm.cuh 的单遍 LayerNorm（USE_DIFF_OF_SQUARES 路径）用 E[x^2]-E[x]^2 计算方差，在 float32 累加与 nvcc 默认 FMA 收合下，大均值小方差输入会灾难性抵消成负数：例如 finite 常数向量 x=[10000.1]*8、eps=1e-5 得到 variance=-19.73，随后 rsqrtf(variance+eps) 返回 NaN，污染整行输出。两遍路径正确给出非负方差。PR #11031（open，修复 #11029）在 rsqrtf 前用 fmaxf(variance,0) 钳位，与 norm.cuh 其他 fmaxf 约定一致。'
+  source: 'https://github.com/flashinfer-ai/flashinfer/pull/11031 （open，2026-12-18，修复 #11029）'
+  behavior: 在 NVIDIA GPU 上用 flashinfer 的单遍 LayerNorm 处理数值很大但方差很小的输入（如常数 10000.1 的 8 元素行、eps=1e-5）：算子不报错，但整行归一化输出变成 NaN；同样的输入走两遍 LayerNorm 路径正常，方差被钳位后恢复有限值。
+  trigger_surface: flashinfer include/flashinfer/norm.cuh 单遍（USE_DIFF_OF_SQUARES）LayerNorm；NVIDIA GPU + float32 累加；大均值小方差/近常数行
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  updates:
+  - date: '2026-12-19'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

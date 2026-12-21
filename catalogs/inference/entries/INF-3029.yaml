@@ -1,0 +1,56 @@
+id: INF-3029
+legacy_ids: []
+slug: sglang_triton_dcp_prefix_extend_kv_head_shrink
+aliases: []
+title: Triton DCP 前缀扩展只读部分 KV 头
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sglang
+    component: TritonAttnBackend
+  behavior: 当前 chunk 把 k/v 覆盖成 rank 本地切片，前缀 pass 用 k[:0]/v[:0] 构造 empty_k/empty_v 时沿用缩小后的头数，extend_attention_fwd 的 kv_group_num 被放大。
+effect:
+  objects:
+  - 数值结果
+  - KV状态
+  - 输出内容
+  detail: SGLang DCP>1 且 layer.tp_k_head_num>1（如 Qwen3.5-0.8B TP2/DCP2）做多 chunk prefill 或前缀命中时，后续 query 头只关注缓存 KV 的一个子集（所有头读 KV head 0），输出静默错误。
+  visibility: 静默错误
+mitigation:
+  detect: DCP>1、tp_k_head_num>1 的模型做多 chunk prefill/前缀命中，比较 Triton DCP 输出与参考，检查 prefix pass 的 empty_k/empty_v 头数与 kv_group_num。
+  fix: PR https://github.com/sgl-project/sglang/pull/59890 （open，当前 chunk 用独立 k_local/v_local，前缀保留全头数；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59890
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sglang PR #59890（open，2026-12-20）：TritonAttnBackend._forward_extend_dcp 在启用 decode context parallelism（DCP）且 layer.tp_k_head_num>1（每 rank 持有多个复制 KV head，如 Qwen3.5-0.8B 2 KV heads + --tp-size 2 --dcp-size 2）时，current-chunk 路径把 k、v 重新绑定为 rank 本地切片 k[:, kv_head_start:kv_head_end]、v[:, kv_head_start:kv_head_end]。同一方法稍后的 prefix pass（skip_extend=True，用于第一个 prefill chunk 之后与前缀缓存命中）用 k[:0].contiguous()/v[:0].contiguous() 构造 empty_k/empty_v；extend_attention_fwd 里 kv_group_num = q_extend.shape[1] // k_extend.shape[1]，被缩小的 empty_k.shape[1] 使 kv_group_num 变大，导致后续 query heads 只关注缓存 KV head 的一个子集（例如所有 query head 都读 KV head 0）。PR 把 rank 本地 current-chunk 切片绑定到独立 k_local/v_local，让 k[:0]/v[:0] 保留完整 tp_k_head_num/tp_v_head_num；测试扩展 test_dcp_layout_unit.py。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/sgl-project/sglang/pull/59890 （open）
+  behavior: 在 SGLang 上开 DCP>1 且模型每 rank 有多个 KV head（如 Qwen3.5-0.8B TP2/DCP2）时，做多 chunk prefill 或命中前缀缓存后，后续 query 头只读到部分缓存 KV 头（全部挤到 KV head 0），输出静默错误；首个 chunk 的当前 chunk pass 可能正常，服务无报错，只有对比完整 prefill 或参考输出才能发现。
+  trigger_surface: SGLang；decode context parallelism (DCP)>1；layer.tp_k_head_num>1；Triton attention backend；多 chunk prefill 或前缀缓存命中
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: KV状态
+        to: 数值结果

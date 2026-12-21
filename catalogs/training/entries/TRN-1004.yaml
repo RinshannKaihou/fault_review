@@ -1,0 +1,58 @@
+id: TRN-1004
+legacy_ids: []
+slug: cann_addlora_empty_adapter_offset_wrap
+aliases: []
+title: AddLora 空适配器漏算与权重偏移回绕
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnAddLora 批处理与权重偏移
+  behavior: ComputeBatchIndice 跳过连续空适配器请求不累加；weightA/weightB 偏移按 uint32 乘加，大权重下偏移回绕到 Adapter 0。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 910B4/CANN 9.3.0 FP16：24 条只选适配器 3 时前 2 行保持初值 10（应 14）；weightB/weightA 用例选适配器 16 输出等同适配器 0，最大绝对误差 16/256；两段返回 0。
+  visibility: 静默错误
+mitigation:
+  detect: 在 910B 上做两向对拍：连续空适配器小张量（W=4,L=1,H2=16,B=24）逐行查 y 是否累加；大权重适配器 16 与适配器 0 的输出对照，确认偏移无回绕。
+  fix: 修复 PR https://gitcode.com/cann/ops-math/merge_requests/9514（open，2026-12-16；跳过空适配器并将权重偏移扩 64 位，待 CI/910B 硬件验证，未发布）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6262
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-math/merge_requests/9514
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2870
+original:
+  mechanism: 'cann/ops-math issue #6262（open，2026-12-16；Ascend910B4 arch22，CANN 9.3.0，ops-math 分支提交 c1bd5d161813，ctypes 直调原生接口）。单独调用 aclnnAddLora 有两处静默精度错误。其一，多核批处理路径 add_lora_base.h 约 622 行 ComputeBatchIndice 对连续空适配器处理不当：W=4、L=1、H2=16、R=16、B=24、indices=[3]×24、y 初值 10、x=0.25、weightB[3,0]=1 时适配器 0/1/2 无请求，前 2 行保持 10、其余 22 行为 14。其二，weightB（约 449 行）与 weightA（约 354/93 行）的权重偏移乘加在 uint32 中计算，大权重（W=17、L=32、H2=65536 或 H1=65536、R=128，约 8.5GiB）选择适配器 16 时偏移回绕，实测结果等于适配器 0 预测值：用例 3 期望 -2 实测 14（最大绝对误差 16），用例 4 期望 -92 实测 164（最大绝对误差 256）。两段接口 GetWorkspaceSize/执行/同步返回码均 0，对照用例 8.5 正确。修复 PR !9514（open，2026-12-16）跳过空适配器并把 weightA/weightB 偏移扩为 64 位，PR 注明仍需 CI 与 910B 硬件验证。LoRA 微调前向做适配器增量累加时会调用该算子。'
+  source: GitCode cann/ops-math issue https://gitcode.com/cann/ops-math/issues/6262 （open，2026-12-16，含 ctypes 复现脚本与实机输出）；修复 PR https://gitcode.com/cann/ops-math/merge_requests/9514 （open）
+  behavior: 在 Ascend 910B 上用 aclnnAddLora 给 LoRA 适配器做增量累加（LoRA 微调训练前向命中）时，接口返回成功、无报错，但输出会悄悄少算或多算：批内有连续未被选中的空适配器时部分行保持旧值（初值 10 而应累加到 14）；权重较大、适配器编号较高时 weightA/weightB 偏移回绕到适配器 0，输出变成另一组适配器的结果（应 -92 实测 164、应 -2 实测 14）。只有逐行与参考对拍才暴露。
+  trigger_surface: Ascend910B4（arch22）+ CANN 9.3.0 ops-math 分支 + aclnnAddLora FP16；连续空适配器（24 条 indices 全指 3、weightB 2KiB）或约 8.5GiB weightA/weightB 选适配器 16
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

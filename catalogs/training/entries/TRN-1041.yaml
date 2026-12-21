@@ -1,0 +1,57 @@
+id: TRN-1041
+legacy_ids: []
+slug: opplugin_scatter_replace_keeps_first_duplicate
+aliases: []
+title: NPU scatter replace 重复下标保留首次写入
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: op-plugin scatter replace
+  behavior: Ascend950 的 aten::scatter replace 在多个下标落到同一位置时保留第一次写入，PyTorch 契约保留最后一次；value_selecting_reduction_backward 走此路径。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: grad(2,3)、dim=0、indices 全 0、keepdim=True：CPU 首行取最后行 [0.42,0.46,0.50]，NPU 取首行 [0.30,0.34,0.38]；沿 scatter 维 flip index/src 后 dim0/1/2 及无重复下标均与 CPU 一致。
+  visibility: 静默错误
+mitigation:
+  detect: 对 torch.scatter replace 模式构造重复 indices（如 indices 全 0、dim=0）并比较 NPU 与 CPU 输出；同步检查 value_selecting_reduction_backward 的梯度。
+  fix: 修复 PR https://gitcode.com/Ascend/op-plugin/pull/6631（open，2026-12-17）：replace 模式与 PyTorch 一样保留最后一次重复写；未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/913
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/op-plugin/pull/6631
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'Ascend/op-plugin（Ascend950、CANN 9.2.0）的 aten::scatter replace 模式在多个 index 指向同一目标位置时保留第一次写入的值，而 PyTorch CPU 语义保留最后一次写入。issue 用评测输入 grad=(2,3)、dim=0、indices 全 0、keepdim=True 验证：CPU 结果第一行是最后一行梯度 [0.42,0.46,0.50]，NPU 第一行是首行 [0.30,0.34,0.38]。aten::value_selecting_reduction_backward 正是走该 scatter（issue 明确），训练里 embedding/索引归约的反向会经过它。沿 scatter 那一维把 index 与 src 做 flip 后，dim=0/1/2 以及无重复下标情形均与 CPU 一致，证实是重复下标保留顺序差异；add/multiply 归约与顺序无关。修复 PR #6631 改为保留最后一次重复写入。'
+  source: https://gitcode.com/Ascend/op-plugin/issues/913（open，2026-12-17）+ 修复 PR https://gitcode.com/Ascend/op-plugin/pull/6631
+  behavior: 在 Ascend 950 上训练用到 aten::scatter（replace 模式，例如 value_selecting_reduction_backward、one-hot 目标收集、embedding 梯度聚合）且多个 index 指向同一位置时，NPU 保留第一次写入而 PyTorch 保留最后一次：同一输入 CPU 梯度 [0.42,0.46,0.50]、NPU [0.30,0.34,0.38]。接口不报错，重复索引越多的训练数据梯度偏差越大，与 GPU/CPU 对拍才暴露。
+  trigger_surface: Ascend950 + CANN 9.2.0，torch_npu op-plugin；aten::scatter / scatter_ replace 模式（无 add/multiply），indices 含重复下标（如 grad(2,3)、dim=0、indices 全 0）；value_selecting_reduction_backward。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - effect

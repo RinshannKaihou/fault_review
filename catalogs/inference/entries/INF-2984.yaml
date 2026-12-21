@@ -1,0 +1,53 @@
+id: INF-2984
+legacy_ids: []
+slug: layernorm_v3_5162_short_row_variance
+aliases: []
+title: LayerNormV3 5162 短行分支把 padding 计入方差
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: LayerNormV3 arch35 5162
+  behavior: fp16/bf16 行对齐 16 大于 5162 向量长度 8，r≤8 时误入双拍分支，aTail=r-8 无符号下溢、掩码全开，把行尾 padding 计入方差。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: Ascend 5162A fp16/bf16 短行（r≤8）mean 正确但 variance 多出 mean²·8/r，rstd 与 y 连带出错；PR !21056/!21055 分析，950 上向量长度 64 不受影响。
+  visibility: 静默错误
+mitigation:
+  detect: 在 5162 上比较 fp16/bf16 r∈{1,5,8} 短行的 mean/rstd/y 与参考；检查 rAlign 路由与 aTail 下溢掩码。
+  fix: PR https://gitcode.com/cann/ops-nn/merge_requests/21056 （open，替代已关闭 !21055；修复 rAlign→r 路由，并收紧 Welford tileLength；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21056
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21055
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-nn PR !21056（open）与已关闭的 !21055：针对 Ascend 5162A 的 layer_norm/layer_norm_v3 适配。① layer_norm_v3_two_pass_perf.h 中 fp16/bf16 行对齐粒度为 16，大于 5162 的向量长度 8（VL_B32）：r≤8 时 rAlign=16 使单拍分支不命中、误入双拍分支 CalculateMeanVarRLessThanTwoVL，该分支 aTail=r-VL_B32 无符号下溢、掩码全开，把行尾 padding 计入方差，variance 多出 mean²·8/r，rstd 和 y 连带出错而 mean 正确；改为按 r 路由，950 上两写法等价。③ layer_norm_v3_welford_tiling.cpp 等：行长 N<tileLength 时 welfordUpdateTimes=0，WelfordFinalizePara 退化为 headCount=1、tailCount=0，WelfordFinalize 的 tailCount==0 路径按 abRec=1/abLength 缩放隐含 head 覆盖整个 abLength，mean/variance 静默算错；收紧 tileLength 到 N 的 64 对齐向下取整，9xx 与 8xx cutR1 可达（如 fp16 R=1024、paramsToNormSize=2 时 tileLength=4800>N）。PR 说明 5162/950 kernel UT 尚未执行；!21055 还含 RefreshCache 尾块地址修复（已拆到提交 59c1c34f81，见 INF-2763）。
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://gitcode.com/cann/ops-nn/merge_requests/21056 https://gitcode.com/cann/ops-nn/merge_requests/21055 （!21056 open；!21055 closed）
+  behavior: 在 Ascend 5162A（及部分 950 小行长配置）上跑 LayerNorm/LayerNormV3 的 fp16/bf16 短行输入：算子不报错，输出的 mean 看起来正常，但 rstd 和归一化输出 y 系统性偏离参考，方差偏大；行长稍大或换成 950 向量长度 64 的常规 shape 时消失，容易被均值正确掩盖。
+  trigger_surface: Ascend 5162A（向量长度 8）/950（向量长度 64）；layer_norm_v3 arch35 fp16/bf16 短行 r≤8；Welford 路径 N<tileLength（9xx paramsToNormSize≠1、8xx cutR1）
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

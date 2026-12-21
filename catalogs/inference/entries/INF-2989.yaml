@@ -1,0 +1,59 @@
+id: INF-2989
+legacy_ids: []
+slug: asdsip_fft_async_lifetime
+aliases: []
+title: ASDSIP FFT 异步任务资源提前释放致错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: ASDSIP FFT 异步任务
+  behavior: ASDSIP FFT 回调异步执行时仍使用已析构归还的局部 workspace；描述符不持有输入输出存储；默认容量 10、无锁 plan 缓存的 handle 可在回调在途时被缓存淘汰/清空/缩容销毁，或被并发改状态。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: torch.fft.* 与 STFT 在异步队列、缓存淘汰/清空/缩容、多流、多设备、双线程混合参数下可出现结果错误、异常或崩溃；issue 为静态审查，PR 补回归。
+  visibility: 不可复现
+mitigation:
+  detect: 覆盖 TASK_QUEUE_ENABLE=0/1/2、非默认流、多流/多设备、多线程混合参数及缓存淘汰/清空/缩容，对 FFT/STFT 结果与参考比对并检查崩溃与资源释放。
+  fix: PR https://gitcode.com/Ascend/op-plugin/merge_requests/6646 （open，串行化 handle 并共享持有；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/924
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/op-plugin/merge_requests/6646
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'Ascend/op-plugin issue #924（open）与 PR !6646（open）：libasdsip 提供 asdFftExec* 符号时启用 ASDSIP FFT 路径（覆盖 torch.fft.* 与 STFT）。EXEC_ASDSIP_FFT_NPU_CMD 把输入输出转成 aclTensor* 描述符并捕获回调，经 OpCommand::RunOpApiV2 送入任务队列异步执行：① workspace 是宏内局部 tensor，函数返回即析构归还缓存分配器，回调仍会用旧地址；② 描述符不持有输入输出存储，回调执行时可能读到被覆盖数据或写已释放地址；③ handle 取自默认容量 10、无锁的 plan 缓存，SetStream/SetWorkspace 改状态，缓存淘汰/clear/缩容或并发提交可在回调在途时销毁 handle，多主机线程也可同时修改/调用；④ SetStream/GetWorkspaceSize/SetWorkspace 在提交线程、Exec 在消费线程，流绑定与设备上下文错位。结果可能导致 FFT/STFT 结果错误、异常或崩溃，涉及异步队列、缓存淘汰/清空/缩容、多流、多设备及双线程混合参数。PR 改为提交时冻结 layout 元数据并持有 Tensor，回调按值持有 workspace/ACL 描述符/handle，进程级互斥锁串行化同一 handle 的配置/执行/同步，handle 用 shared_ptr 与缓存共享持有（缓存键含设备号），同步成功后才按序释放，失败则保留资源并放弃销毁 handle；补充生命周期、并发、多流、多设备及 TASK_QUEUE_ENABLE=0/1/2 回归。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://gitcode.com/Ascend/op-plugin/issues/924 https://gitcode.com/Ascend/op-plugin/merge_requests/6646 （均 open；issue 为静态源码审查）
+  behavior: 在昇腾上通过 torch.fft.* / STFT 走 ASDSIP 异步 FFT 路径时，正常单流调用可能看不出问题，但在异步任务队列开启、并发提交、多流/多设备、缓存淘汰或清空缩容等情况下，算子可能返回与参考不一致的 FFT/STFT 数值、抛异常甚至崩溃；没有稳定报错，结果错误时表现为随机出现，复用/覆写输入张量或切换 TASK_QUEUE_ENABLE 档位都会改变现象。
+  trigger_surface: op-plugin ASDSIP FFT 路径（libasdsip asdFftExec* 符号可用）；torch.fft.* / STFT；TASK_QUEUE_ENABLE=0/1/2、多流/多设备/多主机线程、缓存淘汰或清空缩容、异步队列
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现
+    rewritten:
+    - behavior

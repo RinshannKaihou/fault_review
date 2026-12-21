@@ -1,0 +1,60 @@
+id: TRN-1033
+legacy_ids: []
+slug: opstransformer_sparse_flash_attention_unsorted_forward
+aliases: []
+title: SparseFlashAttention 非升序索引丢 KV 块
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: SparseFlashAttn MergeKv
+  behavior: MergeKv 按逻辑步长 s2GmOffsetArray+=2*sbs 与上限 s2GmLimit 遍历 sparseIndices；尾块排前造成空洞或 sparseMode=3 未来块在前时，后置有效块被直接丢弃。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4/CANN9.3：sbs=2 S2=5 非升序[0,2,1]输出2.75（升序22.2031，-87.6%）；sbs=4 S2=9 [0,2,1]输出17.5（升序45.0，-61.1%）；sparseMode=3因果逆序[3,2,1,0]得0（-100%）；接口返回0无告警。
+  visibility: 静默错误
+mitigation:
+  detect: 910B4/CANN9.3 上对文档合规 K=1024 场景构造相同有效块集合的升序与非升序 sparseIndices（尾块放前、逆序），断言 attention 输出置换不变；对拍稀疏块覆盖率。
+  fix: 待定（#10008 open，2026-12-17；源码定位 kernel_mla.h GetSparseActualSeqLen 与 service_vector_mla.h MergeKv，未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10008
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0992
+- kind: cross
+  target: INF-2929
+pattern: PAT-TRN-0105
+original:
+  mechanism: cann/ops-transformer 的 aclnnSparseFlashAttention（attentionMode=2 MLA-absorb、FLOAT16、BSND、D=512、Q=0/K=V 均匀 softmax 权重）在 Ascend 910B4/arch22、CANN 9.3.0-20261202 上：文档只要求每行有效 sparseIndices 在前、无效 -1 在后，未要求升序；API 校验也未检查升序。源码 attention/sparse_flash_attention/op_kernel/arch22/sparse_flash_attention_kernel_mla.h:369-376（master L375-382）的 GetSparseActualSeqLen 把处理 token 上限截断为 min(sparseBlockCount*sparseBlockSize, threshold)（sparseMode=3 时 threshold=nextTokensPerBatch+s1Idx+1），service_vector_mla.h:1056-1111（master L1060-1115）的 MergeKv 按逻辑步长 s2GmOffsetArray += 2*sparseBlockSize、上限 s2GmLimit<=s2ProcessSize 遍历 sparseIndices 分配给两个 Vector 子核；当 sbs=2/4 尾块（不足 sbs token）排在完整块前产生空洞，或 sparseMode=3 把未来块排在合法因果块前时，后置槽位的逻辑偏移超出 s2GmLimit 或子核配额被直接丢弃。实测：sbs=2 S2=5 V=[1,2,3,100,5]，升序 [0,1,2] 得 22.2031，非升序 [0,2,1] 得 2.7500（-87.6%）；sbs=4 S2=9 升序 45.0 vs [0,2,1] 17.5（-61.1%）；因果 sparseMode=3 逆序 [3,2,1,0] 得 0（-100%）。
+  source: https://gitcode.com/cann/ops-transformer/issues/10008（open，2026-12-17）
+  behavior: 在 Ascend 910B 上用 SparseFlashAttention 做稀疏注意力时，如果一行的有效 sparseIndices 没有按升序排列（例如把仅含少量 token 的尾块放在完整块前面，或因果场景下块顺序逆序），算子会静默丢弃后面的有效 KV 块，attention 输出偏小 61%~100%（甚至整行变 0）；接口返回 0、无任何告警，只有把同一有效块集合按升序对照才能发现。
+  trigger_surface: Ascend 910B4（arch22）+ CANN 9.3.0-20261202；aclnnSparseFlashAttention，attentionMode=2、FLOAT16、BSND、D=512、sparseBlockSize=2/4、sparseMode=0/3、非升序 sparseIndices；C++ 复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

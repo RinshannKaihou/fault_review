@@ -1,0 +1,54 @@
+id: INF-3037
+legacy_ids: []
+slug: sglang_e8m0_scale_floor_fp4_to_fp8_inflation
+aliases: []
+title: FP4→FP8 转换未守 E8M0 scale 下界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: sglang
+    component: cast_e2m1fn_to_e4m3fn
+  behavior: offset 除数取 tile max/64，E8M0 code 0~5 低于最小可存 scale 2^-127，存 scale 向上舍入而 offset 按更小值算，重建值放大最多 64×；全零 FP32 scale 产生 0/0。
+effect:
+  objects:
+  - 模型权重
+  - 数值结果
+  - 输出内容
+  detail: SGLang 将 FP4 专家权重转 FP8 时，若 tile 最大值对应 E8M0 code 0~5，转换后权重被放大最多 64 倍（测试最大相对差 63.0）；全零 FP32 scale tile 产生 NaN 而不是 0，加载/推理不报错但输出静默异常。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 tile max 对应 E8M0 code 0~6/127 的 packed +1.5 值与全零/NaN FP32 scale，调用 cast_e2m1fn_to_e4m3fn 并检查重建值/NaN 传播，与 CPU 参考比较。
+  fix: PR https://github.com/sgl-project/sglang/pull/59931 （open，tile max 下限钳到 64×2^-127；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59931
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sglang PR #59931（open，2026-12-20）：cast_e2m1fn_to_e4m3fn 在把 FP4 专家权重转成 FP8 时，offset 除数取 tile maximum/64。当 E8M0 最大 code 为 0~5 时，该除数低于最小可存 block scale 2^-127；存 scale 时向上舍入，而 offset 已按更小的值计算，重建值被放大最多 64 倍。全零 FP32 scale tile 还会导致 0/0。修复在推导 offset 与 scale 前把 tile maximum 钳到至少 64×2^-127，用该正常 FP32 最大值做除法再乘 64 得到 offset，浮点归约保留 E8M0 code 0xFF 的 NaN 传播。验证：CPU 回归对 packed +1.5 值在 8 个 tile（max code 0~6 与 127，E8M0 与 FP32 输入 scale）检查精确重建，另测全零 FP32 scale 与含一个 NaN scale 的有限 tile；修复前最大相对差 63.0、NaN 检查失败，修复后 3 passed。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/sgl-project/sglang/pull/59931 （open）
+  behavior: 在 SGLang 中把 FP4 专家权重转换为 FP8（cast_e2m1fn_to_e4m3fn）时，如果某个 tile 的最大值对应 E8M0 scale code 0~5，转换后的权重会被放大最多 64 倍（测试最大相对差 63.0）；全零 FP32 scale tile 会产生 NaN 而不是 0。模型加载/推理不报错但输出静默异常，只有逐 tile 重建对比才能发现。
+  trigger_surface: SGLang；FP4→FP8 专家权重转换 cast_e2m1fn_to_e4m3fn；E8M0 max code 0~5；全零/NaN FP32 scale tile
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

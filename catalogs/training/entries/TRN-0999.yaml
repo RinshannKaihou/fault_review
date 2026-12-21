@@ -1,0 +1,64 @@
+id: TRN-0999
+legacy_ids: []
+slug: trl_ref_adapter_copy_skips_default_weights
+aliases: []
+title: TRL 参考 adapter 复制跳过 .default 权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: trl
+    component: DPO/GRPO/KTO/RLOO 参考副本复制
+  behavior: DPO/GRPO/KTO/RLOO 用 '.default.' in name 过滤适配器权重；ParameterDict 参数名以 .default 结尾无尾点而被跳过，ref 保留零初值；空分片 abs().max() 抛错。
+effect:
+  objects:
+  - 模型权重
+  - 输出分布
+  - 训练信号
+  detail: '实测 main fbd9638：Embedding LoRA ref/default logits 最大差 0.057617，IA3 差 0.009644；参考 KL/DPO 惩罚从第0步起算错且无警告；ZeRO-3 空分片触发 RuntimeError: max()。'
+  visibility: 静默错误
+mitigation:
+  detect: 用 PEFT Embedding LoRA / IA3 构造 DPOTrainer，use_adapter(default/ref) 比较初始 logits 是否一致；断言 ref 权重已复制，并覆盖 .default 结尾参数与空分片。
+  fix: 待定（#9072 open，2026-12-16；报告者已有本地修复 commit d9e2f28 与 23 项测试，未见 PR）
+labels:
+  stage:
+  - sft
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: 与 TRN-0230（verl adapter 不进权重同步）、TRN-0862（OpenRLHF adapter 丢弃）同属参考/权重复制路径丢 adapter，但机制不同（TRL ParameterDict 名过滤）。
+evidence:
+- url: https://github.com/huggingface/trl/issues/9072
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'TRL issue #9072（open，2026-12-16，main fbd9638，PEFT 1.0.0.dev0；1 条评论为志愿者认领，无维护者确认）。#8945 后 is_adapter_zero_initialized 改用 name.split(''.'') 判断后，pretrained Embedding LoRA（lora_embedding_A.default/lora_embedding_B.default）和 ParameterDict 式 IA3（ia3_l.default）会正确触发创建冻结的 ''ref'' adapter。但 DPOTrainer、GRPOTrainer、KTOTrainer、RLOOTrainer 把 default 权重复制到 ref 时使用 `if ''.default.'' in name: ref_name = name.replace(''.default.'', ''.ref.'')`；ParameterDict 的适配器参数名以 `.default` 结尾没有尾点，判断为 False，权重从未复制到 ref，ref 保持新建的零/随机初值；若祖先模块名为 default，replace 也会失败。另外 trl/trainer/utils.py 的 is_adapter_zero_initialized 用 param.abs().max() != 0，在空参数分片（如 ZeRO-3）抛 RuntimeError。实测 main fbd9638：Embedding LoRA ref/default logits 最大差 0.057617（lora_embedding_A.ref max 0.0000），IA3 为 0.009644；空片报 max(): Expected reduction dim...。报告者附本地修复 copy_adapter_weights helper + torch.any(param != 0)、commit d9e2f28、23 tests 通过，尚未开 PR。'
+  source: https://github.com/huggingface/trl/issues/9072 （open，2026-12-16）
+  behavior: '用 TRL 的 DPO/GRPO/KTO/RLOO 训练带 Embedding LoRA（lora_embedding_A.default）或 IA3（ia3_l.default）等 ParameterDict 适配器的模型时，训练器创建冻结 ref 副本却没有把 default 适配器权重复制过去，ref 保留零/随机初值：同权重下 default 与 ref 的初始 logits 就相差 0.0576（Embedding LoRA）或 0.0096（IA3），参考 KL/DPO 惩罚从第 0 步起算错且无警告；ZeRO-3 下适配器空分片还会在 is_adapter_zero_initialized 抛 RuntimeError: max()。'
+  trigger_surface: TRL main fbd9638 + PEFT ParameterDict 适配器（Embedding LoRA / IA3，参数名 .default 结尾）+ DPO/GRPO/KTO/RLOO；ZeRO-3 空分片触发 max() 崩溃
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 输出分布
+        to: 模型权重
+    rewritten:
+    - component
+    - detail
+    uncertain:
+    - subsystem
+    - behavior

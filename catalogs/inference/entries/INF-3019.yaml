@@ -1,0 +1,49 @@
+id: INF-3019
+legacy_ids: []
+slug: sglang_kvfp4_fp16_bf16_small_block_underflow
+aliases: []
+title: KVFP4 量化把 FP16/BF16 小块冲成零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: sglang
+    component: KVFP4 quantizer
+  behavior: eager FP16 下 2^-24/6 与 1e-10 下界都舍入为 0，最小次正规块解码成零；BF16 同一 1e-10 下界抹掉 2^-126 量级块。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  - 输出内容
+  detail: SGLang KVFP4 量化在 FP16/BF16 输入上遇到 signed tiny 块（约 2^-24/2^-126）时整块量化为零，解码结果与 CPU 参考差 5.96e-8，长上下文 KV 小值信息静默丢失。
+  visibility: 静默错误
+mitigation:
+  detect: 构造含相邻零块、signed tiny 块和单位块的 FP16/BF16 输入调用 KVFP4 量化/解码，与 CPU 参考逐块比较；覆盖 2^-24/6 与 2^-126 量级。
+  fix: PR https://github.com/sgl-project/sglang/pull/59932 （open，FP32 计算 block max/scale；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59932
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sglang PR #59932（open，2026-12-20）：KVFP4 量化在 eager FP16 下，2^-24/6 与 1e-10 下界都会舍入为 0，导致由 signed minimum subnormals 组成的 block 解码成全零；BF16 下同一 1e-10 下界会抹掉 2^-126 量级的 block。全零 block 在 CPU baseline 上本来解码为零，因此问题是小而非零的 block 被静默清零。修复把 block maxima 与 scaling 改在 FP32 计算，指数限制在存储范围并乘 2 的负幂，保持 packed 格式、舍入阈值与 decoder 不变。测试输入含相邻零块、signed tiny 块与单位块，修复前 FP16 最大绝对差 5.960464477539063e-08（索引 16 起），修复后通过；相关 #56225 也改同几行但保留 1e-10 floor，两种 tiny 用例在 #56225 下仍失败。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/sgl-project/sglang/pull/59932 （open）
+  behavior: 在 SGLang 上启用 KVFP4 量化并处理 FP16/BF16 KV 时，如果某个 block 的值落在 signed tiny 量级（FP16 约 2^-24，BF16 约 2^-126），量化器会把整个 block 写成零，解码后与 CPU 参考出现约 5.96e-8 的差异；长上下文里这些小值 KV 信息被静默抹掉，服务无报错，只有逐块对比量化/解码结果才能发现。
+  trigger_surface: SGLang；KVFP4 量化；FP16/BF16 输入；signed minimum subnormal 量级 block（2^-24/6、2^-126）；eager 路径
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

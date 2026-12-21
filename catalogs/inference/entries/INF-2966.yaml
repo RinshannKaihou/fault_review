@@ -1,0 +1,62 @@
+id: INF-2966
+legacy_ids: []
+slug: ops_nn_topk_top_p_sample_v2_a5_missing_sync
+aliases: []
+title: TopKTopPSampleV2 A5 缺同步采样 padding 槽位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: cann
+    component: TopKTopPSampleV2
+  behavior: top_k_top_p_sample_v2.h 的 GetRowMax 末尾缺 MTE3→V 同步，循环边界缺跨迭代同步；A5 不插 loop-carried 同步致 WAR 竞争。
+effect:
+  objects:
+  - 输出内容
+  - 数值结果
+  detail: A5/CANN9.3.0-beta.2：input_is_logits=true、top_k不生效(k>ks_max)、top_p=1.0、V=151552(有效148907)，16轮113/122个token落padding，logits_top_kp_select尾部写坏；三dtype均现。
+  visibility: 不可复现
+mitigation:
+  detect: 大词表（V=151552，有效 148907）top_k 不生效/p=1.0 时重复采样，统计 token_id>=有效词表与 logits_top_kp_select padding 是否保持原值。
+  fix: PR https://gitcode.com/cann/ops-nn/merge_requests/20761 （未核实合入/发布；issue 称修复后 bad_hits=0、三 dtype 通过）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13193
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/20761
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-nn top_k_top_p_sample_v2.h 中 GetRowMax 末尾缺少 MTE3→V 同步（GetRowMaxAndIndex / TopKLoopProcess 循环边界也缺跨迭代同步）。Ascend 950DT（A5，CANN 9.3.0-beta.2，torch_npu 2.10.0.post7）编译器自动同步不会在循环入口插入 A2/A3 那组 loop-carried 同步，导致 WAR 竞争：aclnnTopKTopPSampleV2 在 input_is_logits=true、top_k 不生效（k>ks_max）、top_p=1.0、V=151552（有效词表 148907）时，16 轮采样出现 113/122 个 token_id>=148907（padding 槽位），且输出 logits_top_kp_select 尾部 padding 区被写坏（不再是原始 logits）。修复前 bf16/fp16/fp32 均现，PR !20761 修复后 bad_hits_count=0、三种 dtype 通过。
+  source: https://gitcode.com/cann/ops-nn/issues/13193 （closed，2026-12-18）；修复 PR https://gitcode.com/cann/ops-nn/merge_requests/20761
+  behavior: 在 Ascend 950（A5，CANN 9.3.0-beta.2）上用 torch_npu.npu_top_k_top_p_sample 做大词表采样（V=151552、有效词表 148907、top_k 不生效、top_p=1.0）：接口不报错，但采样结果会随机落到有效词表之外的 padding 槽位（如 151541、150367），同时返回的 logits_top_kp_select 尾部 padding 值被改坏，不再是原来的 -30；同一输入多次运行结果不稳定，bf16/fp16/fp32 都会出现。
+  trigger_surface: Ascend 950DT/A5 + CANN 9.3.0-beta.2；aclnnTopKTopPSampleV2 / torch_npu.npu_top_k_top_p_sample；input_is_logits=true、k>ks_max、top_p=1.0、大词表 V=151552
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 解码/采样
+      visibility:
+        from: 静默错误
+        to: 不可复现
+    rewritten:
+    - detail

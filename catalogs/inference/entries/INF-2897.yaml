@@ -1,0 +1,50 @@
+id: INF-2897
+legacy_ids: []
+slug: vllm_gigachat3_streaming_parser_leaks_delimiter
+aliases: []
+title: GigaChat3 流式工具解析把分隔符/JSON 泄进正文
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 输出解析
+    stack: vllm
+    component: GigaChat3ToolParser
+  behavior: 流式工具解析只在单个 delta_text 找分隔符，不缓存跨 chunk 前缀；<|function_call|> 被分片时 tool_started 未置位，片段当 content 返回且 tool_calls 丢失。
+effect:
+  objects:
+  - 输出内容
+  detail: chunk1 'Hello<|function_' + chunk2 'call|>{"name":...}' 时两段原始分隔符与工具 JSON 全部进入 content，结构化 tool_calls 为空；分隔符完整落在单 chunk 时正常。
+  visibility: 静默错误
+mitigation:
+  detect: 用 GigaChat3ToolParser 流式喂入把 <|function_call|> 或多 token 的 function call<|role_sep|>\n 切在两个 delta_text 的序列，检查返回的 content 是否包含原始分隔符/JSON、tool_calls 是否为空；用整段单 chunk 对照。
+  fix: 待定（#74958 open，2026-12-16；需跨 chunk 缓冲分隔符前缀，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/74958
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'vllm-project/vllm issue 74958（open，2026-12-16，main 39507ffb479a）：vllm/tool_parsers/gigachat3_tool_parser.py:131-145 的 extract_tool_calls_streaming 只在当前 delta_text 内搜索 REGEX_FUNCTION_CALL/REGEX_CONTENT_PATTERN，不跨 chunk 缓冲分隔符的前缀。当 <|function_call|>（或多 token 的 function call<|role_sep|>\n）被流式分片切在两个 delta_text 之间、且 self.tool_started 仍 False 时，两个 chunk 都不匹配，代码在 lines 138-143 直接把 delta_text 当 DeltaMessage(content=...) 返回，导致原始分隔符和工具 JSON 泄进 assistant content，同时结构化 tool_calls 永远不会生成/被静默丢弃。最小例：chunk1=''Hello<|function_''，chunk2=''call|>{"name": "get_weather",...''，两段都进正文；分隔符完整落在一个 chunk 时正常。'
+  source: GitHub vllm-project/vllm issue https://github.com/vllm-project/vllm/issues/74958 （open，2026-12-16，含根因代码与分片复现）
+  behavior: 在 vLLM 上用 GigaChat3ToolParser 做流式工具调用时，只要 <|function_call|> 这类分隔符被网络分片切开（一个 chunk 只收到前半段），解析器就把分隔符碎片和后面的工具参数 JSON 原样当正文 content 发给用户，而 tool_calls 结构为空；客户端看到正文里混入乱码式标签、没有真正执行工具。非流式或分隔符未跨 chunk 时正常，接口不报错。
+  trigger_surface: vLLM GigaChat3ToolParser 流式 + <|function_call|> / function call<|role_sep|>\n 分隔符跨 delta_text 分片切分
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

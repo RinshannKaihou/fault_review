@@ -1,0 +1,58 @@
+id: TRN-1029
+legacy_ids: []
+slug: opstransformer_moe_finalize_routing_v2_cuth_k4
+aliases: []
+title: MoeFinalizeRoutingV2 CutH 漏算/清零专家 k=1
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MoeFinalizeRoutingV2
+  behavior: CutH K=4：BF16 dropPadMode=2省略x1漏算k=1；FP32/FP16 dropPadMode=1/3且expandedRowIdx含-1时，x1/x2均空清零合法k=1，x1非空跳过scales仍累加原始k=1。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4/CANN9.3：K=4 dropPadMode=2 省略 x1 时 10240/10240 元素输出 8.0（应 10.0，漏 k=1）；dropPadMode=3 row_idx 含 -1 时输出 2.0/6.0（应 3.0，k=1 被清零或漏乘 scales）。
+  visibility: 静默错误
+mitigation:
+  detect: 对 MoeFinalizeRoutingV2 CutH（H=10240）、K=4、dropPadMode=0/2/3 分别传 x1Optional=nullptr/全零与非空，row_idx 含 -1，与用 expandedX/scales 手算的 k 求和参考对拍；检查省略可选输入与显式零是否一致。
+  fix: 待定（#10007/#10013 open，2026-12-17；源码定位到 fp_cuth_k4.h L450-472，未见修复 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10007
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/issues/10013
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2928
+original:
+  mechanism: 'cann/ops-transformer 的 MoeFinalizeRoutingV2（aclnnMoeFinalizeRoutingV2）在 Ascend 910B4/arch22、CANN 9.3.0-20261202 上：1) issue #10007：H=10240 进入 CutH 模板，BF16、K=4、dropPadMode=2、x1Optional=nullptr（文档明确 x1Optional/x2Optional 均可省略）时，接口返回 0 但整行 10240/10240 元素输出 8.0（理论 10.0，正好少专家 k=1 贡献 2.0）；显式传全零 x1 或 H=128 非 CutH 对照均输出 10.0。2) issue #10013：FP32/FP16、dropPadMode∈{1,3}、expandedRowIdx 含 -1（INVALID_ROW_INDEX）时，源码 moe_finalize_routing_v2_fp_cuth_k4.h L450-459 在 !initFlag_（x1/x2 均空）分支同时 Duplicate(outLocal[0],0) 与 Duplicate(expandedPermutedTmpUbDb1,0)，把合法 k=1 一起清零；L460-472 的 x1 非空分支在 -1+dropPadMode 1/3 时整体跳过 Muls(expandedPermutedTmpUbDb1, scales)，随后仍无条件 Add，导致未乘 scales 的 k=1 直接进输出。实测 dropPadMode=3、row_idx=[-1,1,2,3]、expandedX=4.0、scales=0.25 应输出 3.0，x1 空时得 2.0、x1 非空得 6.0。9.3.0 与 master 同一 blob 仍在现。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10007（open，2026-12-17）与 https://gitcode.com/cann/ops-transformer/issues/10013（open，2026-12-17）
+  behavior: 在 Ascend 910B 的 MoE 训练/推理里用 MoeFinalizeRoutingV2 的 CutH 分支（H 较大如 10240）且 K=4 时，只要省略可选的 skip 输入 x1（传 nullptr）或 dropPadMode 用 1/3 并出现 -1 丢弃槽，聚合结果就会静默漏掉或错算专家 k=1 的贡献：整行输出从应有的 10.0 变 8.0，或从 3.0 变 2.0/6.0（未乘 scales 直接累加）。接口全部返回 0，无日志；MoE 前向与反向按错误缩放/漏项计算。
+  trigger_surface: Atlas A2/Ascend 910B4（arch22）+ CANN 9.3.0-20261202；aclnnMoeFinalizeRoutingV2，H=10240 CutH 模板、K=4、BF16/FP16/FP32，x1Optional=nullptr 或 dropPadMode=1/3 且 expandedRowIdx 含 -1。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

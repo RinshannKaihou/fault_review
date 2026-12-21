@@ -1,0 +1,54 @@
+id: INF-2895
+legacy_ids: []
+slug: sglang_mla_fp4_kv_pool_2x_stride_missing_scale
+aliases: []
+title: MLATokenToKVPoolFP4 双倍 stride 漏 scale
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sglang
+    component: MLATokenToKVPoolFP4
+  behavior: FP4 每 uint8 打包 2 值继承 MLA pool 按 kv_cache_dim*itemsize 算 row_bytes：lens 报 2 倍、页 stride 错，kv_scale_buffer 未注册且绕过校验。
+effect:
+  objects:
+  - 输出内容
+  - KV状态
+  detail: DeepSeek-V2-Lite-Chat在fp4_mx_block16、flashinfer、1P1D NIXL下：单机FP4 KV解码正常，1P1D PD请求HTTP 200后输出静默损坏为32个连续换行。
+  visibility: 静默错误
+mitigation:
+  detect: 对 DeepSeek-V2-Lite + --kv-cache-dtype fp4_mx_block16 + flashinfer 的 1P1D NIXL 部署，打印 MLATokenToKVPoolFP4 的 get_contiguous_buf_infos 与实际 kv_buffer nbytes 比较，并检查 kv_scale_buffer 是否注册/被 reject_untransferred_kv_scales 拦截；对比单机与 PD 输出。
+  fix: 待定（#58762 open，2026-12-16；需按 fp4 打包后字节数注册 stride 并注册/校验 kv_scale_buffer，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/58762
+  kind: github_issue
+relations: []
+original:
+  mechanism: sgl-project/sglang issue 58762（open，2026-12-16，main 2b…）：MLA 模型使用 FP4 KV cache（--kv-cache-dtype fp4_mx_block16 + --attention-backend flashinfer）并开 1P1D NIXL disaggregation 时，MLATokenToKVPoolFP4（python/sglang/srt/mem_cache/memory_pool.py:5791-5828）存在三处 PD 注册缺陷：(1) kv_buffer 每 uint8 打包两个 FP4 值（shape (m,1,k//2)），却继承 MLATokenToKVPool.get_contiguous_buf_infos()（memory_pool.py:5450-5459）按 kv_cache_dim*store_dtype.itemsize 计算 row_bytes，kv_data_lens 与 kv_item_lens 均为实际 2 倍（如 A100 上 data_len 注册 6400B、item_len 1280B/page，而 kv_buffer.nbytes=3200B、page=640B）。(2) 未注册 kv_scale_buffer，scale 缓冲 2/2 缺失。(3) 绕过 reject_untransferred_kv_scales 检查（kv_args.state_types=[]，不抛错）。结果：DeepSeek-V2-Lite-Chat 单机 FP4 KV 解码正常，但 1P1D PD 请求 HTTP 200 后输出静默损坏为 32 个连续换行；payload-only copy 反量化误差 1.5 而 decode 侧 0。
+  source: GitHub sgl-project/sglang issue https://github.com/sgl-project/sglang/issues/58762 （open，2026-12-16，含元数据复现与 1P1D 输出对照）
+  behavior: 在 SGLang 上用 FP4 KV cache（fp4_mx_block16 + FlashInfer）部署 MLA 模型并做 1P1D PD 分离时，KV 池向传输层注册的块长度和页 stride 是实际值的 2 倍，scale 缓冲区也没登记、传输校验被绕过；单机解码完全正常，但跨节点请求返回 HTTP 200 后解码内容静默变成 32 个连续换行/乱码。
+  trigger_surface: SGLang + MLA 模型（如 DeepSeek-V2-Lite）+ --kv-cache-dtype fp4_mx_block16 + --attention-backend flashinfer + 1P1D NIXL disaggregation
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: KV状态
+        to: 输出内容
+    rewritten:
+    - detail

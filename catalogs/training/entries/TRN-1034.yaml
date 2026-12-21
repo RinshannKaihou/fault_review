@@ -1,0 +1,57 @@
+id: TRN-1034
+legacy_ids: []
+slug: deepspeed_moe_ulysses_sp_token_mix_grad_div
+aliases: []
+title: DeepSpeed Ulysses SP MoE 混 token 梯度多除 SP
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: deepspeed
+    component: Ulysses SP MoE 分派/梯度
+  behavior: SP group 被旧 model-parallel accessor 当成 TP：MOELayer 跨 SP rank 交换 capacity slot；专家梯度 divisor 取 world 而非 world/SP。
+effect:
+  objects:
+  - 隐状态
+  - 梯度
+  detail: 2rank(SP=2,DP=1)两专家默认路由：rank1token4/5/7得rank0token0/1/2专家输出，token3/6空槽，ZeRO-0/1/2均发生；fp32ZeRO-0下expert0梯度范数0.529184，ZeRO-1/2为1.058368，多除SP=2，gate不变。
+  visibility: 静默错误
+mitigation:
+  detect: 2 rank SP=2 DP=1 小 MoE：每 rank 填不同 token 输出与专家梯度范数，与单 rank/DP 跑法对拍；检查 parallel_state_sp 下 MOELayer 的 model-parallel group 与梯度 divisor。
+  fix: 待定（#9324 open，2026-12-17；报告者给出修复思路，未开 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9324
+  kind: github_issue
+relations: []
+original:
+  mechanism: DeepSpeed 自带 Ulysses mpu（parallel_state_sp，UlyssesSPAttentionHF.register_with_transformers 返回）把旧 model-parallel accessor 指向 sequence-parallel group。原生 MoE 层（deepspeed/moe/layer.py 的 MOELayer.forward）因此把 SP rank 当成 tensor-parallel 副本，在不同 token 的 SP rank 之间交换 capacity slot：2 rank（SP=2,DP=1）两专家默认路由下，rank1 的 tokens 4/5/7 得到 rank0 tokens 0/1/2 的专家输出，tokens 3/6 得到空 capacity slot 输出，ZeRO-0/1/2 均发生。第二处：专家梯度归约的 divisor 取 entire world 而不是 world/SP，fp32 ZeRO-0 下 expert0 梯度范数 0.529184 而 ZeRO-1/2 为 1.058368（正好多除 SP=2），gate 梯度不变；ZeRO-1 BF16_Optimizer 配 fp32 梯度累加也一样。报告提供双 CPU rank 复现脚本（file-backed PG，无端口）与修复链接。
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9324（open，2026-12-17）
+  behavior: 用 DeepSpeed Ulysses SP 跑原生 MoE 训练时，前向会把一个 SP rank 的 token 换成另一个 rank 的 token 的专家输出（部分 token 拿到空槽输出），loss 仍在动但 token 级别结果已错；同时 ZeRO-0/fp32 或 BF16_Optimizer fp32 累加下专家梯度比正常小一半（多除 SP），gate 梯度却正常。全程无异常或 NaN，只有对比 rank 间 token 或梯度范数才能发现。
+  trigger_surface: DeepSpeed parallel_state_sp.initialize_sequence_parallel(SP>1)+原生 MoE 层（默认 capacity/routing），ZeRO-0/1/2；2 CPU rank 可复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: github_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - effect

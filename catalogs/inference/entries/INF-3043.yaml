@@ -1,0 +1,51 @@
+id: INF-3043
+legacy_ids: []
+slug: vllm_moe_lora_3d_nongated_drop_half_update
+aliases: []
+title: 非门控 MoE 3D LoRA 丢弃一半 up 更新
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: vllm
+    component: LoRAModelManager
+  behavior: enable_mixed_moe_lora_format 把 3D expert LoRA 的 lora_B 按门控 MoE 拆成 w1/w3，但非门控 MoE（Nemotron-H）只留 w13 并拷贝 w1，后半 up_proj 被丢。
+effect:
+  objects:
+  - 模型权重
+  - 输出分布
+  - 输出内容
+  detail: Nemotron-3-Nano-30B-A3B 等非门控 MoE 挂 3D 格式 expert LoRA 且 enable_mixed_moe_lora_format=True 时，up_proj 更新只有前半生效，推理实际服务的是被截断的 adapter，输出与训练目标静默偏离。
+  visibility: 静默错误
+mitigation:
+  detect: 构造 experts.up_proj lora_B 只有后半行非零的 3D PEFT adapter，在 Nemotron-H 非门控 MoE 上以 enable_mixed_moe_lora_format=True 加载，对比 vLLM 输出与 PEFT 参考。
+  fix: PR https://github.com/vllm-project/vllm/pull/76064 （open，非门控 MoE 保留完整 up_proj 更新；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/76056
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/pull/76064
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm issue #76056（open，2026-12-20，vLLM 0.35.0，H200，NVIDIA-Nemotron-3-Nano-30B-A3B-BF16）与 PR #76064：enable_mixed_moe_lora_format=True 时 LoRAModelManager._convert_3d_to_2d_moe_lora 把 routed experts 上的 PEFT 3D 格式 LoRA（target_parameters）转成 per-expert 2D 布局，像门控 MoE 一样把第一个投影的 lora_B 拆成 gate 半 w1 与 up 半 w3（model_manager.py:1186-1197）。Nemotron-H 的 experts 是非门控（is_non_gated_moe=True，relu2_no_mul），FusedMoEWithLoRA 只保留单个 w13 slice（fused_moe.py:58），set_lora 只拷贝 w1（fused_moe.py:448），即只保留 up_proj lora_B 的前半行；adapter 对 up_proj 输出后半的更新被丢弃，推理引擎实际服务的 adapter 与训练出的不同。issue 给出复现：构造 experts.up_proj lora_B 只有一半行非零，加载后推理输出与 PEFT 参考不一致，无报错。PR 在 3D→2D 转换时为非门控 MoE 保留完整 up_proj 更新（不再拆 w1/w3 丢弃一半）。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/vllm-project/vllm/issues/76056 （open）；修复 PR https://github.com/vllm-project/vllm/pull/76064 （open）
+  behavior: 在 vLLM 0.35.0 上用非门控 MoE 模型（如 NVIDIA Nemotron-3-Nano-30B-A3B）加载 3D 格式 PEFT expert LoRA，并开启 enable_mixed_moe_lora_format=True 时，adapter 对 up_proj 后半输出的更新会被丢掉，模型实际服务的是被截断的 adapter；输出与 PEFT/训练目标静默偏离，服务不报错，只有对比加载前后 adapter 效果或逐 token 与参考比对才能发现。
+  trigger_surface: vLLM 0.35.0 / main；Nemotron-H 等非门控 MoE（relu2_no_mul）；3D 格式 expert LoRA（target_parameters）；enable_mixed_moe_lora_format=True
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

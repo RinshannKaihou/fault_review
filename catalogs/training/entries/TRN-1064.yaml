@@ -1,0 +1,56 @@
+id: TRN-1064
+legacy_ids: []
+slug: trl_grpo_constant_reward_sum_then_normalize
+aliases: []
+title: TRL GRPO 同酬组浮点残差致非零 advantage
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: trl
+    component: GRPO sum_then_normalize
+  behavior: 默认 sum_then_normalize 对组内加权总酬减均值再除(nanstd+1e-4)；同酬组 fp32 均值有 1-ULP 残差，被小 std 放大成非零 advantage。
+effect:
+  objects:
+  - 训练信号
+  - 训练轨迹
+  detail: 同 prompt 8 条 completion 两 reward 全等时，默认聚合+reward_weights=[1,0.2] 得 advantage=0.0011906、首步 grad_norm=0.000845（应全 0）；权重 0.3 为 -0.0011906，0.25 才 0。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '待定（issue open，2026-12-19；建议加权总酬 max==min 的组中心化后置零，延续 #8944 对 normalize_then_sum 的修复；未见修复 PR）'
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/9137
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0911
+pattern: PAT-TRN-0092
+original:
+  mechanism: 'huggingface/trl #9137（open，2026-12-19，main 24adb7d5）：GRPOTrainer 默认聚合 sum_then_normalize（grpo_trainer.py L3074-L3102）在组内对 reward 求均值、中心化后除以 nanstd+1e-4。当一个 prompt 的 8 条 completion 对两个 reward function 都取相同值时，理论 advantage 应为 0；但 fp32 下加权总酬 1.2 的精确值是 1.2000000476837158，CPU 组均值却是 1.1999999284744263，1-ULP 残差除以 nanstd+1e-4 被放大。issue 是 #8944（已合并，修 normalize_then_sum）的后续：实测 weight=0.2 得到 advantage=0.001190575654618442、首步 grad_norm=0.000845428672619164，weight=0.3 得到 -0.001190575654618442，weight=0.25 才为 {0.0}；scale_rewards=''batch'' 同现，''none'' 下减法也留残差。报告者局部实验（对组内非缺失加权总酬完全相等的组只用公共基线）使三组均归零，但尚未上 GPU/分布式/长跑。'
+  source: https://github.com/huggingface/trl/issues/9137
+  behavior: TRL GRPO 训练里，如果某个 prompt 组的全部 completion 得到完全相同的多项加权奖励（例如全对/全错、格式与正确性都相同），理论上这一组没有任何偏好、advantage 应全为 0、首步梯度为 0；但默认 sum_then_normalize 下部分 reward 权重（如 [1.0, 0.2]/[1.0, 0.3]）会给出 ±0.00119 的非零 advantage 和 0.000845 的梯度范数，符号随权重变化，等于用 fp32 舍入噪声推着策略更新。loss 与 reward 曲线看起来正常。
+  trigger_surface: TRL 1.21.0.dev0 at 24adb7d5，CPU；GRPOConfig 默认聚合 sum_then_normalize + 组内奖励全相等 + reward_weights 使加权总酬出现 fp32 均值残差（如 [1.0,0.2]/[1.0,0.3]）。
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  updates:
+  - date: '2026-12-20'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

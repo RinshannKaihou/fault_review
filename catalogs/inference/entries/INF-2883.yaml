@@ -1,0 +1,54 @@
+id: INF-2883
+legacy_ids: []
+slug: vllm_ascend_mx_scale_loader_copy_corrupt
+aliases: []
+title: MX scale 权重加载绕过 copy_weight_ 损坏 E8M0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm-ascend
+    component: MX scale weight_loader
+  behavior: 四处权重loader绕过copy_weight_，直接用Tensor.copy_/fill_(item)将float8_e8m0fnu/float4_e2m1fn_x2拷入同宽uint8参数，做数值转换而非保留原始位模式。
+effect:
+  objects:
+  - 模型权重
+  - 数值结果
+  detail: 加载含float8_e8m0fnu/float4_e2m1fn_x2 MX scale的checkpoint，经4个loader拷入同宽uint8参数：CPU/H2D上直接copy_静默损坏256个E8M0编码中255个；Ascend上可能报aclnnInplaceCopy 561103失败。
+  visibility: 静默错误
+mitigation:
+  detect: 对 float8_e8m0fnu/float4_e2m1fn_x2 的 scale 张量用 4 条 loader 分别加载到 uint8 参数，保存后逐字节比对原始 checkpoint 位模式；CPU/H2D 与 Ascend 路径都要测，确认不触发 aclnnInplaceCopy 561103。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/26535 （open，2026-12-16；把 4 处 loader 改为走上游 copy_weight_ 的原始字节保留语义，未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/26535
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR 26535（open，2026-12-16）：上游 vLLM PR #65256 更新 copy_weight_，使 1 字节容器 dtype（torch.float8_e8m0fnu、torch.float4_e2m1fn_x2、uint8、int8）拷入同宽参数时通过 src.view(dst.dtype) 保留原始位模式而不是做数值转换，并让 LoadPlan 直接 reload 识别；vllm-ascend 仍有四处 loader 绕过 copy_weight_：1) quantization/method_adapters.py 的 _make_mx_scale_weight_loader（RowParallelLinear MXFP8/MXFP4 scale，exact-shape 和 unaligned-TP narrow 两路都绕过）；2) weight_switch/linear.py 的 _prepare_layer_for_nested_weight_load；3) models/minimax_m3/msa_m3.py 的 AscendMiniMaxM3QKVParallelLinearWithIndexer/AscendMiniMaxM3IndexerLinear weight_loader；4) quantization/methods/kv_cache/mxfp_c8.py 的 _quant_weight_loader（单元素 fill_(loaded_weight.item()) 强制 D2H 同步，多元素 param.data.copy_）。PR 描述：把 float8_e8m0fnu/float4_e2m1fn_x2 checkpoint 装入 uint8 参数时，CPU/H2D 上直接 Tensor.copy_() 静默损坏 256 个 E8M0 scale 编码中的 255 个，在 Ascend 上还可能抛 RuntimeError: call aclnnInplaceCopy failed 561103。'
+  source: GitHub vllm-project/vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/26535 （open，2026-12-16，含 4 处路径与根因说明）
+  behavior: 在 vllm-ascend 上加载带 MXFP8/MXFP4/FP4 KV 量化的模型时，scale 张量通过 4 条权重 loader 拷贝到 uint8 参数会被当成数值转换而不是原样搬运：CPU/H2D 路径上 256 种 E8M0 指数编码有 255 种被悄悄改成别的值，模型启动不报错却用错 scale 推理；Ascend 路径则可能直接报 aclnnInplaceCopy 561103 失败。
+  trigger_surface: vllm-ascend 量化模型加载 + checkpoint 含 float8_e8m0fnu/float4_e2m1fn_x2 的 MX scale 张量 + 走四个直接 Tensor.copy_/fill_ 的 loader（quantization/method_adapters、weight_switch、minimax_m3、mxfp_c8）
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail

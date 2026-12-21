@@ -1,0 +1,53 @@
+id: TRN-1050
+legacy_ids: []
+slug: verl_vllm_sparse_nccl_cutedsl_w13_corrupt
+aliases: []
+title: verl sparse_nccl 遇 CuTe-DSL 写坏 w13
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: verl
+    component: vllm_sparse_nccl 权重同步
+  behavior: vLLM 0.35 在 SM90 默认选 FlashInfer CuTe-DSL MoE，加载后把 w13 改成 [up|gate] 交错布局；SparseNCCL 权重补丁按 checkpoint 行号直写，未重交错
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: vLLM 0.35 + verl main，Qwen3-30B-A3B bf16：首次全量 seed 后 w13 gate/up 行错位，无报错生成乱码；4 个 prompt 贪心 token 0/4 与 fresh load 一致，moe_backend=triton 对照 4/4
+  visibility: 静默错误
+mitigation:
+  detect: SM90 + vLLM 0.35 下 sparse_nccl 首轮 seed 后比对引擎 w13 与 fresh load 张量并逐 token 比对贪婪输出；检查 moe_backend 实际选择与 w13 布局
+  fix: 规避：vLLM sparse 示例固定 moe_backend="triton"（issue 实测 4/4 恢复）；vllm#73265 文档已声明 FlashInfer/AITER 不支持 sparse NCCL，vllm#66002 仅提议告警；未见 verl 侧修复 PR
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/9357
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'verl-project/verl #9357（open，2026-12-18，verl main f46cf8c2；2×H100 SM90、driver 580.196.07、torch 2.14.0+cu130、vllm 0.35.0、flashinfer-python 0.7.6.post1、nvidia-cutlass-dsl 4.8.0、transformers 5.24.1）：vLLM 0.35 在 SM90 默认选择 FlashInfer CuTe-DSL unquantized MoE backend，其 convert_to_unquantized_kernel_format 调 interleave_w13_up_gate_for_flashinfer_cutedsl_sm90，把 w13 从 checkpoint 顺序 [gate;up] 重排为 [up 0:32 | gate 0:32 | ...] 交错布局。vLLM 的 SparseNCCLWeightTransferEngine.start_weight_update 为空操作，finish_weight_update 只调 finalize_model_weights 跳过量化 post-load hooks；补丁经 RoutedExperts._load_w13 按 checkpoint 行号 g 直写存储行 g。verl 的 VLLMWeightTransferCheckpointEngine._send_sparse_weights._seed（verl/checkpoint_engine/vllm_weight_transfer.py:470-497）及后续稀疏补丁因此落在交错存储里而不再重交错。复现：修改 vLLM 0.35 的 examples/rl/rlhf_sparse_nccl.py 在 GPU0 trainer/GPU1 engine（TP=1、eager、expert parallel）发送与 verl _seed 相同的全量稀疏补丁（Qwen3-30B-A3B bf16 共 30,532,122,624 元素、442 次 flush、512MB bucket），默认 CuTe-DSL 下 4 个 prompt 贪心 token 与 fresh load 相同者 0/4、生成乱码，w13 与 fresh load 不一致；固定 moe_backend="triton" 后 4/4 恢复。vllm#73265 文档声明 FlashInfer/AITER MoE backend 不支持 sparse NCCL 且多数违规无法检测，vllm#66002 仅提议 warning。'
+  source: https://github.com/verl-project/verl/issues/9357
+  behavior: 在 H100 + vLLM 0.35 上使用 verl 的 vllm_sparse_nccl delta 权重同步时，只要 MoE 模型是 bf16（默认选 FlashInfer CuTe-DSL 后端），从第一次全量 seed 起路由器专家的 gate/up 权重就被写进错误的交错位置：更新不报错、进程正常，但推理生成变成乱码，4 个 prompt 的贪心结果 0/4 与重新加载同一 checkpoint 一致；换回 Triton 后端或关闭该同步后端才恢复正常。
+  trigger_surface: verl main + vllm_sparse_nccl（VLLMWeightTransferCheckpointEngine）/ Qwen3-30B-A3B 等 bf16 MoE；vLLM 0.35.0 在 Hopper SM90 默认选 FlashInfer CuTe-DSL backend；issue 在 vLLM 示例中复现 sender，未跑 verl 端到端
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: RL训练回路
+        to: 权重/检查点

@@ -1,0 +1,57 @@
+id: TRN-1076
+legacy_ids: []
+slug: opsnn_l2_loss_workspace_clobbers_syncall
+aliases: []
+title: l2_loss 原始 workspace 覆盖 SyncAll 系统区
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: l2_loss kernel
+  behavior: 把原始 workspace 而非 GetUserWorkspace 传入核，多核归约写 offset 0 覆盖 SyncAll 的 16MiB 系统区；FP32 reduceWork 仅 64B 且缺多类屏障。
+effect:
+  objects:
+  - 数值结果
+  - 训练信号
+  detail: FP32 下 reduceWork 仅 64 字节而 ReduceSum 最多写 1536 字节，越界 UB；多核归约的 Core 0 还在 DataCacheCleanAndInvalid 早于 SyncAll 时用标量读 workGm 可能拿到陈旧值；issue 为源码审计，无上板实测。
+  visibility: 静默错误
+mitigation:
+  detect: 多核主管道检查 workspace 传入是否经 GetUserWorkspace，并对 16MiB 系统区 offset 0 设哨兵确认未被写入；racecheck/memcheck 覆盖 reduceWork 越界与 SyncAll 前后同步。
+  fix: 待定（issue 给出 GetUserWorkspace、独立 reduceWorkBuf、补齐 PIPE_V/V_S/S_V/V_MTE3/PIPE_ALL 屏障、Core 0 改 MTE2 读 workGm 及 tiling 校验；未见修复 PR/MR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13357
+  kind: gitcode_issue
+relations: []
+pattern: PAT-TRN-0107
+original:
+  mechanism: 'cann/ops-nn #13357（open，2026-12-21，master 8ead13e）：experimental/loss/l2_loss。1）op_host/l2_loss_tiling.cpp:73-77 预留 usrSize(16MiB)+sysWorkspaceSize(16MiB)，但 op_kernel/l2_loss.cpp:22 把原始 workspace 直接传给 op.Init，而不是 AscendC::GetUserWorkspace(workspace)；多核路径（ELEMENTWISE_TPL_SCH_MODE_1）的 InitGlobalMemory(workGm,...) 与 SetAtomicAdd 会写到系统 workspace offset 0，覆盖 AscendC::SyncAll<true>() 使用的系统区。2）op_kernel/l2_loss.h:129-130/174-179/203/226：FP32 下 reduceWork 指向 tmpBuffer 末尾仅 16 个 float=64 字节的 SLOT_STRIDE 区，ReduceSum<float> 写入 ceil(tileLen/64) 个 float（现有 8448 元素 UT 已是 528B，满 24560 tile 达 1536B），越过 tileSumBuf 和 UB 末尾；half/bf16 下 reduceWork 与 tileFloat 别名。3）L198-267 的 Cast→Muls→Mul→ReduceSum 无 PipeBarrier<PIPE_V>，ReduceSum→GetValue、Duplicate→SetValue、SetValue→DataCopy、Cast→DataCopyPad、SetAtomicAdd→SyncAll 等跨 pipe 依赖均未同步；DataCacheCleanAndInvalid 在 SyncAll 之前，Core 0 之后的 workGm.GetValue(0) 可能读到陈旧 cache line。4）tileNum==0 时 static_cast<uint64_t>(tileNum-1) 下溢并仍调用 CopyIn(0)/DeQue；tiling 对 currentWorkspace 未判空、blockSize/elemsPerBlock/tileDataNum==0 未拦截且未把 ReduceSum work buffer 计入 UB 预算。'
+  source: https://gitcode.com/cann/ops-nn/issues/13357
+  behavior: NPU 上多核调用 l2_loss（experimental/loss/l2_loss）时，用户归约 workspace 与 AscendC SyncAll 的 16MiB 系统 workspace 共用 offset 0，归约写/原子加可能踩掉系统区；同时 FP32 归约把结果写到只有 64 字节的 UB 槽里，最多需要 1.5KB。算子与训练进程都不会主动报错，产物总和/均值可能被踩坏或读回陈旧 cache 值，属于训练 loss 数值静默错误；issue 仅给出源码级缺陷，未附上板失败日志。
+  trigger_surface: cann/ops-nn master 8ead13e 的 experimental/loss/l2_loss；多核模式 ELEMENTWISE_TPL_SCH_MODE_1、FP32/FP16/BF16，尤其大 tileLen 与 tileNum==0 空闲核
+  discovery: 2026-12-21 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

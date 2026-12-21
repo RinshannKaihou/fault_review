@@ -1,0 +1,61 @@
+id: INF-2978
+legacy_ids: []
+slug: vllm_muse_spark_sm90_router_tile_greedy_change
+aliases: []
+title: Muse Spark SM90 router tile 改加法顺序翻贪心
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: vllm
+    component: Muse Spark SM90 router
+  behavior: SM90 BF16x3 router 每 K tile 提升 FP32 累加；selector 对 160 行选 64-wide、余 32 行选 128-wide K tile，同 8 splits 加法顺序不同，同行 logits 不同。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 'H200 Muse Spark：复用 128/160 prompt token 时 greedy 答案从 42 变重复 1024 token；6381/8192 router logits 不同，首步已差、step63 选 token 不同；PR #75681 固定 64-wide tile。'
+  visibility: 不可复现
+mitigation:
+  detect: H200 上 Muse Spark 跑同一请求分别在冷/前缀缓存命中下比较首步 router logits 与 greedy 输出；构造 160 token 中复用 128 token 即可复现。
+  fix: PR https://github.com/vllm-project/vllm/pull/75681 （open，未核实合入/发布；8192 特征/256 专家、8 splits 时保持 K tile 64-wide 并三阶段 pipeline）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75681
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm Muse Spark 在 H200（SM90）上的 BF16x3 router kernel：每 K tile 把高项提升到 FP32 累加器一次。kernel selector 对 160 行选择 64-wide K tile、对剩余 32 行选择 128-wide K tile，两者都 8 K splits，导致相同行的加法顺序不同。实测复用 160 个 prompt token 中的 128 个时 greedy 答案改变：新请求答案 42，命中前缀缓存的请求开始重复并用满 1024 输出 token；首步分数已有差异，选中 token 在 step 63 首次分叉；合成 kernel 复现中 8192 个 router logits 有 6381 个不同。PR #75681（open，2026-12-18）对 8192-feature/256-expert 形状在 selector 选 8 splits 时保持 64-wide K tile 并改用 3 pipeline stages，保持行 tile 和 split 数不变。'
+  source: https://github.com/vllm-project/vllm/pull/75681 （open，2026-12-18）
+  behavior: 在 H200 上用 vLLM 跑 Muse Spark 模型：同一 prompt 冷启动与命中前缀缓存（复用 128/160 prompt token）会得到不同答案，后者从第一步起分数就有差并最终重复 1024 token 不回答；kernel 层 8192 个 router logits 有 6381 个不同，无报错。修复固定 K tile 后两者一致。
+  trigger_surface: NVIDIA H200/SM90 + vLLM Muse Spark；BF16x3 router，8192 特征/256 专家，8 K splits；前缀缓存命中改变 token tile 配置
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: MoE路由
+      effect:
+        from: 输出内容
+        to: 数值结果
+      visibility:
+        from: 静默错误
+        to: 不可复现

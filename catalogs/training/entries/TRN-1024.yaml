@@ -1,0 +1,56 @@
+id: TRN-1024
+legacy_ids: []
+slug: torch_npu_triton_experimental_int32_max_dim_indices_wrong
+aliases: []
+title: triton_experimental int32 max 索引全错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: TE int32 归约索引
+  behavior: triton_experimental 在 XBLOCK=16/R0_BLOCK=256 等分块下编译 int32 max/min.dim 归约，values 正确但索引计算错误（递增行返回 255 而非 4095）。
+effect:
+  objects:
+  - 数值结果
+  detail: 950DT_9582/CANN9.2.1/torch2.15：2048×4096 int32 递增输入 max(dim=1) 的 2048 个索引全部与 CPU eager 不一致，amax/amin/max.values 正常；无异常，下游用索引 gather 会读错元素。
+  visibility: 静默错误
+mitigation:
+  detect: 在 950DT 上用 triton_experimental 编译 int32 x.max(dim=1)，对递增矩阵断言索引==4095；同时保留 amax/amin/min(dim=0) 以维持编译形态。
+  fix: 修复 PR https://gitcode.com/Ascend/pytorch/pull/51972（open，2026-12-17）：int32 输入无损升 int64 后走原生 max/min.dim fallback，仅当图消费索引输出时触发；未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6955
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/pull/51972
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2919
+original:
+  mechanism: 'Ascend/pytorch torch_npu 的 triton_experimental 后端（Ascend950DT_9582 A5、CANN 9.2.1、PyTorch 2.15.0+cpu+torch_npu master 0a1d2a561e、关闭 static launcher）在编译 torch.compile(fullgraph=True) 组合归约 fn(t)= (t.amax(), t.amin(), t.max(dim=1), t.min(dim=0)) 时，对 2048×4096 int32 递增输入：amax/amin/max.values/min.values 与 CPU eager 一致，但 max(dim=1) 的 2048 个索引全部错误。PR #51972 在真机上定位到特定 Triton 分块 XBLOCK=16、R0_BLOCK=256、num_warps=16、num_stages=2 时每行 4096 个严格递增元素返回索引 255（应 4095）；修复方式是对 NPU int32 的 aten.max.dim/aten.min.dim 增加 Native fallback（int32 无损升 int64 调原生算子，values 转回 int32、indices 保持 int64），并用 _current_node_uses_all_tuple_outputs((1,)) 只在图画消费索引输出时触发。'
+  source: https://gitcode.com/Ascend/pytorch/issues/6955（open，2026-12-17）+ 修复 PR https://gitcode.com/Ascend/pytorch/pull/51972
+  behavior: 在 Ascend 950 上把包含 int32 归约 max(dim)/min(dim) 的模型或数据代码交给 torch.compile 的 triton_experimental 后端时，归约出的最大值数值看似正常，但对应的 argmax/argmin 索引整批是错的（例如每行最大值都在最后一列，2048 行索引却全是 255 而不是 4095）；没有异常或告警。下游一旦用这些索引做 gather、top-k 或定位，就会静默读到错误元素。
+  trigger_surface: Ascend950DT_9582（A5）/CANN 9.2.1、PyTorch 2.15.0+cpu + torch_npu master；TORCHINDUCTOR_NPU_BACKEND=triton_experimental、fullgraph=True、int32 输入且使用 max/min 的索引输出。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

@@ -1,0 +1,57 @@
+id: TRN-1021
+legacy_ids: []
+slug: deepspeed_zero3_universal_ckpt_group_hparams_step_shared
+aliases: []
+title: ZeRO-3 universal ckpt 参数组超参串组
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: deepspeed
+    component: ZeRO-3 universal ckpt 加载
+  behavior: ZeRO-3 universal 加载把保存的 param_groups[0] 复制进所有组，并让各子组共用同一 state_step 张量；ZeRO-1/2 路径按 zip 配对组。
+effect:
+  objects:
+  - 优化器状态
+  - 训练轨迹
+  detail: CPU 复现：加载 universal ckpt 后 decay/no-decay 两组 (lr, wd) 全变成 group0 的值（bias/norm 吃到 wd 且 lr 翻倍）；AdamW 子组共享 step，resume 2 步 step 2→6 而非 4；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: ZeRO-3 universal ckpt 恢复后打印各 param group 的 lr/weight_decay 与各子组 step 张量 id，比较是否与保存时一致；跑 2 步核对 step 增量。
+  fix: 报告者称 PR https://github.com/deepspeedai/DeepSpeed/pull/9080（open，2026-11-13 创建，2026-12-17 仍 open，未合入/未发布）的 commit 07c4ddd 已修复两症状；正式合入与发布未核实
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9327
+  kind: github_issue
+- url: https://github.com/deepspeedai/DeepSpeed/pull/9080
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'DeepSpeed stage3.py 的 load_hp_checkpoint_state_from_checkpoint_dir_stage3 在加载 universal checkpoint 时（L4172-L4178）把保存的 param_groups[0] 复制成每个参数组，并在 L4150/L4167 让所有子组指向同一个 state_step 张量；ZeRO-1/2 的 base_optimizer.py L392-L418 则用 zip 逐组配对。结果是 decay/no-decay 两组优化器超参被 group0 覆盖（bias/norm 获得 weight decay、其 lr 按组0 翻倍），AdamW 多个子组共享同一个 step 张量，恢复后两步训练把 step 从 2 推到 6 而不是 4。issue 附单进程 CPU 最小复现（one-rank process group，无端口），并指出 PR #9080 的 commit 07c4ddd 已修两症状，询问是否并入该 PR。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9327（open，2026-12-17）；相关修复 PR https://github.com/deepspeedai/DeepSpeed/pull/9080（open，未合入）
+  behavior: 用 DeepSpeed ZeRO-3 加载 universal checkpoint 续训时，训练不报错但优化器状态被悄悄改错：所有参数组的 weight_decay/lr 都变成第 0 组的设置（常见 decay/no-decay 分组下 bias 和 norm 开始被衰减、lr 翻倍），AdamW 的 step 计数被共享，续训两步计数从 2 直接跳到 6。loss 仍能下降，只有逐组检查超参或对比连续训练轨迹才发现偏离。
+  trigger_surface: DeepSpeed ZeRO-3 + load_universal/universal checkpoint（load_checkpoint load_optimizer_states=True）；存在多个 optimizer param group（不同 lr/weight_decay）或 sub_group_size 子组；issue 为 CPU 单 rank 复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: github_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem

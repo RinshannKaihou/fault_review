@@ -1,0 +1,56 @@
+id: TRN-1009
+legacy_ids: []
+slug: cann_ring_attention_update_softmax_sum_overflow
+aliases: []
+title: RingAttentionUpdate softmaxSum 溢出输出归零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: RingAttentionUpdate 归一化
+  behavior: 两侧 softmaxSum 直接相加，同为 3e38 时和溢成 +Inf、权重变 0，out_attn 归零；零和/全掩码未处理成 NaN，Host CheckDtypeValid 逻辑或绕过混合 dtype。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 910B4/CANN 9.3.0：两侧 sum=2 时输出 3；改 sum=3.0e38 后 SBH/TND 的 out_sum=Inf、out_attn=0（应 3，100% 偏差）；两侧 sum=0/全掩码输出 4096/4096 NaN；仅 curSum FP16 时二段才报 561000。
+  visibility: 数值异常
+mitigation:
+  detect: 在 910B4 上跑 aclnnRingAttentionUpdate 对照：两侧 sum=2 与 3e38+3e38（SBH/TND）、sum=0/负 inf max、混合 curSum FP16，检查 out_sum/out_attn/NaN 数与两段返回码。
+  fix: 待定（#9965 open，2026-12-16；建议归一化前等比例缩放权重防溢出、单独处理零分母并修 Host CheckDtypeValid 联合校验，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9965
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2902
+original:
+  mechanism: 'cann/ops-transformer issue #9965（open，2026-12-16；Ascend910B4 arch22，CANN 9.3.0，ops-transformer 分支 e4f02e4c，libopapi 直调）：aclnnRingAttentionUpdate 在 910B4 上有三组问题。(1) 严格正数合法输入：两侧 softmaxMax 相同、prevAttnOut=2、curAttnOut=4、两侧 softmaxSum 同为 2 时输出 3；把两侧 sum 同时换成有限正数 3.0e38（权重比例仍应 1:1）后，SBH 与 TND 布局下 out_sum 变为 +Inf、out_attn 由应 3.0 变成 0.0（相对误差 100%），两段接口与流同步返回码 0。(2) 两侧 sum=0 或全掩码/负 inf max 边界：4096/4096 输出全 NaN、out_sum=0 或 NaN（属文档正数前提外的健壮性请求）。(3) 非法混合 dtype：仅 curSoftmaxSum 为 FP16（其余 FP32）时 GetWorkspaceSize 返回 0，第二阶段才报 561000，Host CheckDtypeValid 的逻辑或组合放过。修复建议归一化前对权重等比例缩放避免中间加法溢出、单独处理零分母，并核查 Host CheckDtypeValid 对四个统计量的联合判断。'
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9965 （open，2026-12-16，含三组原生复现与输出日志）
+  behavior: 在 Ascend 910B 上用环形注意力的 aclnnRingAttentionUpdate 合并两段 softmax 统计做长序列上下文并行训练前向时，若两侧 softmaxSum 都是合法有限正数但接近 FP32 上限（各 3e38），相加溢出成 +Inf，归一化后注意力输出由应有的加权值 3 直接变成 0（100% 偏差）；若一侧或两侧为 0/全掩码还会整块输出 NaN，接口返回成功无告警。正常 sum=2 输入正确。
+  trigger_surface: Ascend910B4（arch22）+ CANN 9.3.0 + aclnnRingAttentionUpdate（SBH/TND）+ 两侧 softmaxSum 同约 3e38 使和溢出（或 sum=0/全掩码边界、混合 dtype 校验）
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

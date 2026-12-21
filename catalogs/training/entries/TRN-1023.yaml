@@ -1,0 +1,51 @@
+id: TRN-1023
+legacy_ids: []
+slug: torch_npu_triton_experimental_scatter_drops_write
+aliases: []
+title: triton_experimental scatter 漏写第二个元素
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: TE scatter lowering
+  behavior: Ascend950 A5 triton_experimental 编译 aten.scatter.src 时，小张量两元素间接写回只保留第一次写入，第二个目标保持原值 0；修复前 lowering 未避开该路径。
+effect:
+  objects:
+  - 数值结果
+  detail: x=zeros(2,3) fp32，scatter(dim=1, index=[[0],[2]], src=ones(2,1))：CPU/NPU eager 第二行 [0,0,1]，编译输出 [0,0,0]；不接 ReLU 也复现，无编译/运行报错。
+  visibility: 静默错误
+mitigation:
+  detect: 在 950DT 上用 triton_experimental 编译小张量两元素 scatter（index 指向不同行），与 eager 输出对拍；检查第二个目标是否被写。
+  fix: 修复 PR https://gitcode.com/Ascend/pytorch/pull/51919（open，2026-12-17）：索引元素数无法静态证明 >2 时先复制目标张量再调用原生 aten.scatter_.src 规避；性能影响未测，未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6946
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/pull/51919
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'Ascend/pytorch 的 triton_experimental 后端在 Ascend950DT（A5）/CANN 9.3.0-beta.1、torch 2.13.0+cpu、torch_npu master 上编译 aten.scatter.src：对 2×3 全零 FP32 张量沿第 1 维用 index=[[0],[2]] 与全 1 源执行 torch.scatter，CPU 与 NPU eager 第二行均为 [0,0,1]，编译结果第二行仍是 [0,0,0]，即两个元素的间接写回只落了第一个；不接 ReLU 也复现。修复 PR #51919 在 lowering.py 的 aten.scatter.src 路径中，若不能静态证明索引元素数大于 2，则先复制目标张量再调用原生 aten.scatter_.src（绕开 A5 两元素间接写回丢写），并新增 test_partial_scatter_preserves_unwritten_elements（int32/int64 索引、断言编译结果与 eager 一致且输入未改）。'
+  source: https://gitcode.com/Ascend/pytorch/issues/6946（open，2026-12-17）+ 修复 PR https://gitcode.com/Ascend/pytorch/pull/51919
+  behavior: 在 Ascend950 上用 torch.compile(triton_experimental) 编译含小张量 torch.scatter 的图时，如果只有两个索引项分别写不同行，编译后的 kernel 会静默漏写第二项：目标行保持初始化值 0，而 eager 和 CPU 都是 1。没有报错/越界提示，模型前向或数据增强里用到 scatter 更新时部分元素永远不被写入，训练输出与 eager 对拍不一致却难以在 loss 曲线上定位。
+  trigger_surface: Ascend950DT（A5）/CANN 9.3.0-beta.1、torch 2.13.0+cpu、torch_npu master；TORCHINDUCTOR_NPU_BACKEND=triton_experimental + torch.compile + aten.scatter.src，索引元素数<=2。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

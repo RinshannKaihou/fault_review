@@ -1,0 +1,50 @@
+id: INF-3025
+legacy_ids: []
+slug: vllm_ascend_batch_invariant_matmul_broadcast_drop
+aliases: []
+title: batch-invariant matmul 丢弃广播批次
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: batch_invariant matmul
+  behavior: 3D×3D 直接委托 bmm 且按 a.shape[0] 循环索引 b[i]，4D×4D 只按 a 的 batch/heads 重塑两操作数，未计算广播后批次；bmm 不校验 batch 相等与空批。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: (1,M,K)@(B,K,N) 只算 batch 0 返回 (1,M,N) 静默丢弃其余批次；(B,M,K)@(1,K,N) 抛 IndexError；4D (2,1,M,K)@(1,2,K,N) 错配切片返回 (2,1,M,N)；空批 stack 失败。
+  visibility: 静默错误
+mitigation:
+  detect: 在 batch-invariant 模式下测 3D/4D 广播 matmul 与 bmm：检查输出 shape 和每个 batch 内容，覆盖 (1,M,K)@(B,K,N)、(B,M,K)@(1,K,N)、(2,1,M,K)@(1,2,K,N) 与空批。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27276 （open，按 torch.broadcast_shapes 展开并补 bmm 校验；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/27272
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27276
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #27272（open，2026-12-20）与 PR #27276：VLLM_BATCH_INVARIANT=1 时 enable_batch_invariant_mode() 在 Triton 可用时把 aten::bmm 无条件绑到 bmm_batch_invariant()，未安装 AscendC batch_invariant_ops 时把 aten::matmul 绑到 matmul_batch_invariant()。两个 wrapper 违反 torch.matmul/bmm 的形状与广播契约：(1) 3D×3D matmul 直接委托 bmm，bmm 循环 range(a.shape[0]) 并索引 b[i]，未计算广播 batch；(1,M,K)@(B,K,N)（B>1）只算 batch 0 返回 (1,M,N) 静默丢弃其余 batch，(B,M,K)@(1,K,N) 索引 b[1] 抛 IndexError；直接 bmm 也不校验 batch 相等。(2) 4D×4D 分支只从 a.shape 取 batch/heads 并把两操作数重塑成 batch*heads，(2,1,M,K)@(1,2,K,N) 因乘积同为 2 静默错配切片返回 (2,1,M,N)，(1,2,M,K)@(4,2,K,N) 抛 RuntimeError；4D×2D、3D×4D 等合法组合抛 ValueError。(3) 空 batch 导致 torch.stack([]) RuntimeError，零尺寸矩阵可能启动零 grid kernel。PR 用 broadcast_shapes+expand+math.prod 统一 2D/ND 路径，bmm 显式校验 rank/batch/inner/dtype/out 并短路空张量，同时覆盖 4D/5D 合法组合。'
+  source: 2026-12-20 每日扫描（NPU 共享批次 batch-20261220T230022920045-jgmh8u9o）。https://github.com/vllm-project/vllm-ascend/issues/27272 （open）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/27276 （open）
+  behavior: 在 vllm-ascend 开启 VLLM_BATCH_INVARIANT=1 后，用带广播 batch 的 torch.matmul/torch.bmm（例如 (1,M,K)@(B,K,N) 或 (2,1,M,K)@(1,2,K,N)）推理：服务不报错，但输出 shape 可能只有 (1,M,N) 或 (2,1,M,N)，其余 batch 的结果被静默丢弃或错配到无关切片；反向广播组合直接 IndexError，空 batch 抛 RuntimeError。普通 2D×2D 与无广播 3D×3D 正常，只有检查 batch 维输出或与 torch 参考比对才能发现。
+  trigger_surface: vllm-ascend main（commit 8edc0f26）；VLLM_BATCH_INVARIANT=1；Triton 可用；torch.matmul/torch.bmm 的 3D/4D/5D 广播或空 batch 输入
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

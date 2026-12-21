@@ -1,0 +1,56 @@
+id: INF-2950
+legacy_ids: []
+slug: ops_transformer_mhc_pre_sinkhorn_tiny_splitk_rounding
+aliases: []
+title: MhcPreSinkhorn tiny 路由 K 切分致 token 翻转
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: mhc_pre_sinkhorn tiny 路由
+  behavior: tiny路由（tiling key 3，needGrad=false且bs<=32的解码形状）此前固定按8个Cube核重切K，改变Mmad部分和及Part2严格顺序FP32累加的边界/顺序
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: needGrad=false、bs<=32的tiny路由下，hpost/hres相对original约1e-6，A3 D=7168为2.3e-7~1.2e-6；DeepSeek V4 MTP贪心解码可致token翻转、门禁用例失败；MHC_PRE_TINYBS=off正常，修复后54/54逐位一致
+  visibility: 静默错误
+mitigation:
+  detect: 同输入比较 MHC_PRE_TINYBS=auto（tiny）与 off（original）的 hpost/hres 是否逐位一致；在 vllm-ascend DeepSeek V4 MTP 贪心用例检查 token 翻转。
+  fix: PR https://gitcode.com/cann/ops-transformer/merge_requests/20057 （未核实合入/发布；修复让 tiny 沿用 original 的 K 分片与分片内轮次）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10080
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/merge_requests/20057
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-transformer mhc/mhc_pre_sinkhorn（Ascend 910_93/A3 24 AIC、910B3/A2 20 AIC，CANN 9.3.0.P257/9.2.1，master bc1de1b00）的 tiny 路由（tiling key 3，needGrad=false 且 bs<=32 的解码形状）此前固定按 8 个 Cube 核重新切分 K（splitK=ceil(K/8)，如 D=5120 时 8 片×2560；original 按核数 20 片×1024），各 K 分片的 Mmad 部分和及 Part2 中 ReduceSumARAPerf 严格顺序 FP32 累加的边界/顺序随之改变，hpost/hres 相对 original 偏差约 1e-6（A3 D=7168 时最高约 1.2e-6）。该差异在 DeepSeek V4 MTP 等贪心解码用例中会翻转 token，导致 vllm-ascend 切到 CANN mhc 算子后门禁用例失败；设置 MHC_PRE_TINYBS=off 回退 original 正常。修复 PR !20057 让 tiny 沿用 original 的 multCoreSplitKSize/cubeBlockDimK/kL1Size/cvLoopKSize，只改发射核数与核内分块，修复后 54 个形状/用例 tiny 与 original 逐位一致。
+  source: https://gitcode.com/cann/ops-transformer/issues/10080 （open，2026-12-18）；修复 PR https://gitcode.com/cann/ops-transformer/merge_requests/20057
+  behavior: 在 Ascend 910_93（A3）上用 DeepSeek V4 MTP 的贪心解码调用 mhc_pre_sinkhorn，默认 tiny 路由（bs<=32）时服务不报错，但 hpost/hres 与关掉 tiny 回退 original 路由的结果存在约 1e-6 的相对差异（D=7168 时 2.3e-7~1.2e-6），足以让贪心 token 翻转、门禁用例失败；设 MHC_PRE_TINYBS=off 后正常，修复后 54/54 用例逐位一致。
+  trigger_surface: Ascend 910_93/A3 或 910B3/A2 + CANN 9.3.0.P257/9.2.1；mhc_pre_sinkhorn needGrad=false、bs<=32 的 tiny 路由（tiling key 3）；DeepSeek V4 MTP 贪心解码最敏感
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail

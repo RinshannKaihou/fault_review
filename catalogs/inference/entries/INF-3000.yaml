@@ -1,0 +1,55 @@
+id: INF-3000
+legacy_ids: []
+slug: vllm_fp8_lora_multislice_e5m2_cast
+aliases: []
+title: FP8 LoRA 多切片硬编码 e4m3 损坏 e5m2
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm
+    component: FP8 LoRA shrink/expand
+  behavior: 多切片时 expand/shrink kernel 把权重指针硬编码转成 float8e4nv，float8_e5m2 权重按 e4m3fn 读；非量化权重也被误转 FP8。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: SM90 H100：float8_e5m2 权重在 SLICE_NUM>1 被静默按 e4m3fn 读，1.0（0x3c）变 1.5，全 1 输入输出精确 1.5x 放大；SLICE_NUM==1 用真实指针 dtype 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 用 float8_e5m2 权重分别跑 SLICE_NUM=1 与 >1 的 lora_shrink_fp8/lora_expand_fp8，与 FP32 参考逐元素比对；同时用非量化 BF16 权重检查编译失败。
+  fix: 'PR https://github.com/vllm-project/vllm/pull/75825 （open，Fixes #75787；传 WEIGHT_DTYPE 做类型化 cast；未核实合入/发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/75787
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/pull/75825
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm issue #75787（open，2026-12-19 窗口内）与 PR #75825（open，Fixes #75787）：vllm/lora/ops/triton_ops/fp8_kernel_utils.py 的 do_expand_kernel_fp8 与 do_shrink_kernel_fp8 在 SLICE_NUM>1 时把指针表里的权重指针硬编码 cast 为 tl.pointer_type(tl.float8e4nv)。lora_expand_fp8 明确接受 torch.float8_e4m3fn 与 torch.float8_e5m2，SLICE_NUM==1 时 cur_lora_ptr 保留实际 pointer dtype（tl.float8e5）所以正常；多切片时 Hopper tensor core 接受 e5m2×e4m3 混合矩阵乘而不报错，每个 float8_e5m2 权重字节被按 e4m3fn 解读（如 1.0 的 0x3c 解码为 1.5），全 1 输入产生精确 1.5 倍输出错误，一般权重任意偏差。PR #75825 同时说明第二问题：SLICE_NUM>1 分支用 b_scale_ptr is not None 判断，但 _lora_shrink_fp8 在 use_fp8_w8a8=False 时仍传 0-D dummy tensor，导致非量化 BF16/FP16 shrink 权重被 cast 到 FP8 而编译失败；非量化 expand 输出 dtype 不同时也失败。修复为两 kernel 新增 WEIGHT_DTYPE constexpr，按实际权重 dtype 做多切片 pointer cast，b_scale_ptr 间接仅在 use_fp8_w8a8 时启用，并支持空 b_scale 列表；新增 test_lora_fp8_multislice_weight_dtype 覆盖 1~3 切片三种路径。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/vllm-project/vllm/issues/75787 https://github.com/vllm-project/vllm/pull/75825 （issue open；PR open）
+  behavior: 在 vLLM 上使用 FP8 LoRA（多切片 SLICE_NUM>1）加载 float8_e5m2 权重时，推理不报错、无 NaN，但 LoRA 增量被按 float8_e4m3fn 误读，输出数值整体被放大或偏移（典型全 1 输入精确放大 1.5 倍），影响所有走该 LoRA 分支的 token；同一权重拆成单切片时结果正常，只有与 BF16/FP32 参考或单切片结果对比才能发现。
+  trigger_surface: vLLM H100/SM90；FP8 LoRA shrink/expand 多切片 SLICE_NUM>1；torch.float8_e5m2 权重；非量化 BF16/FP16 权重走多切片路径会编译失败
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem

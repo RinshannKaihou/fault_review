@@ -1,0 +1,72 @@
+id: TRN-1000
+legacy_ids: []
+slug: msswift_qwen4_extra_eos_rollout_logps_missing
+aliases: []
+title: Qwen4 模板额外 EOS 致 rollout logprob 对不齐
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 分词/模板
+    stack: ms-swift
+    component: qwen4_moe 模板 EOS/label 掩码
+  behavior: qwen4_moe模板在rollout于长度上限截断时即使add_eos=False也追加一个被监督<|im_end|>；响应中采样到EOS且权重显式为0时该权重被改成正值。
+effect:
+  objects:
+  - 训练样本流
+  - 训练信号
+  detail: CPU 复现：截断响应 2 个 logprob 有 3 个活跃 label，EOS 权重 0 同；两者 rollout_per_token_logps 为 None，正常 EOS 权重 1 为 3/3；OPSD teacher 掩码也可能与 student 不一致。
+  visibility: 静默错误
+mitigation:
+  detect: 用 qwen4_moe 模板对截断响应与 EOS 权重 0 响应做 encode/collate，比较 completion_mask.sum 与 rollout_logprobs 长度并检查 rollout_per_token_logps 是否为 None。
+  fix: 待定（#10822 open，2026-12-16；应为模板保留采样 token 及零权重、正常 EOS 仅监督一次，未见 PR）
+labels:
+  stage:
+  - sft
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: 与 TRN-0100（GKD 离线样本漏 EOS 致终止监督缺失）同属 ms-swift EOS/模板监督契约错位，但本条是多监督一个 EOS 位置并使 rollout logprob 缺失；机制不同。
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10822
+  kind: github_issue
+- url: https://github.com/modelscope/ms-swift/issues/10841
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'ms-swift issue #10822（open，2026-12-16，main 62fd7deb3，v4 training path / V4.6.2 亦复现，CPU encode+collate，无需模型权重/GPU；AI 辅助分析）。qwen4_moe 模板在 rollout 于长度上限截断时即使 add_eos=False 也追加一个被监督的 <|im_end|>；响应中采样到 EOS 且权重显式为 0 时该权重被改成正值。两者都会让 completion_mask 的活跃位置数比 rollout logprobs 多 1：表里截断响应输入 logprobs=2、活跃 label=3、rollout_per_token_logps=True(None)，EOS 权重 0 同样 2/3/None，正常 EOS 权重 1 则 3/3/No。collate_to_grpo_micro_batch 调 build_rollout_logps 时因此返回 None（use_logits_to_keep 两值一致）。模板先剥掉末 token 及其 mask 再补新的结束标记；本地 OPSD teacher 从省略响应 mask 的模板块读 mask，模板一旦尊重 mask teacher 与 student 可分歧。报告为 Codex 辅助。'
+  source: https://github.com/modelscope/ms-swift/issues/10822 （open，2026-12-16）
+  behavior: 用 ms-swift 的 qwen4_moe 模板做 GRPO/GKD 训练时，只要某条 rollout 因长度上限截断，或采样到 EOS 但权重被标成 0，模板都会多监督一个 <|im_end|> 位置：completion_mask 的活跃 label 数比实际 rollout logprobs 多 1，collate 后 batch.rollout_per_token_logps 直接变成 None，微批失去 rollout 逐 token 对数概率，没有任何报错提示（正常以权重 1 采到 EOS 的响应才 3/3 对齐）。CPU 编码/拼接即可复现，use_logits_to_keep 开关无影响。
+  trigger_surface: ms-swift qwen4_moe 模板 + v4 训练路径（main 62fd7de / v4.6.2）+ rollout 截断或采样 EOS 且权重 0 + add_eos=False；GRPO/GKD collate
+  discovery: 2026-12-17 每日扫描
+  notes:
+  - '2026-12-18 新增同机制模板实例 #10841（open，2026-12-17，ms-swift main 8d0f6fc）：DeepSeek-R1-Distill-Qwen 路径 _add_dynamic_eos 把权重 0 的 EOS 重新变回监督 label；Qwen2.5/Qwen3 模板在工具调用已以 <|im_end|> 结尾时再插一个 <|im_end|>\n，17 个采样 token 变 19 个 label，build_rollout_logps 返回 None（swift/template 与 swift/dev/template 两条路径均复现）。'
+  - 2026-12-19 回访：#10841 已 closed（13:05）；修复/发布未核实，机制判定不变。
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 数据管线
+        to: 分词/模板
+    rewritten:
+    - behavior
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - evidence
+    - original.notes
+  - date: '2026-12-19'
+    fields:
+    - original.notes

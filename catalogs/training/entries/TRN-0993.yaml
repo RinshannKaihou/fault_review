@@ -1,0 +1,50 @@
+id: TRN-0993
+legacy_ids: []
+slug: tritonascend_dynamic_cv_sync_sink
+aliases: []
+title: DynamicCVPipeline 下沉 sync 致 RAW 竞态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: ProcessLoopInvariantRead
+  behavior: ProcessLoopInvariantReadPass处理循环前VECTOR->CUBE的sync_block_wait时，将其沉入嵌套scf.if(s>0)，守卫变为(s>0)&&(s==0)恒假。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950/Ascend910_9599开启enable_dynamic_cv_pipeline，循环不变量在嵌套scf.if/scf.for中消费；wait不执行，token泄漏，CUBE可能未等VECTOR写完读L1/TCB而静默算错；scf.for重复wait死锁。离线IR可复现。
+  visibility: 静默错误
+mitigation:
+  detect: 用 enable_dynamic_cv_pipeline=True 编译含循环不变量 tensor 在嵌套 scf.if 消费的 kernel，检查 IR 中 sync_block_wait 位置与 sets/waits 计数；离线 ttir_to_linalg 复现。
+  fix: '待定（#3916 open，2026-12-15；同 #3914/#3917 同 pass）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3916
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'triton-lang/triton-ascend issue #3916（open，2026-12-15；Ascend 950 Ascend910_9599，enable_dynamic_cv_pipeline=True）。ProcessLoopInvariantReadPass 处理循环前 VECTOR->CUBE 的 hivm.hir.sync_block_wait 时，将插入点设到消费节点前并保留外层 ssbuffer.if 的首轮谓词 counter->entry==counter->init；当循环不变量在嵌套 scf.if(s>0) 内消费时，wait 被放进 if 内部且守卫条件变成 (s>0)&&(s==0)，静态恒假。结果 sets=1 waits=0：跨核通道 token 不被消费而泄漏；对 s>=1 的迭代，CUBE 在 VECTOR 尚未写完共享 L1/TCB 时直接读取，形成未同步 RAW 数据竞态。issue 附离线 ttir_to_linalg 最小复现（无需 NPU）。'
+  source: https://github.com/triton-lang/triton-ascend/issues/3916
+  behavior: 在 Ascend 950 上用 triton-ascend 开启 enable_dynamic_cv_pipeline 编译带嵌套条件（scf.if(s>0)）消费循环不变量的 kernel 时，编译器把循环前的 VECTOR->CUBE sync_block_wait 沉进恒假的 if 条件里，wait 永远不执行：跨核通道 token 泄漏，CUBE 可能没等 VECTOR 写完就去读共享 L1/TCB，导致静默算错（同类嵌套 scf.for 则变成重复 wait 死锁）；离线编译 IR 即可复现。
+  trigger_surface: triton-ascend + enable_dynamic_cv_pipeline=True + 循环不变量在嵌套 scf.if/scf.for 中消费；Ascend 950 / Ascend910_9599。
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - component

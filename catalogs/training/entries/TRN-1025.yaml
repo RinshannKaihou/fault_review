@@ -1,0 +1,53 @@
+id: TRN-1025
+legacy_ids: []
+slug: hcomm_hccl_reduce_group_uninit_root_not_updated
+aliases: []
+title: HcclReduce 组调用未初始化字段根未更新
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: cann
+    component: hcomm HcclReduce 组路径
+  behavior: HcclReduceInner 组入队分支未给 hcclOpInfo.recvCount/op/root 赋值，且 hcclOpInfo 无默认初始化器，字段取栈上残值。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B 双进程 group 内 HcclReduce(root=0,count=16,FP32,SUM)：全链路返回 0，root 16/16 元素保持哨兵 -999.0；非组 HcclReduce 与组内 AllReduce 均得 30.0。
+  visibility: 静默错误
+mitigation:
+  detect: 双进程 HCCL 在 group 区间内调用 HcclReduce(root=0)，root 输出预填哨兵值，检查是否被写成两 rank 之和；同步检查返回码。
+  fix: 待定（#1729 open，2026-12-17，已定位 hcomm 9.3.0/master 的 op_base.cc/op_base_host.cc 与 hccl_group_utils.h；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/hcomm/issues/1729
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2936
+original:
+  mechanism: cann/hcomm 的 HcclGroupStart/HcclGroupEnd 组调用路径中，op_base.cc:3744-3758 的 HcclReduceInner 组入队分支没有给 hcclOpInfo 的 recvCount、op、root 赋值；hccl_group_utils.h:92-108 的 struct hcclOpInfo 没有默认成员初始化器，这些字段为栈上残值。cann/hccl 的 reduce.cc:23-39 在非 Ascend950 设备（!isOutPlace）直接转发到该 HcclReduceInner。issue 在 910B 双进程、root=0、count=16、FP32、HCCL_REDUCE_SUM、输入 10.0f 与 20.0f 上连续 3 次实测：全链路返回 0，root（rank 0）16/16 输出保持调用前哨兵 -999.0（应 30.0）；对照非组 HcclReduce 与组内 HcclAllReduce 均得 30.0。源码在 9.3.0 与 master 同一 blob，说明 11 个集合通信算子中仅 HcclReduceInner 存在该错配。
+  source: https://gitcode.com/cann/hcomm/issues/1729（open，2026-12-17）
+  behavior: 在 Ascend 910B 上用 HcclGroupStart/HcclGroupEnd 组调用路径发 HcclReduce（root 归约）时，接口全部返回成功（0），但 root 节点的输出缓冲区一个元素都没被更新，保持调用前的旧值/哨兵值；训练中若把一组 Reduce 打包提交，root rank 的相关张量会停在旧值而其它 rank 以为归约完成，污染后续梯度或 loss 且无任何报错。
+  trigger_surface: Ascend 910B（非 950 out-of-place 路径）+ CANN hcomm/hccl 9.3.0/master；HcclGroupStart…HcclGroupEnd 内调用 HcclReduce（root 任意、count 16、FP32、SUM）；双进程可复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

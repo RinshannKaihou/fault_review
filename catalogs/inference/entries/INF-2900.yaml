@@ -1,0 +1,55 @@
+id: INF-2900
+legacy_ids: []
+slug: mla_prolog_v3_zero_row_nan
+aliases: []
+title: MlaPrologV3WeightNz 零 tokenX 行出 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: MlaPrologV3WeightNz
+  behavior: 全量化 wq=2,kvq=1,qq=1 下 DynamicQuant 对零行算 rowMax=0 且不钳位，dequantScaleQNopeOut=0；MulQr 再以该零尺度作除数，queryRopeOut 整行 NaN。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 910B4/CANN9.3.0 TND T=8：tokenX 全零时 queryRopeOut 4096/4096 NaN；仅第0行置零时该行512个 NaN 且 8 个 scale=0，其余7行正常；qcQrScale=0 对照全4096 NaN，rc=0。
+  visibility: 数值异常
+mitigation:
+  detect: 在 910B4 上用 aclnnMlaPrologV3WeightNz 全量化 wq=2,kvq=1,qq=1、TND 8 token，分别测非零对照、全零 tokenX、仅第0行置零和 qcQrScale=0，统计 queryRopeOut/dequantScaleQNopeOut 的 NaN/零计数。
+  fix: 待定（#9994 open，2026-12-16；建议 DynamicQuant 给 rowMax 加非零下界/保护 MulQr 除零，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9994
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer issue 9994（open，2026-12-16；Ascend910B4 arch22，CANN 9.3.0，TND 布局，T=8, He=1024, Hcq=1536, Hckv=512, N=8, D=128, Dr=64，固定随机权重）：aclnnMlaPrologV3WeightNz 全量化模式 weightQuantMode=2、kvCacheQuantMode=1、queryQuantMode=1、qcQrScale=1.0、quantScaleCkvOptional=1.0 下，tokenX 为全零或仅含单个全零行（如变长批 padding token）时 queryRopeOut（BF16）对应 token 行全部 NaN，同行 dequantScaleQNopeOut 全 0。四组实测：非零对照 queryRopeOut nan=0/4096；全零 tokenX nan=4096/4096、64/64 scale 零；仅第0行置零 nan=512/4096（per_token [512,0,...]）、8/64 scale 零；qcQrScale=0 辅助对照 nan=4096/4096。源码线索：arch22/mla_prolog_vector_comm_arch22.h:449-476 DynamicQuant 用 rowMax/127 与 127/rowMax（无零行下界钳位）得 dequantScaleQNopeOut=0；service_dynamic_quant_qn_mul_qr_arch22.h:64-71 MulQr 以该零尺度为除数做 Div，导致 NaN。接口文档支持该 Allquant 组合且未禁止零行。
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9994 （open，2026-12-16，含四组对照实测与源码定位）
+  behavior: 在 Ascend 910B 上用 aclnnMlaPrologV3WeightNz 的全量化模式（wq=2、kvq=1、qq=1）跑变长批推理时，只要某个 token 行的 tokenX 全为 0（常见 padding 行），该行 DynamicQuant 的 rowMax=0 使反量化尺度也变成 0，随后被当除数，queryRopeOut 整行 512 个元素全部变成 NaN，同行 dequantScaleQNopeOut 全 0；接口返回成功，其余 token 行可能正常，污染会随 attention 扩散。
+  trigger_surface: Ascend910B4 + CANN 9.3.0 + aclnnMlaPrologV3WeightNz 全量化 TND（weightQuantMode=2,kvCacheQuantMode=1,queryQuantMode=1）+ tokenX 全零行；非零输入对照不触发
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 量化

@@ -1,0 +1,56 @@
+id: TRN-1006
+legacy_ids: []
+slug: cann_sparse_segment_mean_idx_u32_wrap
+aliases: []
+title: sparse_segment_mean 大索引乘法 uint32 回绕
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: sparse_segment_mean 索引偏移
+  behavior: arch35 SIMT/full_load 路径把 idx（int32/uint32）与 uint32 innerSize 相乘后才赋给 int64，idx*innerSize≥2^32 时按 uint32 回绕，读到错误行。
+effect:
+  objects:
+  - 数值结果
+  detail: 950DT/arch35/CANN 9.3.0：x=(2097153,2048) fp16、idx=2097152 合法，idx×innerSize 回绕为 0 读 x[0]，输出均值错成另一行（expected≈1.2、actual≈9.99）；无越界无崩溃，>2^32 元素触发。
+  visibility: 静默错误
+mitigation:
+  detect: 在 950DT 上构造 x=(2097153,2048) fp16、indices 全指 2097152、segment_ids=0，比较 sparse_segment_mean 与 CPU 参考；同时用 2^31 元素对照确认阈值在 2^32。
+  fix: 待定（#12928 open，2026-12-16；建议索引乘法提升 int64 或 gatherSize*innerSize>2^32 时拒绝/切分）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: 同算子既有 TRN-0774 记录 fp16 累加精度；本条是索引乘法 uint32 回绕导致读错行，不重复。
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12928
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2875
+original:
+  mechanism: 'cann/ops-nn issue #12928（open，2026-12-16；Ascend950DT_9582，dav_3510/arch35，AIV=64，2 卡，CANN 9.3.0，TTK 3.0.0，kernel 与 geir 两通路均复现）。op_kernel/arch35/sparse_segment_mean_simt_base.h:68/95/145 与 sparse_segment_mean_full_load.h:52 把一维索引换成线性偏移时写成 `int64_t inputIdx = idx * innerSize + threadIdx.x;`，其中 idx 为 INDICES_T（int32/uint32）、innerSize 为 uint32_t，乘积先按 uint32 运算再赋给 int64。当 idx*innerSize ≥ 2^32 时回绕：合法输入 x.shape=(2097153,2048)、innerSize=2048、idx=2097152（< x.dim0）时 2097152×2048=2^32 回绕为 0，实际读 x[0] 而非 x[2097152]，输出取到错误行均值（expected≈1.2、actual≈9.99）；无越界、无崩溃，仅 x 元素数 >2^32 触发（>2^31 对照 PASS），fp16 约 8.6GB HBM 可容纳。修复建议三处 SIMT 路径与 full_load 改 int64 乘法，或 tiling/host 对 gatherSize*innerSize>2^32 拒绝/切分。'
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12928 （open，2026-12-16，含 TTK 用例与复现输出）
+  behavior: 在 Ascend 950DT 上用 sparse_segment_mean 聚合稀疏 embedding/特征行时，只要输入表元素总数超过 2^32（如 fp16 的 (2097153,2048) 约 8.6GB）且索引指向靠后行，计算 idx*innerSize 的 uint32 乘法会回绕到 0，输出悄悄取成前面错误行的均值（如期望≈1.2 实测≈9.99）；元素数 ≤2^31 的对照正常，无越界、无报错。
+  trigger_surface: Ascend950DT_9582（arch35/dav_3510）+ CANN 9.3.0 + sparse_segment_mean FP16/BF16/FP32 + x 元素数 >2^32（fp16 约 8.6GB）；>2^31 不触发
+  discovery: 2026-12-17 每日扫描
+  notes:
+  - '2026-12-18 回访：来源 cann/ops-nn #12928 已 closed（2026-12-17），修复/发布未核实。'
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - original.notes

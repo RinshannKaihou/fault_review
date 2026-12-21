@@ -1,0 +1,56 @@
+id: INF-3049
+legacy_ids: []
+slug: transformers_quantized_cache_batch_ops_wrong
+aliases: []
+title: QuantizedCache batch 重排不更新量化状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: transformers
+    component: QuantizedCache
+  behavior: BaseQuantizedLayer 的 batch_repeat/select 只索引 self.keys/self.values；Fp8 层恒空，Quanto/HQQ flush 后清空，未按新 batch 重排。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  - 输出内容
+  detail: QuantizedCache(backend=fp8/quanto/hqq) 的 batch_repeat_interleave 后量化状态仍为旧 batch 尺寸，下一次 forward 抛 RuntimeError；batch_select_indices 留下错误 batch 内容。
+  visibility: 报错
+mitigation:
+  detect: 用 QuantizedCache(backend=fp8/quanto/hqq) 跑一次 forward 后调用 batch_repeat_interleave(2)/batch_select_indices，再 forward 或比对缓存，覆盖连续/非连续 residual 与空 residual。
+  fix: PR https://github.com/huggingface/transformers/pull/52275 （open，覆盖量化层 batch 重排/选择；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/pull/52275
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'huggingface/transformers PR #52275（open，2026-12-20，main cf82933）：BaseQuantizedLayer 继承 DynamicLayer 的 batch_repeat_interleave 与 batch_select_indices，这两个方法只索引 self.keys 与 self.values。对 Fp8QuantizedLayer（self.keys/self.values 恒为空）以及 Quanto/HQQ 等 QuantizedLayer 子类（每次量化 flush 后 keys/values 被清空），这些方法不会更新量化后的状态：batch_repeat_interleave 后量化状态仍停在旧 batch 尺寸，下一次 forward 抛 RuntimeError；batch_select_indices 会在空 residual 张量上崩溃或留下错误 batch 内容。复现：LlamaConfig 小模型 + QuantizedCache(backend="fp8")，forward 后 cache.batch_repeat_interleave(2) 再 forward 即错。PR 为量化层覆盖这两个 batch 操作，按量化状态实际存储（含 residual/量化张量）同步 repeat/select，并保留原 DynamicLayer 行为。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/huggingface/transformers/pull/52275 （open）
+  behavior: 在 transformers 中用 QuantizedCache（backend=fp8/quanto/hqq）做批量生成或 beam/采样扩展时，调用 batch_repeat_interleave 或 batch_select_indices 后量化 KV 状态没有跟着 batch 重排：下一次 forward 直接 RuntimeError/崩溃，或继续用错误 batch 的量化 KV，输出静默错误；普通 DynamicCache 不受影响。
+  trigger_surface: transformers main cf82933；QuantizedCache backend=fp8/quanto/hqq；Fp8QuantizedLayer/Quanto/HQQ；batch_repeat_interleave / batch_select_indices 后继续 forward
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 报错

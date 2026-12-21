@@ -1,0 +1,55 @@
+id: TRN-1016
+legacy_ids: []
+slug: triton_ascend_transpose_index_permutation_dropped
+aliases: []
+title: triton-ascend load/store 转置置换丢失
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: triton-to-linalg 转置换
+  behavior: tt.load/tt.store 的偏移张量是 tile 布局的置换时，TTIR→linalg 转换把置换当恒等，转置 store 变连续写，无诊断；转置 load、3D 置换与多 program 同样。
+effect:
+  objects:
+  - 数值结果
+  detail: 950PR/CANN9.1/triton-ascend3.6.0.post3：4×4 kernel tl.store(o+j[:,None]*B+i[None,:], v) 输出等于原 x 而非 x.T；TTIR 偏移正确，triton-to-linalg 后置换消失；默认/各编译模式均复现。
+  visibility: 静默错误
+mitigation:
+  detect: 写 B=4 的转置 store kernel（o[j,i]=v[i,j]）与 transposed load，对比输出与 x.T；分别检查 TTIR 与 triton-to-linalg 后 IR 的偏移张量是否仍含置换。
+  fix: 待定（#3951 closed，2026-12-16；状态 closed 但修复 PR/发布未核实；应在 lowering 保留置换或拒绝该访问而非按恒等处理）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/3951
+  kind: github_issue
+relations:
+- kind: cross
+  target: INF-2881
+original:
+  mechanism: 'triton-lang/triton-ascend issue #3951（closed，2026-12-16；Ascend 950PR（Ascend950PR_9579），CANN 9.1.0，Triton-Ascend 3.6.0.post3，PyTorch 2.7.1+cpu，torch_npu 2.7.1.post8，Python 3.11.15）。当 tl.load/tl.store 的 offset 张量是 tile 自身布局的置换时，编译器把它当恒等 lowering，产生静默错误结果。2D 例子 B=4：tl.store(o_ptr + j[:,None]*B + i[None,:], v) 本应把 v[i][j] scatter 到 o[j][i]（输出 x.T），实际把 v 连续写出，输出等于原 x；转置 tl.load、3D 置换、多 program grid 同样。置换在 TTIR→linalg 转换中丢失（triton-to-linalg 后已无 transpose，TTAdapter IR 也不含 transpose），无诊断；默认选项、enable_graph_optimize=False、compile_mode=''simd''、''simt_only''、''unstructured_in_simt''、num_warps=1 均复现，不是选项门控。issue 比较 #3870 的 interleave packing 导致 store materialize 错，本条来自 permuted index。训练 kernel 若用转置 load/store（如 attention 输出/梯度转置）会静默算错。'
+  source: https://github.com/triton-lang/triton-ascend/issues/3951 （closed，2026-12-16，含最小复现、对照输出与 IR 定位）
+  behavior: 在 Ascend 950PR 上用 Triton-Ascend 写 kernel 时，如果 tl.load/tl.store 的偏移张量是 tile 自身布局的置换（例如 2D 转置写 o[j[:,None]*B+i[None,:]]），编译器在 TTIR→linalg 转换里把置换当成恒等，转置写变成连续写：4×4 例子的输出等于原 x 而不是 x.T；转置 load、3D 置换和多 program 同样错。默认、simd、simt_only 等选项均复现且无编译报错，任何依赖转置访存的训练 kernel 会静默算错。
+  trigger_surface: Ascend950PR_9579 + CANN 9.1.0 + Triton-Ascend 3.6.0.post3 + torch 2.7.1/cpu torch_npu 2.7.1.post8；tl.load/tl.store 偏移为 tile 布局置换（转置 load/store、3D 置换、多 program）
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

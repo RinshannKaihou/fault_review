@@ -1,0 +1,54 @@
+id: TRN-1012
+legacy_ids: []
+slug: npu_batch_isend_irecv_zero_stale_data
+aliases: []
+title: batch_isend_irecv 接收全零或旧数据
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: torch_npu
+    component: batch_isend_irecv HCCL
+  behavior: 910B3 双卡 HCCL 下默认 batch_isend_irecv 在 Work.wait 与 synchronize 返回后仍偶发读到全零或同组上一轮数据；直接调 HCCL 批量接口或独立 isend/irecv 正常。
+effect:
+  objects:
+  - 隐状态
+  - 数值结果
+  detail: 910B3/CANN 9.1.0/torch_npu 2.10.0.post4：1MiB BF16 传输，默认批量发送 11 收到 0、15/16/18 收到上一轮 14，524288/524288 元素错；直接 HCCL 批量 14 正确、独立 isend/irecv 17 正确；无异常。
+  visibility: 静默错误
+mitigation:
+  detect: 双卡跑 W/A/B 子组循环：每轮发送不同值、接收缓冲预填负数、Work.wait+torch.npu.synchronize 后逐元素对比；并用 backend.batch_isend_irecv 与独立 isend/irecv 对照确认是否默认封装问题。
+  fix: 待定（#6911 open，2026-12-16；默认批量与直接 HCCL 批量行为不同，根因未定位，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6911
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2873
+original:
+  mechanism: 'Ascend/pytorch issue #6911（open，2026-12-16；单机双卡 Ascend 910B3，Ubuntu 22.04.5 aarch64，CANN 9.1.0，PyTorch 2.10.0+cpu，torch_npu 2.10.0.post4，HCCL 后端）。用 torch.distributed.batch_isend_irecv([op]) 传输流水段激活（连续 BF16 张量 [1,256,2048]，每次 1 MiB）时，接收端在 Work.wait() 与 torch.npu.synchronize() 后仍偶发读到全零或同组之前传过的值，调用正常返回无异常；仅用 PyTorch 与 torch_npu 可复现。每轮发送不同值、接收前填负数，一次失败中 2 卡按 W、A、B 三个成员相同子组先 all_reduce 再按 A、B、W 顺序收发：默认批量发送 11 首元素接收 0（524288/524288 元素错）、发送 15/16/18 收到上一轮 14；直接调 HCCL 批量接口发送 14 正确、独立 isend/irecv 发送 17 正确；同进程反方向收发正确。换接收缓冲、加 barrier/设备同步或清 NPU 显存缓存均未稳定消除；不同进程复现率有差异。issue 附双卡 groups.py 复现脚本与后端私有接口对照。'
+  source: GitCode Ascend/pytorch issue https://gitcode.com/Ascend/pytorch/issues/6911 （open，2026-12-16，含双卡复现脚本）
+  behavior: 在 Ascend 910B3 单机双卡用 torch.distributed.batch_isend_irecv(HCCL) 在流水线并行的相邻 stage 间传 1MiB BF16 激活时，Work.wait() 和 torch.npu.synchronize() 都返回后，接收端仍会偶发读到全零或上一轮同组传过的旧值（实测 524288/524288 个元素全错），调用正常返回无异常；直接调 HCCL 批量接口或拆成独立 isend/irecv 则正确。换缓冲、加 barrier/设备同步或清 NPU 显存缓存都不能稳定消除，训练前向激活交换静默拿错数据。
+  trigger_surface: Ascend910B3 双卡 + CANN 9.1.0 + PyTorch 2.10.0+cpu + torch_npu 2.10.0.post4 + HCCL + batch_isend_irecv；连续不同发送值、W/A/B 子组 all_reduce 后批量收发
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

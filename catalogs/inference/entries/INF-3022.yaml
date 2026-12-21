@@ -1,0 +1,56 @@
+id: INF-3022
+legacy_ids: []
+slug: flashinfer_hopper_fa3_ragged_v_tail_nan
+aliases: []
+title: Hopper FA3 ragged V 尾行跨请求 NaN 污染
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: flashinfer
+    component: Hopper FA3 ragged prefill
+  behavior: TMA 整块加载最后 KV tile，kv_len 之后的 V 行残留下一 packed 请求的数据；mask 把 softmax 权重置 0，但 0*NaN/Inf 仍为 NaN 进入 P@V。
+effect:
+  objects:
+  - 数值结果
+  - 跨请求/跨样本数据
+  - 输出内容
+  detail: FlashInfer Hopper FA3 ragged prefill 中，若下一个 packed 请求的 V 含非有限值，前一个请求全部输出元素变 NaN（17/17 复现用例），无报错；单请求或 paged 路径不受影响。
+  visibility: 数值异常
+mitigation:
+  detect: Hopper 上用 FlashInfer FA3 ragged prefill 打包两个请求，让后一请求 V 含 NaN/Inf，检查前一请求输出是否全 NaN；覆盖单请求与 paged 对照。
+  fix: PR https://github.com/flashinfer-ai/flashinfer/pull/11130 （open，清零 final sV tile 的 tail rows；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-20'
+remarks: 与 INF-1323（FA3 varlen 分页 KV 路径上批内序列互相干扰）共享「Hopper FA3 varlen/ragged 路径下同批序列边界外数据污染其他请求输出」机制；本条具体为 TMA 尾 tile 的 V 非有限值经 0*NaN 污染前一请求。
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/pull/11130
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-1323
+pattern: PAT-INF-0260
+original:
+  mechanism: 'flashinfer-ai/flashinfer PR #11130（open，2026-12-20）：Hopper FA3 ragged prefill 可让前一请求输出 NaN，只要下一个 packed 请求包含非有限 V 值。TMA 按整块加载最后一个 KV tile，kv_len 之后的行可能保存下一请求的 V；mask 把这些行的 softmax 权重置 0，有限值 0*finite=0 会抵消，但 NaN/Inf 的 0*NaN 仍产生 NaN 进入 P@V。未修复 main 上 17/17 复现用例的每个输出元素都是 NaN。修复从 Dao-AILab/flash-attention#3174 适配 clear_rows_from：用显式 128-bit shared memory store（st.shared.v4.b32 / STS.128）把 final partial sV tile 的 [tail_valid_rows, CTA_KV) 行清零，只在两个 Hopper FA3 ragged dispatcher 打开 MASK_V_TAIL 模板；paged Hopper FA3 已用 cp_async_zfill，单请求 prefill 由 TMA descriptor 限定 kv_len，multi-item scoring 在该 commit 只由 paged SM90 dispatcher 实例化。H100 上验证 kernel 代码、指令与 sanitizer 结果。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/flashinfer-ai/flashinfer/pull/11130 （open）
+  behavior: 在 Hopper 上用 FlashInfer 的 FA3 ragged prefill 打包多个请求时，如果后一个请求的 V 含 NaN 或 Inf，前一个请求的输出会全部变成 NaN（17/17 用例复现），服务不报错；单请求 prefill、paged Hopper FA3 或 V 有限的 packed 请求不受影响。只有检查输出是否 NaN 或对比单请求参考才能发现。
+  trigger_surface: FlashInfer；Hopper SM90；FA3 ragged prefill；多请求 packed；后一请求 V 含 NaN/Inf；tail rows 超出 kv_len
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

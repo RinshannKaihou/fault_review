@@ -1,0 +1,57 @@
+id: INF-2979
+legacy_ids: []
+slug: trtllm_ue8m0_code255_inf_not_nan
+aliases: []
+title: UE8M0 code 255 解码为 +Inf 而非 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: tensorrt-llm
+    component: UE8M0 decode helpers
+  behavior: UE8M0 code 255 本应是 NaN，但 device helper 把 code 左移进 FP32 指数域（255<<23）得 +Inf；sm103FastSharedFc1 还把 code0 解码为 2^-127 而非 0。
+effect:
+  objects:
+  - 数值结果
+  detail: SM103/CSA2/MiniMax M3 等 kernel 中，UE8M0 scale code=255 或 0 时不报错，解码出 +Inf（而非 NaN）或 2^-127（而非 0），并按无穷/微小量参与注意力、共享 Fc1 等计算，产生错误数值结果。
+  visibility: 数值异常
+mitigation:
+  detect: 构造 UE8M0 scale 字节 0xFF/0x00，直接调各 kernel 的 decode helper 或最小复现，检查输出位型应为 qNaN/0 而非 +Inf/2^-127。
+  fix: PR https://github.com/NVIDIA/TensorRT-LLM/pull/24285 （open，未核实合入/发布；7 个文件改为 code255→0x7fc00000，对齐 code0）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/TensorRT-LLM/pull/24285
+  kind: github_pr
+relations: []
+pattern: PAT-INF-0256
+original:
+  mechanism: 'NVIDIA/TensorRT-LLM PR #24285（open，2026-12-18，fixes #24273）：UE8M0 编码中 code 255 表示 NaN，但多个 device helper 解码时直接把 code 左移进 FP32 指数字段（255<<23==0x7f800000）得到 +Inf。涉及 cpp/tensorrt_llm/kernels 下七个文件：csa2Indexer/csa2IndexerStage.cu、csa2Sm103Kernels/csa2AuxSm103.cu、csa2Sm103Kernels/csa2H8MlaSm103.cu、minimaxM3/attnC1.cu、minimaxM3/attnMega.cu、minimaxM3/fusedDecodeAttn.cu、moe/sm103LowM/sm103FastSharedFc1.cu。另 sm103FastSharedFc1.cu 中 code 0 被解码为 0x00400000（2^-127）而非 0。PR 将 UE8M0→FP32 helper 对 code255 返回 quiet-NaN 0x7fc00000，并对齐 code0 编码，其余 code 不变。'
+  source: 'https://github.com/NVIDIA/TensorRT-LLM/pull/24285 （open，2026-12-18，fixes #24273）'
+  behavior: 在 TensorRT-LLM 的 SM103/CSA2/MiniMax M3 注意力与 MoE 共享层 kernel 中，如果 UE8M0 scale 字节出现 255（NaN 编码）或 0：kernel 不报错，但解码出的 scale 分别是 +Inf（而非 NaN）或 2^-127（而非 0），特殊值会按无穷/微小量参与注意力、共享 Fc1 等计算，产生错误的数值结果。
+  trigger_surface: TensorRT-LLM SM103/SM10x kernel：csa2Indexer、csa2Sm103、minimaxM3 attention、moe sm103FastSharedFc1；UE8M0 scale code=255 或 code=0
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+  updates:
+  - date: '2026-12-20'
+    fields:
+    - pattern

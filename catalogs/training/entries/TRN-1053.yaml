@@ -1,0 +1,50 @@
+id: TRN-1053
+legacy_ids: []
+slug: ops_transformer_fusion_attention_sink_ignored
+aliases: []
+title: npu_fusion_attention 训练接口静默忽略 sink
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: npu_fusion_attention sink
+  behavior: CANN 9.3.0-beta.2/950PR 训练接口接收合法 sink 却不参与 softmax 分母；sink=None/zeros/ones/arange 输出逐元素相同，bf16/fp16 sink 也不校验
+effect:
+  objects:
+  - 数值结果
+  detail: BNSD/BSND/TND 三布局 max_abs_out_diff=0；sink=ones 与 FP32 参考 cosine 0.999987，sink=[1,2,3,4] 降至 0.989489；训练中 sink 完全不生效
+  visibility: 静默错误
+mitigation:
+  detect: 对比 sink=None/zeros/ones/arange 四种输入的 npu_fusion_attention 输出是否逐元素相同；按 softmax(concat([scores,sink],-1))[..., :-1]@V 参考对账
+  fix: 待定（#10093 open，2026-12-18；训练接口未接入 sink 且缺 dtype 校验，报告者建议支持 sink 并拒绝非 float32；未见 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10093
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2961
+original:
+  mechanism: 'cann/ops-transformer #10093（open，2026-12-18；Ascend950PR_9579 单卡、CANN 9.3.0-beta.2、torch 2.13.0+cpu / torch_npu 2.13.0.post1+dev20261216、单算子 Eager 路径）：torch_npu.npu_fusion_attention（训练接口 v1）在 BNSD、BSND、TND 三种 input_layout 下传入合法 float32 sink（shape [head_num]）时输出与 sink=None 逐元素完全相同。最小复现 B=1,N=4,S=64,D=64 bf16、scale=D^-0.5：sink=None/zeros/ones/arange(1..4) 的 out.abs().mean() 均为 0.1524115353822708，max_abs_out_diff 0.0；FP32 参考 softmax(concat([scores,sink],-1))[..., :-1]@V 的 ref.abs().mean() 随 sink 变化（0.152404/0.148486/0.129371），算子输出停在 0.152412，与参考 cosine 在 sink=ones 约 0.999987、sink=[1,2,3,4] 降至 0.989489。预期 sink 作为每头虚拟 token 的 logit 进入 softmax 分母、输出随 sink 改变。备注还实测 bf16/fp16 sink 不报错且同样输出同 None，说明既未应用 sink 也未按文档校验 dtype。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10093
+  behavior: 在 Ascend 950PR + CANN 9.3.0-beta.2 上用训练接口 torch_npu.npu_fusion_attention 带 learnable sink 训练（任何 input_layout、含空/全零/全一/递增 sink）时，sink 被完全忽略：sink=None、zeros、ones、[1,2,3,4] 的输出逐元素相同，max_abs_out_diff=0，无任何告警；参考实现中 sink 应改变每头 softmax 权重（sink=[1,2,3,4] 时 cosine 降到 0.989），因此模型里 sink 参数得到的梯度与实际语义不符且难以从 loss 曲线察觉。
+  trigger_surface: cann/ops-transformer npu_fusion_attention 训练接口（v1），CANN 9.3.0-beta.2、Ascend950PR_9579、torch_npu 2.13.0.post1；BNSD/BSND/TND，sink 传 float32 张量
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

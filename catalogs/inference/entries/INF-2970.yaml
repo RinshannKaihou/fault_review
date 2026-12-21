@@ -1,0 +1,57 @@
+id: INF-2970
+legacy_ids: []
+slug: sglang_aiter_mla_stale_fp8_kv_scale
+aliases: []
+title: AITER MLA 缓存旧 FP8 KV scale 重载后错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: sglang
+    component: AITER MLA KV scale
+  behavior: AITER MLA 把首次 host FP8 KV scale 缓存住；在线 RL 权重重载后 layer.k_scale_float 更新但推理仍读旧缓存值，KV 反量化与注意力放缩使用陈旧 scale。
+effect:
+  objects:
+  - 数值结果
+  - KV状态
+  detail: Gluon MLA decode/verify（含 DCP/CPRR）：FP8 KV scale 在线更新且不重启 worker，仍用旧缓存 scale，输出与新 scale 参考不一致；重启恢复。CUDA Graph 捕获期间若解析 scale 需 device-to-host 读取则报错。
+  visibility: 静默错误
+mitigation:
+  detect: 在线重载带校准 FP8 KV scale 的权重后，检查 AITER MLA decode/verify 是否使用新 k_scale_float；对比重载前后对同一输入的输出。
+  fix: PR https://github.com/sglang-project/sglang/pull/59321 （open，未核实合入/发布；直接读取 layer.k_scale_float，图捕获需重捕获）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/sglang-project/sglang/pull/59321
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sglang PR #59321（open，2026-12-18）：AITER MLA 首次解析 FP8 KV scale 后把它缓存为 host 标量，在线 RL rollout 等权重重载场景中 layer.k_scale_float 已更新但推理仍使用最初缓存值，导致 KV 反量化/MLA 注意力尺度错误。修复直接读取 layer.k_scale_float，保留原有 unit/explicit scalar fallback；在 CUDA Graph 捕获期间若解析 scale 需要 device-to-host 读取则报错。影响 Gluon MLA decode 与 verification（含 DCP/CPRR）；已有 GPU graph 需在 KV scale 变化时重捕获（recapture_cuda_graph=True）。'
+  source: https://github.com/sglang-project/sglang/pull/59321 （open，2026-12-18）
+  behavior: 在 SGLang 上用 AITER MLA 后端运行校准过 FP8 KV scale 的模型，并在不重启推理 worker 的情况下重载权重/更新 KV scale（如在线 RL rollout）：服务不报错，但后续请求仍按最初缓存的旧 KV scale 反量化，输出与使用新 scale 的参考不一致；重启 worker 后恢复正常。
+  trigger_surface: SGLang + AITER MLA（Gluon MLA decode/verify，含 DCP/CPRR）；FP8 KV cache；权重/KV scale 在线重载而不重启 worker；CUDA Graph 捕获场景
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: KV状态
+        to: 数值结果
+    rewritten:
+    - detail

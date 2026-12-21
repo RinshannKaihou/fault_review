@@ -1,0 +1,50 @@
+id: TRN-1063
+legacy_ids: []
+slug: megatron_batch_invariant_triton_matmul_tf32
+aliases: []
+title: Megatron batch-invariant FP32 走 TF32
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: megatron-lm
+    component: matmul_persistent kernel
+  behavior: Triton matmul_persistent 调 tl.dot 未传 input_precision；Ampere+ 的 FP32 输入默认按 TF32 计算，不读 allow_tf32=False。
+effect:
+  objects:
+  - 数值结果
+  detail: allow_tf32=False且batch-invariant backend='triton'时，Ampere+ FP32 mm/addmm仍按TF32；与FP64最大误差torch.mm 1.144409e-05、triton 4.056549e-02；te_native不受影响。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，2026-12-19；建议 FP32 输入显式指定 input_precision 或遵循 allow_tf32；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10887
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'NVIDIA/Megatron-LM #10887（open，2026-12-19，main 44d5c0cb16c9）：megatron/core/transformer/custom_layers/batch_invariant_kernels.py 的 matmul_kernel_persistent（L165）调用 tl.dot(a, b, accumulator) 时未指定 input_precision；Ampere+ GPU 上 Triton 对 FP32 输入默认走 TF32（除非 input_precision 或 TRITON_F32_DEFAULT 覆盖），且 Triton 不读取 torch.backends.cuda.matmul.allow_tf32。文件 L259-L266 有 FP32 launch config，L543-L556 和 L1426-L1429 覆写 aten::mm/mm.out/addmm，set_batch_invariant_mode 默认 backend=''triton''（L1558-L1576）。报告者在 A100-SXM4-80GB、PyTorch 2.9.1+cu129、Triton 3.5.1 实测：allow_tf32=False 时原生 torch.mm 与 FP64 最大误差 1.144409e-05，triton batch-invariant 与 FP64 最大误差 4.056549e-02（约 3500 倍），两者互差 4.056549e-02。范围注记：enable_batch_invariant_mode() 默认 backend=''te_native'' 走原生 cuBLASLt，不受影响；问题影响显式 backend=''triton'' 以及 set_batch_invariant_mode() 的默认值。'
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10887
+  behavior: 在 Megatron 训练/RL 中为可复现性开启 batch-invariant 模式并选 triton 后端（set_batch_invariant_mode 默认），同时把 torch.backends.cuda.matmul.allow_tf32 设为 False 期望 IEEE FP32 矩阵乘时，实际 mm/addmm 仍按 TF32 计算：FP32 正常矩阵输出误差从 1e-5 涨到 4e-2 量级，没有报错或告警，参数更新和 loss 会悄然带着 10 位尾数精度偏差走。用 te_native 后端或原生 torch.mm 结果正常。
+  trigger_surface: Megatron-LM main 44d5c0cb16c9；batch_invariant_kernels.py 的 triton 后端（set_batch_invariant_mode 默认 triton）；Ampere+ GPU、FP32 输入、allow_tf32=False。报告实测 A100-SXM4-80GB / PyTorch 2.9.1+cu129 / Triton 3.5.1。
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

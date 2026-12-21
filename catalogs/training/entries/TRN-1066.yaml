@@ -1,0 +1,55 @@
+id: TRN-1066
+legacy_ids: []
+slug: verl_lora_bucket_overwrite_layerwise_logprob
+aliases: []
+title: verl 未合并 LoRA bucket 同步读错权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: verl
+    component: BucketReceiver 零拷贝视图
+  behavior: 接收端把复用 IPC buffer 的零拷贝视图交给回调后即 ack，sender 用下一桶覆盖；vLLM layerwise reload 延迟消费旧视图，读到下一桶字节。
+effect:
+  objects:
+  - 模型权重
+  - 训练信号
+  - 输出分布
+  detail: Qwen3-4B 2048MB、未合并LoRA+dummy时L6/L27 gate_up_proj读错；step1 logprob差mean0.761/max48.8；4096MB为0.011/1.80/0.998/0.088，clone后2048MB为0.011/1.76/0.998/0.094
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，2026-12-19；报告者给出 one-line 修复：load_weights 前对每个 bucket tensor clone，并称已有 PR + CPU 测试但未附 PR 编号）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/9371
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'verl-project/verl #9371（open，2026-12-19，main f46cf8c2，vLLM 0.35.0 pinned，2×H100，FSDP actor + vLLM rollout TP=2）：verl/workers/rollout/vllm/utils/bucketed_weight_transfer.py 的 BucketedWeightReceiver.receive_weights 把同一个复用 IPC buffer 的零拷贝视图交给 on_bucket_received（L326），随后立即 ack（L331-L337），sender 用下一个 bucket 覆盖同一 buffer（L137-L160）。base 权重分支把这些视图直接传给 model.load_weights（vllm_utils.py L453-L457 → L518-L526），只有 adapter 分支会 clone（L424-L437）。vLLM layerwise reload 的 online_process_loader 把 views 存进 info.loaded_weights（vllm layerwise.py L200-L204），等层完整才回放（L238-L239/L406-L409），此时早期分片已指向下一桶的字节；direct reload 立即复制所以不受影响。回归自 #8780。实测 Qwen3-4B、lora.merge=false、load_format=dummy、bucket 2048MB：L6/L27 的 mlp.gate_up_proj 复合模块跨桶被错数据覆盖，step1 320 条响应 rollout_logprobs_diff_mean=0.761、p95 4.28、max 48.8、rollout_actor_probs_pearson_corr=0.851、GSM8K 0.000；4096MB 为 0.011/1.80/0.998/0.088；加 clone（[(name, tensor.clone())...]）后 2048MB 为 0.011/1.76/0.998/0.094。CPU packing 脚本可预测每个模型×bucket 的跨桶命中。'
+  source: https://github.com/verl-project/verl/issues/9371
+  behavior: verl 用 vLLM rollout、未合并 LoRA（lora.merge=false 默认）且 rollout.load_format=dummy（默认）时，如果某个融合模块（qkv_proj/gate_up_proj/FusedMoE 专家）跨 bucket 边界，vLLM layerwise reload 会从被下一桶覆盖的 IPC 缓冲读到错权重：rollout 从第一步起就和 actor 分布不一致（Qwen3-4B 默认 2048MB 下 logprob 差平均 0.761、最大 48.8、Pearson 0.851、GSM8K 0），但训练无报错，reward/advantage 全被污染；换 bucket 大小或模型尺寸可能干净，极易漏检。
+  trigger_surface: verl main f46cf8c2 + vLLM 0.35.0；unmerged LoRA（lora_rank>0, lora.merge=false 默认）+ rollout.load_format=dummy（默认）；bucket 大小与融合模块边界使模块跨桶（Qwen3-4B 2048MB 命中 L6/L27 gate_up_proj；Qwen3-8B 预测 L5/L13/L21/L29）。2×H100 TP=2 实测。
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

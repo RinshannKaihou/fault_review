@@ -1,0 +1,58 @@
+id: TRN-0974
+legacy_ids: []
+slug: deepspeed_zero1_moe_expert_grad_allreduce
+aliases: []
+title: ZeRO-1 MoE 专家梯度跨全 DP 归约
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: deepspeed
+    component: ZeRO-1 MoE grad reduce
+  behavior: ZeRO-1 在 contiguous_gradients=false 时 allreduce_no_retain 未传 process_group，MoE 专家梯度改用整个 DP group 归约。
+effect:
+  objects:
+  - 梯度
+  - 模型权重
+  detail: fp32、2 rank、ep_size=2 且 contiguous_gradients=false 时，两个专家参数更新均匹配 G0+G1（两个 rank 参考梯度之和）到六位小数；contiguous_gradients=true 时两者与各自参考差 <=2.7e-8。
+  visibility: 静默错误
+mitigation:
+  detect: ZeRO-1 + MoE ep_size>1 时对比 contiguous_gradients=true/false 下各专家梯度与单专家参考；检查 reduce 用的 process_group。
+  fix: 待定（#9314 open，2026-12-15；报告者定位 reduce_ipg_grads -> buffered_reduce_fallback -> allreduce_no_retain）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9314
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'DeepSpeed issue #9314（open，2026-12-15，master 7f7657156eb8de2fb1766f715d6734eca02aae21）。ZeRO stage 1 在 contiguous_gradients=false 时，reduce_ipg_grads（stage_1_and_2.py L2349）把 bucket 交给 buffered_reduce_fallback，后者调用 allreduce_no_retain 时没有传 process_group（L2649-2653），allreduce_and_copy 于是选用 self.dp_process_group（L2512），而不是 MoE 专家对应的 expert data-parallel group。ep_size=2、2 rank、fp32 实测两个专家的参数更新都匹配 G0+G1（两个 rank 参考梯度之和）到六位小数；开启 contiguous_gradients=true 时两者与各自参考差 <=2.7e-8。DeepSpeed 只打印 ZeRO Stage 1 has not been thoroughly tested with MoE 警告，无错误。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9314
+  behavior: 用 DeepSpeed ZeRO-1 训练 MoE（ep_size>1）并把 contiguous_gradients 设为 false 时，每个专家的梯度会在整个数据并行组而不是所属专家并行组上 all-reduce：2 rank ep_size=2 的 fp32 实验里两个专家都更新成 G0+G1（两份参考之和，约 2 倍），参数更新方向错；过程不报错，只有对比逐专家梯度/更新才看得出。
+  trigger_surface: DeepSpeed ZeRO-1（无 CPU offload）+ MoE ep_size>1 + contiguous_gradients=false；fp32 2 rank 实测。
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 优化器
+        to: 并行切分
+    rewritten:
+    - detail

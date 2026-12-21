@@ -1,0 +1,54 @@
+id: INF-3052
+legacy_ids: []
+slug: sglang_pp_speculative_length_tensor_freed
+aliases: []
+title: PP 投机长度张量过早释放致行损坏
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: sglang
+    component: PP spec verify
+  behavior: PP verify 结果用 receive/copy stream 的张量替换活 batch 的 seq_lens，调度器流后续 filter/merge 入队读取后即丢弃最后一个 Python 引用；事件只保证 producer 先于读。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: SGLang PP4 开投机验证（实验 packed relay）时，合并一条新 prefill 行后 7 条旧行的 device 长度损坏，而 CPU/committed KV 长度正确；后续 decode 按错误长度读写 KV，输出错误，无报错。
+  visibility: 静默错误
+mitigation:
+  detect: PP>1 开投机验证与 packed relay，合并新 prefill 行后检查 device seq_lens 与 CPU/committed KV 长度；用 CPU 回归检查采纳结果时记录给 allocator 的 stream。
+  fix: PR https://github.com/sgl-project/sglang/pull/59923 （open，采纳结果时在 CUDA 长度张量记录调度器流；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59923
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sglang PR #59923（open，2026-12-20）：PP 投机 verify 结果可以把 live batch 的 sequence lengths 替换成来自 receive stream 的张量，或在 copy stream 上构造的重排长度。调度器流上后续的 filter/merge 在入队读取后立刻丢弃最后一个 Python 引用；result-ready event 只保证 producer 先于该读取，CUDA allocator 仍需要知道 consumer 何时用完。报告者在 PP4 测试实验 packed relay 时遇到 invalid device lengths：合并一条新 prefill 行后 7 条旧行损坏，而 7 条 CPU 长度与 committed KV 长度都正确。修复在采纳投机结果时把调度器流记录到 CUDA 长度张量上（覆盖直接赋值与重排路径），不新增同步/拷贝或改 relay 协议；CPU 回归测试检查传给 allocator 的 stream，修复前失败、修复后通过。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/sgl-project/sglang/pull/59923 （open）
+  behavior: 在 SGLang 上做 PP>1 投机解码（含实验 packed relay）时，合并新 prefill 行后部分旧行的 device sequence length 会被损坏（示例 7 条旧行），而 CPU/committed KV 长度正常；后续 decode 按错误长度读写 KV，输出错误且服务不报错。只有检查 device 长度张量或对比输出才能发现。
+  trigger_surface: SGLang；PP>1；投机验证 packed relay；receive/copy stream 上构造 seq_lens；调度器流 filter/merge
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem
+    - effect

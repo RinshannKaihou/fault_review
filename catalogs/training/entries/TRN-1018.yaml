@@ -1,0 +1,56 @@
+id: TRN-1018
+legacy_ids: []
+slug: hcomm_hccl_group_multistream_p2p_stale
+aliases: []
+title: HcclGroup 多流 P2P 只同步首流读旧值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: cann
+    component: hcomm group P2P 流同步
+  behavior: HcclGroup 内多 stream 的 HcclSend/Recv 只把首条流记入 sendRecvMainStream，后续流被丢弃且 groupLaunch/HcclGroupEnd 缺流间同步，跨流读写读旧值。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B 双进程 s1/s2 各提交一对 Send/Recv：全链路返回 0；s2 接收 buffer 读旧哨兵 -777.0（16/16）或同步后快照仍 -888.0，直到显式同步 s1 后真实 55.0/56.0 才延迟落盘。
+  visibility: 静默错误
+mitigation:
+  detect: 双进程 HCCL group 内分别在 s1/s2 提交 HcclSend/HcclRecv，消费前不显式同步 s1，检查 s2 接收端是否读到写前旧值；再用 aclrtSynchronizeStream(s1) 验证延迟落盘。
+  fix: 修复 PR https://gitcode.com/cann/hcomm/merge_requests/7903（open，2026-12-17）：sendRecvStreams 记录全部 P2P 流，groupLaunch 前后逐流同步并检查返回码；未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/hcomm/issues/1734
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/hcomm/merge_requests/7903
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2937
+original:
+  mechanism: cann/hcomm 的 HcclGroupStart/HcclGroupEnd 多流点对点路径：op_base.cc L2712-2727/L2816-2831 中 HcclSendInner/HcclRecvInner 只保留 sendRecvMainStream（首条流），后续提交到不同 aclrtStream 的 Send/Recv 流未被记录进 sendRecvStreams；groupLaunch/HcclGroupEnd 因此只同步首条流，跨流的生产者写前读与消费者读前写竞态都缺同步。issue 在 910B 双进程连续 3 次实测：Phase A 单流对照 16/16 正确；Phase B 在 s2 异步准备数据后在 s1/s2 各提交一对 P2P，全链路返回 0 但 s2 接收端读到写前哨兵 -777.0（16/16）；Phase C 在 s2 接收后异步拷贝并同步 s2，快照仍为 -888.0，直到显式同步 s1 真实数据 55.0/56.0 才落盘。9.3.0 与 master 相关文件 blob 一致。
+  source: https://gitcode.com/cann/hcomm/issues/1734（open，2026-12-17）+ 修复 PR https://gitcode.com/cann/hcomm/merge_requests/7903（open）
+  behavior: 在 Ascend 训练里用 HcclGroupStart/End 把多个不同 stream 上的 P2P Send/Recv 打包时，除第一条流外其它流的同步被静默丢弃：接收端或消费 kernel 会读到本轮的旧数据/哨兵值（双流测试中 s2 全为 -777.0 或 -888.0），接口全部返回成功，直到有人显式同步首条流数据才出现。多流流水线/PP 通信场景下梯度或激活会静默用错上一轮数据。
+  trigger_surface: cann/hcomm 9.3.0/master，HcclGroupStart/HcclGroupEnd 内多 aclrtStream（至少 s1/s2）提交 HcclSend/HcclRecv；910B 双进程可复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

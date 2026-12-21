@@ -1,0 +1,70 @@
+id: INF-3007
+legacy_ids: []
+slug: sglang_mxfp8_ue8m0_endpoint_decode
+aliases: []
+title: SGLang UE8M0 端点码 0/255 解码错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: sglang
+    component: mxfp8_block_convert
+  behavior: _ue8m0_to_fp32 用 (scale_u8<<23) 直接拼 FP32 指数位：v=0 得 0.0 而非 2^-127，v=255 得 +inf 而非 NaN；与 OCP MX v1.0 端点语义不符。
+effect:
+  objects:
+  - 模型权重
+  - 数值结果
+  detail: v=0 使本可表示为 BF16 正规数的反量化块被清零（如 16*2^-127=9.404e-38）；v=255 把 NaN 端点解成 +inf，非零权重块传播异常；v=1..254 正确。
+  visibility: 静默错误
+mitigation:
+  detect: 对 mxfp8_block_convert._ue8m0_to_fp32 输入 0..255 全部字节，与 2^(v-127) / OCP MX Table 2 比对端点；再用含 0/255 的 MXFP8 权重块做 dequant 检查。
+  fix: 'PR https://github.com/sgl-project/sglang/pull/59639 （open，Fixes #59633；修正端点解码；未核实合入/发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-19'
+remarks: 与 INF-2979（TensorRT-LLM UE8M0 code 255→+Inf、code0 错）共享「UE8M0 端点码按 FP32 指数位直接移位解码错误」机制；本条在 SGLang Python 转换函数。
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/59633
+  kind: github_issue
+- url: https://github.com/sgl-project/sglang/pull/59639
+  kind: github_pr
+- url: https://github.com/vllm-project/vllm/pull/76029
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-2979
+pattern: PAT-INF-0256
+original:
+  mechanism: 'sgl-project/sglang issue #59633（open，2026-12-19 窗口内）与 PR #59639（open）：python/sglang/srt/layers/quantization/mxfp8_block_convert.py:25-27 的 _ue8m0_to_fp32(scale_u8) 用 (scale_u8.to(int32) << 23).view(float32) 把 UE8M0 字节按 FP32 指数位直接解码；这在 1<=v<=254 时等于 2^(v-127)，但端点错误：v=0（0x00）返回 0.0 而非 2^-127≈5.87747e-39（FP32 位型 0x00400000），使 dequant_mxfp8_2d_to_bf16 中被反量化本可表示为正常 BF16 的块（如 16.0*2^-127=9.404e-38 > BF16 smallest normal）被清零；v=255（0xFF）返回 +inf 而非 OCP MX v1.0 Table 2 规定的 NaN，使非零权重块传播 +inf。该函数在权重加载时由 fp8.py 的 MXFP8 转换调用（gfx942）。PR 修正端点解码。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/sgl-project/sglang/issues/59633 https://github.com/sgl-project/sglang/pull/59639 （issue open；PR open）
+  behavior: 在 SGLang（ROCm gfx942 MXFP8 权重加载/反量化）中遇到 UE8M0 scale 端点码 0 或 255 时，加载不报错但权重数值被静默改写：scale=0 的块整块变 0（本应保留 ~1e-38 量级的 BF16 值），scale=255 的块变成 +inf（本应为 NaN 并触发出错），导致相关线性层输出为零或 Inf；只有检查 scale 字节或反量化结果才能发现。
+  trigger_surface: SGLang mxfp8_block_convert（gfx942 MXFP8 权重加载转换）；scale_u8 取值包含 0x00 或 0xFF；OCP MX v1.0 端点语义
+  discovery: 2026-12-19 每日扫描
+  notes:
+  - '2026-12-20 回访：vLLM 同机制 PR #76029（open，2026-12-20）在 upcast block scales 时同样把 E8M0 0x00/0xFF 解码为 0/+Inf；修复用 FP32 位型给出 2^-127 与 quiet NaN，256 个码与 PyTorch 对齐；未核实合入/发布。'
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  updates:
+  - date: '2026-12-20'
+    fields:
+    - pattern
+  - date: '2026-12-20'
+    fields:
+    - evidence
+    - original.notes
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - visibility

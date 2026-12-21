@@ -1,0 +1,55 @@
+id: INF-2931
+legacy_ids: []
+slug: cann_dequant_rope_quant_kvcache_ub_oob_slot
+aliases: []
+title: DequantRopeQuantKvcache 3D 越界读致 KV 槽错写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: cann
+    component: dequant_rope_kvcache
+  behavior: 3D x=[B,S,H](S>=2)且contiguous，onceB恰为8倍数且sCoreOffset%S>0时跨onceB+1个batch；尾段bIndex==indiceUbNum越界读邻接tmpBuf0当int32槽偏移写KV。
+effect:
+  objects:
+  - KV状态
+  detail: Ascend 910B4+CANN9.3.0，3D(S>=2) contiguous、B较大(如47)使onceB为8倍数且核起始偏移在序列中段时，两段接口返回0，部分batch KV槽错写：目标槽留哨兵99，另一槽静默覆写为1；全1.0输入流同步报507035。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10071
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer 的 aclnnDequantRopeQuantKvcache 在 Ascend 910B4、CANN 9.3.0-20261202 上处理 3D x=[B,S,H]（S>=2）且 cacheModeOptional='contiguous'。kernel dequant_rope_quant_kvcache.h 中核内单次搬入 token 数 OnceUBMaxS 对应 onceB=ceil(OnceUBMaxS/S)，当 onceB 恰好为 8 的倍数且 sCoreOffset%S>0 时实际跨 onceB+1 个 batch；尾段 copyOutcache(seqLoop+1,...) 以 bIndex==indiceUbNum 越界读取 indiceQueue 后紧邻的 tmpBuf0[0]（已被 vOutUbF16 改写），把 half 原始位模式当作 int32 KV 槽位偏移写入 GM。Pattern B（Q/K=1,V=0 使 vOutUbF16[0..1]=0 -> index 0）在 40-AIV 910B4 上使 19 个 batch（46,71,96,...）的 kCacheRef[b,0] 被覆盖为 1、合法槽 b,1 仍是哨兵 99，所有接口返回 0；Pattern A（全 1.0 -> index=1006648320）指向约 128GB 外的地址，流同步报 507035；B=10 对照正常。
+  source: https://gitcode.com/cann/ops-transformer/issues/10071
+  behavior: 在 Ascend 910B（CANN 9.3.0）上调用 aclnnDequantRopeQuantKvcache 处理 3D 输入（[B,S,H]，S>=2）且 cacheMode='contiguous'：当 B 较大（如 47）使核内 onceB 为 8 的倍数且核起始偏移落在序列中段时，两段接口都返回 0，但部分 batch 的 KV cache 槽位被写到错误位置——目标槽位保留旧哨兵值、另一个槽位被静默覆写成 1；某些输入位型下流同步才报 507035。无错误的那些 case 会把错误 KV 用于后续解码。
+  trigger_surface: Ascend 910B4，CANN 9.3.0-20261202，aclnnDequantRopeQuantKvcache 3D x + contiguous
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    - detail
+    uncertain:
+    - subsystem

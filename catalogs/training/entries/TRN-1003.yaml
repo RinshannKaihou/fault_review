@@ -1,0 +1,58 @@
+id: TRN-1003
+legacy_ids: []
+slug: torchtitan_tp2_nosp_norm_grad_double
+aliases: []
+title: torchtitan TP2 无 SP 时 norm 梯度翻倍
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 并行切分
+    stack: torchtitan
+    component: norm/MTP 投影 sharding 声明
+  behavior: TP=2 且 enable_sequence_parallel=False 时，Qwen3.5 attention_norm 和 DeepSeek V3 MTP 投影将 weight 标为 tp=R、input 标为 tp=I。
+effect:
+  objects:
+  - 梯度
+  - 训练轨迹
+  detail: CPU 复现：Qwen3.5 attention_norm.weight 与 DeepSeek V3 MTP eh_proj.weight 梯度范数为单 rank 的 2.000×，其余 1.000；改 sharding 为 I 后 83/83、88/88 梯度恢复 1.000；0.4.0 亦复现。
+  visibility: 静默错误
+mitigation:
+  detect: 在 TP2/SP off 下对比单 rank 所有参数梯度范数；检查 Qwen3.5 attention_norm 与 DeepSeek V3 mtp_projection 的 sharding_config 中 weight tp 是否为 I；单测可用 CPU threaded 进程组复现。
+  fix: 待定（#6843 open，2026-12-16；维护者 aditvenk 认为提议修复合理并邀请 PR；修复为 attention_norm 用共享 norm_sharding_config、mtp 投影 weight 在 enable_sp=False 时改 tp=I；未见 PR）
+labels:
+  stage:
+  - pretrain
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: 与 TRN-0649（DeepSpeed AutoTP 复制 K/V 行重复计入全局范数）同现象但机制不同：这里是 TP sharding 类型声明错导致单参数梯度范数自身 2×，不是 clip 统计重复。
+evidence:
+- url: https://github.com/pytorch/torchtitan/issues/6843
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'torchtitan issue #6843（open，2026-12-16，nightly d51aa52c / torch 2.17.0.dev20261216+cpu 及 0.4.0 均在 CPU 复现，2 条评论：aditvenk 说 proposed fix seems reasonable、请发 PR）。在 tensor_parallel_degree=2 且 enable_sequence_parallel=False 时，Qwen3.5 的 attention_norm.sharding_config 与 DeepSeek V3 MTP mtp_projection_sharding_config 把 weight 声明为 tp=R（replicated）、input 声明为 tp=I；同模型 ffn_norm 的 weight/input 都是 I。CPU 线程进程组（threaded PG + CPU stand-ins）重现：与同一权重 1-rank 运行相比，Qwen3.5 attention_norm.weight 与 DeepSeek V3 MTP eh_proj.weight 的梯度范数为 2.000×，其余参数全为 1.000；issue 给出线性 diff：attention_norm 改用共享 norm_sharding_config、mtp_projection_sharding_config 的 weight 改为 tp=spmd.R if enable_sp else spmd.I，应用后 83/83 与 88/88 梯度比值均为 1.000。issue 指出 batch-invariant Qwen3.5 GRPO recipes 正好配置 TP2+SP off，1-rank 对比在 0.4.0 也复现。'
+  source: https://github.com/pytorch/torchtitan/issues/6843 （open，2026-12-16）
+  behavior: 在 torchtitan 上以 TP=2 且关闭 sequence parallel 训练 Qwen3.5（或带 MTP 的 DeepSeek V3）时，attention_norm.weight 与 MTP eh_proj.weight 的梯度范数会变成单 rank 训练时的 2 倍，其他参数梯度一致；无报错，直接从第一步更新开始这两组参数的步长/梯度裁剪就被放大，Qwen3.5 的 batch-invariant GRPO 配方正使用该并行组合。把 weight 的 TP sharding 声明改为与 SP 关闭匹配的 I 后全部梯度比值回到 1.000。
+  trigger_surface: torchtitan main d51aa52c / 0.4.0 + tensor_parallel_degree=2 + enable_sequence_parallel=False + Qwen3.5 attention_norm 或 DeepSeek V3 MTP eh_proj；CPU threaded PG 复现
+  discovery: 2026-12-17 每日扫描
+  notes:
+  - 2026-12-19 回访：#6843 已 closed（04:55）；修复/发布未核实，机制判定不变。
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior
+  updates:
+  - date: '2026-12-19'
+    fields:
+    - original.notes

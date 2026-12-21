@@ -1,0 +1,55 @@
+id: TRN-1059
+legacy_ids: []
+slug: op_plugin_mul_scalar_internal_overlap
+aliases: []
+title: mul_.Scalar 内部重叠未校验静默写两次
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: op_api mul_.Scalar 重叠检查
+  behavior: op_api::mul_(Tensor,Scalar) 直接调 aclnnInplaceMuls，未走 assert_no_internal_overlap；stride-0 expand 写目标被接受并按共享地址重复相乘
+effect:
+  objects:
+  - 数值结果
+  detail: A2/torch_npu 2.14/CANN 9.2.1：_foreach_mul_.Scalar([base, base.expand(2,7,19)],2.0) 不报错，base[0,0] 变 4.0（CPU/CUDA 抛内部重叠错误）；ScalarList 与直接 expand.mul_ 同现
+  visibility: 静默错误
+mitigation:
+  detect: 对 stride-0 expanded 视图做 mul_(2.0) 或 _foreach_mul_.ScalarList，断言抛 RuntimeError 且不写入；与 CPU 行为逐项对照
+  fix: '修复 PR https://gitcode.com/Ascend/op-plugin/merge_requests/6636（merged，2026-12-18，关联 #920）：opapi 增加 at::assert_no_internal_overlap(self)，foreach 保留逐项执行与报错时机；同族 addcmul/addcdiv/lerp 重叠校验见 PR !6644（open）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/920
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/op-plugin/merge_requests/6636
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2942
+original:
+  mechanism: 'Ascend/op-plugin #920（closed，2026-12-18；Ascend910B2、PyTorch 2.14.0+cpu、torch_npu 2.14.0、CANN 9.2.1）：torch.ops.aten._foreach_mul_.Scalar 传入正常张量及其 expanded 视图时 NPU 不报错且共享底层数据被乘两次。最小复现 base=ones((7,19),npu)，_foreach_mul_.Scalar([base, base.expand(2,7,19)], 2.0) 后 base[0,0] 实际为 4.0，而 CPU/CUDA 会抛 ''unsupported operation: more than one element of the written-to tensor refers to a single memory location''。原因：foreach 快路径要求 non_overlapping_and_dense，expanded 张量退回 slow path 逐项 t.mul_(scalar)；NPU op-plugin op_api::mul_(Tensor&, const Scalar&)（op_plugin/ops/opapi/MulKernelNpuOpApi.cpp）直接 DO_COMPATIBILITY+EXEC_NPU_CMD(aclnnInplaceMuls)，没有 ATen TensorIterator 的 assert_no_internal_overlap，而同文件 mul_.Tensor 重载会调 check_memory；_foreach_mul_.ScalarList 和直接 base.expand(2,7,19).mul_(2.0) 同样复现。修复 PR !6636（merged）在兼容回退与 aclnnInplaceMuls 前增加 at::assert_no_internal_overlap(self)；PR !6644（open，关联 Ascend/pytorch #6972）补齐 addcmul/addcdiv/lerp 的同类重叠检查，实测 90 场景 28 失败、修后 36 个非法写入均写入前报错。'
+  source: https://gitcode.com/Ascend/op-plugin/issues/920 ｜ 修复 PR：https://gitcode.com/Ascend/op-plugin/merge_requests/6636
+  behavior: 在 NPU 上对一个张量和它的 expand 视图做原地标量乘（base.expand(2,7,19).mul_(2.0) 或 _foreach_mul_.Scalar/ScalarList），CPU/CUDA 会因写目标内部重叠直接报错，而 NPU 不报错并把共享内存乘两次——base[0,0] 从 1.0 变成 4.0；任何把 in-place 标量乘写到 stride-0 广播视图的训练代码都会静默得到错误数值。
+  trigger_surface: Ascend/op-plugin opapi mul_.Scalar；Ascend910B2、torch_npu 2.14.0、CANN 9.2.1；expanded/stride-0 写目标（直接 mul_、_foreach_mul_.Scalar/ScalarList）
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

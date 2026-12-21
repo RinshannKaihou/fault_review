@@ -1,0 +1,57 @@
+id: TRN-1022
+legacy_ids: []
+slug: torch_npu_hccl_premul_sum_tensor_factor_zero
+aliases: []
+title: HCCL PREMUL_SUM Tensor 系数归约全零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: torch_npu
+    component: ProcessGroupHCCL 预乘系数
+  behavior: allreduce 与 _reduce_scatter_base 预乘只读 double_factor；单元素 Tensor 系数在 tensor_factor，double_factor 默认 0，输入进 HCCL SUM 前已被乘 0。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: 950DT 双卡 CANN9.2/torch_npu2.10：all_reduce/reduce_scatter_tensor 用单元素 Tensor 系数返回全零，Python 0.5 正常；288 条 Tensor 记录全错、48 条浮点对照正常，无异常。
+  visibility: 静默错误
+mitigation:
+  detect: 双卡 HCCL 上分别用 Python float 和单元素 Tensor 创建 _make_hccl_premul_sum 系数做 all_reduce/reduce_scatter_tensor，比较输出；两者不一致即可复现。
+  fix: '修复 PR https://gitcode.com/Ascend/pytorch/pull/51920（open，2026-12-17，已按 #6949 验证 288+48 用例）；另有 https://gitcode.com/Ascend/pytorch/merge_requests/51911（open，跳过 PREMUL_SUM(1.0) 冗余乘法）；均未合入/未发布'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6949
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/pull/51920
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-2918
+original:
+  mechanism: 'Ascend/pytorch 的 torch_npu ProcessGroupHCCL.cpp 中，allreduce 与 _reduce_scatter_base 在做 HCCL PREMUL_SUM 预乘时只读取 op 的 double_factor 字段；通过 torch_npu.distributed._make_hccl_premul_sum 传入单元素 Tensor 时，实际系数保存在 tensor_factor，而 double_factor 保持默认 0，于是输入张量在进入 HCCL SUM 之前先被乘成 0，归约结果全零。issue 在 Ascend 950DT_9582 双卡、驱动 25.1.rc3.2、CANN 9.2.0、torch 2.10.0+cpu、torch_npu 2.10.0.post7 上给出最小复现：rank0 输入 [1,2,3,4]、rank1 [2,3,4,5]，Python 0.5 系数得 [1.5,2.5,3.5,4.5]，单元素 Tensor [0.5] 得 [0,0,0,0]（reduce_scatter_tensor 亦全零）。扩展验证 288 条 Tensor 系数记录（BF16/FP32、同步/异步、CPU/NPU 系数）全部错，48 条 Python 浮点对照全对。修复 PR #51920 适配后 288+48 条全通过。'
+  source: https://gitcode.com/Ascend/pytorch/issues/6949（open，2026-12-17）+ 修复 PR https://gitcode.com/Ascend/pytorch/pull/51920
+  behavior: 在 Ascend 950 上用 HCCL 做分布式训练，如果用单元素 Tensor 作为 PREMUL_SUM 系数（而不是 Python float，例如从模型/配置里取出的 0.5 Tensor）调用 all_reduce 或 reduce_scatter_tensor，所有梯度/张量会被静默归约成全零；调用正常结束没有任何错误码或日志，下一步权重直接停止更新或少一整份贡献。换成同值 Python 浮点系数则结果正常。
+  trigger_surface: Ascend 950DT/双卡、CANN 9.2.0、torch_npu 2.10.0.post7；HCCL 后端 + torch_npu.distributed._make_hccl_premul_sum(Tensor) + all_reduce/reduce_scatter_tensor；BF16/FP32、同步/异步。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

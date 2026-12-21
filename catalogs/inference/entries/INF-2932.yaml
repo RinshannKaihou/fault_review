@@ -1,0 +1,53 @@
+id: INF-2932
+legacy_ids: []
+slug: cann_qkv_rms_norm_rope_cache_corenumk_zero
+aliases: []
+title: QkvRmsNormRopeCache coreNumK=0 漏写 kCache
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: qkv_rms_norm_rope_cache
+  behavior: CalUbTiling 在 coreNumKv_==NUM_TWO? 分支不成立后算得 coreNumK_=0，致 blockFactorK_/blockDimK_=0；aarch64 sdiv by 0 返回0不抛异常，0核处理K。
+effect:
+  objects:
+  - KV状态
+  detail: Ascend 910B4+CANN9.3.0，qkvSize=[1,1,50,128]、headNums=[48,1,1]（合法 GQA）时两段接口与同步均返回 0，qOut 正常而 kCache 目标槽位保持初始 0.0（预期 1.0）；对照 [1,1,4,128] 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10073
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer 的 aclnnQkvRmsNormRopeCache 在 Ascend 910B4（aarch64-linux，CANN 9.3.0-20261202）上处理合法 GQA 头数配置（qkvSize=[1,1,50,128]，headNums=[48,1,1]，Nq%Nk==0、Nk==Nv、D==128）。Host 侧 CalUbTiling（9.3.0 与 master 同缺陷段）计算 coreNumK_ 时，coreNumKv_==NUM_TWO? 分支不成立后 formula 把 coreNumK_ 算成 0，导致 blockFactorK_=0、blockDimK_=0。在 aarch64 上 sdiv by 0 返回 0 不抛异常，kernel 只启动 Q 与 V 核、0 个核处理 K；两段接口与流同步全返回 0，qOut 正常（q_mean=1.0），kCache 目标槽位保持初始 0.0（预期 1.0）。x86_64 上按语义推导会触发 SIGFPE（未实测，issue 明示）。qkvSize=[1,1,4,128], headNums=[2,1,1] 的对照正确。
+  source: https://gitcode.com/cann/ops-transformer/issues/10073
+  behavior: 在 Ascend 910B（aarch64，CANN 9.3.0）上调用 aclnnQkvRmsNormRopeCache 处理合法 GQA 配置（qkvSize=[1,1,50,128]，headNums=[48,1,1]）：两段接口和同步都返回 0，看起来正常，但 Q 输出正确而 K cache 的目标槽位完全没有被写入（保持初始 0.0，预期 1.0）；只有改变头数避开该 tiling（如 [1,1,4,128]）才恢复正常。下游 attention 读取的 K 缓存因此缺块或为旧值。
+  trigger_surface: Ascend 910B4，CANN 9.3.0-20261202，aclnnQkvRmsNormRopeCache，GQA 头数配置
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: KV缓存
+        to: 算子/内核
+    rewritten:
+    - behavior

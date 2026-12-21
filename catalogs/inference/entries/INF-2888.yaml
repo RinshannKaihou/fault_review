@@ -1,0 +1,55 @@
+id: INF-2888
+legacy_ids: []
+slug: transformers_bamba_past_seen_rope_default_position
+aliases: []
+title: Bamba 缓存续写默认 position_ids 重置致 RoPE 错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: transformers
+    component: Bamba position_ids
+  behavior: 有 cache 且未显式传 position_ids 时只用位置 0..seq_len-1，没有加 past_seen_tokens，RoPE 相位从 0 重新开始；显式传 8..11 即正确。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: transformers 5.27.1 tiny Bamba，8 token 前缀后默认续写 4 token：logits 与整段并行前向 max diff 1.959e-3；显式 position_ids=8..11 时 1.49e-7；大 norm/长上下文会更大（未量化），无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 用 BambaConfig/BambaForCausalLM tiny 模型先跑 8 token 前缀生成 cache，再不传 position_ids 续写 4 token，与整段 12 token 前向和显式 position_ids=8..11 的 logits 对比。
+  fix: 待定（#52145 closed，2026-12-16；修复 PR/发布未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/issues/52145
+  kind: github_issue
+relations: []
+original:
+  mechanism: huggingface/transformers issue 52145（closed，2026-12-16；transformers 5.27.1，torch 2.15.0+cpu，Python 3.12.3）：BambaModel.forward/ BambaForCausalLM 在有 past_key_values 且未显式传 position_ids 时，只生成 0..seq_len-1 的位置，没有加上 past_seen_tokens（cache 中已有的 token 数），导致多轮 KV cache 续写的 position_ids 从 0 重新开始，RoPE 相位整体错位。最小复现：tiny BambaConfig（vocab128、hidden64、2 层、4 头、8 mamba heads）随机输入 12 token；先 model(ids[:,:8], use_cache=True) 得到 cache，再 model(ids[:,8:], cache=o1.past_key_values) 不传 position_ids，与一次前向 full[:,8:] 的 logits 最大差 1.9590e-03；同一续写显式传 position_ids=torch.arange(8,12).unsqueeze(0) 时最大差 1.4901e-07。报告注明在训练过的大 norm/长上下文 checkpoint 上重置 RoPE 位置会进一步放大，但未测具体幅度。
+  source: GitHub huggingface/transformers issue https://github.com/huggingface/transformers/issues/52145 （closed，2026-12-16，含最小复现与数值）
+  behavior: 用 transformers 跑 Bamba/BambaForCausalLM 的多轮对话或续写（use_cache=True）且调用时不显式传 position_ids 时，第二轮开始的位置编码会从 0 而不是从已有前缀长度开始计算，attention 的 RoPE 相位整体错位；tiny 随机模型上续写 logits 与一次性整段前向最大差约 2e-3，换成训练过的 checkpoint/长上下文误差会更大。服务不报错，表现为续写质量下降或与一次性推理结果不一致，显式传 position_ids 就恢复正常。
+  trigger_surface: transformers 5.27.1 Bamba/BambaForCausalLM + use_cache 多轮续写 + 调用方不显式传 position_ids；传 position_ids 或单次完整前向不触发
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 模型定义
+        to: 位置编码

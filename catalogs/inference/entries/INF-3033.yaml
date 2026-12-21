@@ -1,0 +1,53 @@
+id: INF-3033
+legacy_ids: []
+slug: ttmetal_to_layout_height_sharded_padded_rows_shift
+aliases: []
+title: to_layout 高度分片跨矩阵 padding 行错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: tt-metal
+    component: ttnn.to_layout
+  behavior: HEIGHT_SHARDED→HEIGHT_SHARDED 路径按整矩阵或单矩阵跨分片处理，当多个矩阵的 height padding 落在分片内部时保留 padding 行并后移所有后续行。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: tt-metal to_layout(ROW_MAJOR) 对多个 80 行矩阵（padded 96）在 32 行分片下，5117/10240 个值错误；issue 的两组 shape 均复现，改用 interleaved 输出可规避。
+  visibility: 静默错误
+mitigation:
+  detect: 用多个 80 行矩阵（padded 96）在 32 行 height shard 下调用 to_layout(ROW_MAJOR)，逐元素与参考比较；覆盖 [1,2,80,64] 等两组 shape 与 TILE/ROW_MAJOR 对照。
+  fix: PR https://github.com/tenstorrent/tt-metal/pull/70597 （open，改走 DRAM untilize 再 reshard；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/tenstorrent/tt-metal/pull/70597
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'tenstorrent/tt-metal PR #70597（open，2026-12-19，fixes #70552）：to_layout(ROW_MAJOR) 对 height-sharded 输入保留其 memory config 并调用 untilize_with_unpadding。其 HEIGHT_SHARDED→HEIGHT_SHARDED 路径只处理整块 padded 矩阵 per shard 或一个矩阵跨多个 shard；当多个矩阵的 height padding 落在某个 shard 内部时（例如两个 80 行矩阵 padded 到 96，在 32 行 shard 上），它保留 padding 行并把之后所有行整体后移，导致 5117/10240 个值错误。修复让 untilize_with_unpadding 拒绝该情况（issue 的检查）并提示改用 interleaved 输出；to_layout 改为先把此类张量 untilize 到 DRAM，再按输入 grid 重新 shard 成 height-sharded L1（shard 高度 div_up(rows,cores) 向上取整到 tile、全宽）。仅 L1 输出走新路径，DRAM height-sharded 输出仍报 must be in L1；其他调用方走旧路径会得到报错而非错误数据。新增 test_to_layout.py 覆盖 issue 的两组 shape。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/tenstorrent/tt-metal/pull/70597 （open）
+  behavior: 在 tt-metal 上对 height-sharded 输入调用 to_layout(ROW_MAJOR)，当输入包含多个矩阵且其 height padding 落在某个 32 行 shard 内部（如两个 80 行矩阵 padded 到 96）时，输出会保留 padding 行并把后续所有行后移，约一半值（5117/10240）错误；服务不报错，只有逐元素比对或换 interleaved 输出才能发现。
+  trigger_surface: tt-metal；ttnn.to_layout(ROW_MAJOR)；HEIGHT_SHARDED→HEIGHT_SHARDED；多个矩阵 height padding 落在 shard 内（如两个 80 行 padded 96，32 行 shard）
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

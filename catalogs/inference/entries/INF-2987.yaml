@@ -1,0 +1,58 @@
+id: INF-2987
+legacy_ids: []
+slug: recurrent_kda_arch22_missing_pipe_barrier
+aliases: []
+title: RecurrentKda arch22 缺 PipeBarrier 读陈旧尾元素
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnRecurrentKda arch22
+  behavior: arch22 核在 Compute 的 ReduceSumDispatch 后漏调 PipeBarrier<PIPE_V>()，且 shouldStoreState_==false 时跳过后续同步，末 2 个 V 分块元素读陈旧值。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend910B4+CANN9.2.0，flags=00（不写回 final state）12/12 FAIL，最大误差位置均 max_abs_idx%128==46；同输入 100 次 5 个不同输出哈希，flags=01/10/11 300/300 PASS。
+  visibility: 不可复现
+mitigation:
+  detect: 在 910B4 上以 --cce-auto-sync=off 跑 aclnnRecurrentKda，关闭 outputFinalState 与 inplaceFinalState（flags=00），重复同一输入检查末 2 元素与跨次哈希，并对 flags=01/10/11 做对照。
+  fix: PR https://gitcode.com/cann/ops-transformer/merge_requests/20194 （open，补 PipeBarrier<PIPE_V>()；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10114
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/merge_requests/20194
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: TRN-1069
+original:
+  mechanism: 'cann/ops-transformer issue #10114（open，2026-12-19 窗口内）与 PR !20194（open）：Attention 910B4（arch22，CANN 9.2.0，源码 f55540a9，master db36b218 相同）执行 aclnnRecurrentKda，仅当 outputFinalState=False 且 inplaceFinalState=False（flags=00，shouldStoreState_==false）时，attnOut（BF16）各 V 分块末 2 元素读到陈旧值，且同一输入重复调用跨次非确定，违背文档确定性声明。正式轮 48 例中 flags=00 12/12 FAIL（max_abs 0.004218~0.192571，最大误差位置均 max_abs_idx%128==46，对应 vStep-2）；flags=01/10/11 36/36 PASS。单变量 A/B（step0#36，TND [8,1,256]，vStep=56）flags=00 100/100 FAIL 且产出 5 个不同 NPU 输出 SHA-256，flags=01/10/11 300/300 PASS 各单哈希。源码根因：attention/recurrent_kda/op_host/CMakeLists.txt 启用 --cce-auto-sync=off，arch22 kernel 中 NormalizeQKRows 与 Compute 的其余 ReduceSumDispatch 后均有 PipeBarrier<PIPE_V>()，唯独 Compute:879 的 ReduceSumDispatch(attnInUb, broadTmpInUb, curSingleV) 后缺失；shouldStoreState_==false 时跳过后续同步，尾元素读陈旧值。PR !20194 补上 PipeBarrier。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://gitcode.com/cann/ops-transformer/issues/10114 https://gitcode.com/cann/ops-transformer/merge_requests/20194 （issue open；PR 补一行屏障）
+  behavior: 在 Ascend 910B4 上用 aclnnRecurrentKda 做多步线性注意力状态递推且不写回 final state（flags=00）时，返回成功，但输出 attnOut 每个 V 分块末 2 个元素是上一时刻的陈旧值，同输入多次运行结果哈希各不相同（可达 5 种），只开启任一 state 写回 flags=01/10/11 就全部正常；下游长序列/投机解码结果会静默漂移。
+  trigger_surface: Ascend 910B4（arch22）+ CANN 9.2.0；aclnnRecurrentKda 编译启用 --cce-auto-sync=off；outputFinalState=False 且 inplaceFinalState=False（flags=00）
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  updates:
+  - date: '2026-12-20'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

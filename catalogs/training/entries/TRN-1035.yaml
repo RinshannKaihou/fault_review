@@ -1,0 +1,64 @@
+id: TRN-1035
+legacy_ids: []
+slug: trl_fused_lm_head_dory_per_token_logit_scale
+aliases: []
+title: TRL fused LM head 丢 Dory logit 缩放
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 损失计算
+    stack: trl
+    component: add_fused_lm_head 融合头
+  behavior: fused head 直传 lm_head.weight/bias，只读 config 标量 logit_scale；Dory 逐 token logit_scale 被跳过，继承 nn.Linear 又躲过 isinstance。
+effect:
+  objects:
+  - 训练信号
+  - 输出分布
+  detail: Dory1.0-4B 实测：模型自身 loss 1.866，SFTTrainer 默认 fused head loss 11.562≈log(vocab)=11.784，lm_head.logit_scale.grad 为 None；逐行 scale 中位 114，融合路径只看到近余弦 logit。
+  visibility: 静默错误
+mitigation:
+  detect: 对 lm_head 自定义 forward 的模型（如 Dory）比较 SFTTrainer 默认 fused loss 与 model(input_ids, labels).loss；检查 lm_head.logit_scale 是否有梯度。
+  fix: 待定（#9111 open，2026-12-17；报告者建议用模型自身 lm_head.forward 或拒绝自定义 head，或把 per-row scale 折入 weight）
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/9111
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0514
+pattern: PAT-TRN-0102
+original:
+  mechanism: TRL trl/trainer/utils.py 的 add_fused_lm_head（L1832-L1864）把 lm_head.weight 和 lm_head.bias 直接交给融合线性交叉熵核，唯一考虑的 logit 缩放是从 config 读取的标量（L1759-L1772）。NVIDIA Dory 的 DoryLMHead 在 forward 里把 logits 乘以逐词表项的学习参数 lm_head.logit_scale * logit_scale_factor（transformers modeling_dory.py L396-L406），且 Dory 对最终 hidden state 做 L2 归一化、lm_head 行范数约 1，logit 动态范围几乎全靠该缩放（中位 114）。融合头完全跳过它，只算 hidden @ weight.T 的近余弦 logits，lm_head.logit_scale 得不到梯度。Dory 是 nn.Linear 子类，isinstance 检查无法发现。报告实测 SFTTrainer 默认配置 loss 11.562（模型自身 1.866、log(vocab)=11.784），把 scale 乘进 weight 后 loss 1.872。DPO/KTO/GRPO/RLOO 使用同一融合头，预期同样受影响（未实跑）。
+  source: https://github.com/huggingface/trl/issues/9111（open，2026-12-17，含 Dory1.0-4B 实测）
+  behavior: 用 TRL SFTTrainer 默认配置微调带自定义 lm_head 缩放（如 NVIDIA Dory）的模型时，训练 loss 高达 ~11.56（接近 log(vocab)=11.78）而模型自身 loss 仅 1.87；模型看到的几乎是均匀分布，逐 token 的 lm_head.logit_scale 完全没有梯度。全程不报错不告警，SFT/DPO/KTO/GRPO/RLOO 的 fused 路径都会把 logit 尺度算错，训练越久偏得越远。
+  trigger_surface: TRL 1.20.0/main 726b6fd + transformers 5.27.1，SFTTrainer 默认 add_fused_lm_head 路径，lm_head.forward 非 nn.Linear.forward（DoryLMHead）；CPU 或 A100 单卡可复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: github_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 损失计算
+      effect:
+        from: 输出分布
+        to: 训练信号

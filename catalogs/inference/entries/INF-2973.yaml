@@ -1,0 +1,52 @@
+id: INF-2973
+legacy_ids: []
+slug: vllm_fp16_quant_clamp_underflow_nan
+aliases: []
+title: FP16 量化 clamp(1e-12) 下溢致 NaN/归零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: input_to_float8
+  behavior: FP16 下 clamp(min=1e-12) 小于最小次正规 2^-24 被舍为 0；全零张量 amax=0→scale=inf→0*inf=NaN，1e-4 时 scale 溢出 FP16→inv_scale=0 归零。
+effect:
+  objects:
+  - 数值结果
+  detail: 'input_to_float8 与 quant_utils.scaled_quantize：全零 FP16 张量得到 NaN，1e-4 等小有限 FP16 输入 inv_scale=0 反量化塌 0；PR #75551/#75552 修正 clamp 与 e5m2 范围/零列除零。'
+  visibility: 数值异常
+mitigation:
+  detect: 用全零与极小值（1e-4）FP16 张量调 input_to_float8 / scaled_quantize，检查 scale 是否 inf/NaN、inv_scale 是否 0、反量化是否丢值。
+  fix: PR https://github.com/vllm-project/vllm/pull/75551 与 https://github.com/vllm-project/vllm/pull/75552 （均 open，未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75551
+  kind: github_pr
+- url: https://github.com/vllm-project/vllm/pull/75552
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm/model_executor/layers/quantization/utils/fp8_utils.py 的 input_to_float8 计算 amax=torch.maximum(min_val.abs(), max_val.abs()).clamp(min=1e-12)。当 x.dtype==torch.float16 时，1e-12 小于 FP16 最小正次正规 2^-24≈5.96e-8，clamp 在 FP16 中舍入为 0.0：全零张量 amax=0→scale=finfo.max/0=inf→x*scale=0*inf=NaN，inv_scale=0；有限小输入 1e-4 时 scale=448/1e-4=4.48e6 超过 FP16 上限 65504 变 inf，x*inf 饱和到 448 且 inv_scale=0 使反量化塌成 0。PR #75551 修复；PR #75552 在 quant_utils.scaled_quantize 修同类 clamp 下溢，并修正 e5m2 量化范围仍按平台 e4m3 448 计算（动态范围少用 128 倍）及对称量化零列除零。'
+  source: https://github.com/vllm-project/vllm/pull/75551 （open，2026-12-18）；https://github.com/vllm-project/vllm/pull/75552 （open，2026-12-18）
+  behavior: 在 vLLM 中对 FP16 激活做动态 FP8 量化（input_to_float8 或 quant_utils.scaled_quantize）：输入全零时输出直接变 NaN；输入含 1e-4 这类很小的有限值时，scale 在 FP16 中溢出为 inf，inv_scale 变 0，反量化后整块数值塌成 0，且没有报错。
+  trigger_surface: vLLM 动态 FP8 量化（input_to_float8 / scaled_quantize）；x.dtype=torch.float16；全零或极小 amax（<=1e-4）；e5m2/kv 量化场景
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

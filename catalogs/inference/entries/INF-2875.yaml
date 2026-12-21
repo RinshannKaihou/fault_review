@@ -1,0 +1,58 @@
+id: INF-2875
+legacy_ids: []
+slug: sparse_segment_mean_idx_mul_u32_wrap
+aliases: []
+title: sparse_segment_mean 大索引乘法 uint32 回绕
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: sparse_segment_mean SIMT
+  behavior: SIMT 内核把 INDICES_T idx 与 uint32 innerSize 相乘赋 int64；idx*innerSize≥2^32 按 uint32 回绕，读取错误行导致均值算错。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950DT arch35：x=(2097153,2048) fp16、idx=2097152 时 2097152*2048=2^32 回绕为 0，读 x[0] 而非 x[2097152]；kernel/geir 精度 FAIL 0.195%/0.244%，无越界无崩溃。
+  visibility: 静默错误
+mitigation:
+  detect: 用 x 行数 2097153、innerSize 2048、idx=2097152 的合法大 shape 在 arch35 kernel 与 geir 通路对拍，对照 idx=1048576（乘积 2^31）应通过。
+  fix: 待定（#12928 open，2026-12-16；建议乘法前提升为 int64/uint64，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12928
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-1006
+original:
+  mechanism: cann/ops-nn issue 12928（open，2026-12-16；Ascend950DT_9582 dav_3510/arch35，CANN 9.3.0，TTK 3.0.0）：sparse_segment_mean 的 arch35 SIMT 路径在把一维索引换算为 x 线性偏移时先做 32 位乘法：op_kernel/arch35/sparse_segment_mean_simt_base.h:68 的 `int64_t inputIdx = idx * innerSize + threadIdx.x`（同文件 :95/:145 与 sparse_segment_mean_full_load.h:52 同写法），idx 为 int32/uint32、innerSize 为 uint32，乘积按 uint32 求值后再赋给 int64。x=(2097153,2048) fp16、idx=2097152（合法，<dim0）时 2097152*2048=2^32 回绕为 0，实际读 x[0] 而非 x[2097152]；indices 全指向最后一行、segment_ids 全 0，期望 y[0]=x[2097152]≈1.2，实际≈9.99（读到另一行）。kernel 与 geir 通路 precision_status=FAIL（matched_ratio 0.0024，dyn_precision 0.195%/0.244%），无越界、无崩溃。对照 x=(1048577,2048)、idx=1048576 乘积 2^31 时 PASS，证明是 uint32 回绕而非 int32 溢出。
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12928 （open，2026-12-16，含 CSV 与 kernel/geir 实测）
+  behavior: 在 Ascend 950DT 上用 sparse_segment_mean 对超大 embedding/查表张量按 index 取行求均值时，只要元素总数超过 2^32（fp16 约 8.6GB，HBM 可容纳的合法 shape），索引乘行宽会悄悄回绕，算出的均值来自完全不同的另一行（例如应对应 x[2097152]≈1.2 却得到 ≈9.99）。接口不报错、无越界，只有和逐行参考对拍才能发现。
+  trigger_surface: Ascend950DT（arch35/dav_3510）+ CANN 9.3.0 + sparse_segment_mean SIMT/large-inner 路径 + x 元素数>2^32、idx*innerSize≥2^32 的合法输入
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  updates:
+  - date: '2026-12-17'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

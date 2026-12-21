@@ -1,0 +1,66 @@
+id: TRN-1028
+legacy_ids: []
+slug: opsnn_threshold_int32_fp32_compare_2_24
+aliases: []
+title: aclnnThreshold INT32 超 2^24 经 fp32 比较错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: Threshold INT32 比较
+  behavior: Threshold 前向 A2 legacy threshold_v2.py 与 ThresholdBackward op_api 都把 int32 输入/阈值转 float32 比较；|x|>2^24 时低位舍入使比较错并改写透传值。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: 910B3/CANN9.3.0：Threshold x=16777217,th=16777216,v=-3 输出 -3（应 16777217）；ThresholdBackward self=16777217,th=16777216 输出 0（应 grad=3）；两段均返回 0、无告警。
+  visibility: 静默错误
+mitigation:
+  detect: 对 int32 Threshold/ThresholdBackward 取 |x|≥2^24 的相邻整数（16777216/16777217、33554431/33554432）与精确整数 golden 对拍；检查是否按整数比较。
+  fix: 待定（#13035/#13059 open，2026-12-17；#13059 指出 A2 legacy threshold_v2.py 与 950 arch35 原生 int32 行为不一致；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13035
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13059
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13253
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2923
+original:
+  mechanism: 'cann/ops-nn 两个 Threshold 相关接口在 Atlas A2 910B3/CANN 9.3.0.P253 上把 INT32 与 float32 混算：1) ThresholdBackward（issue #13035）：activation/threshold_grad_v2_d/op_api/aclnn_threshold_backward.cpp:112 用 const float thresholdVal = threshold->ToFloat()，:149 传 float 调 l0op::ThresholdGradV2D，kernel 把所有 dtype 提升到 float32 比较；self=16777217、threshold=16777216、grad=3 时 16777217 在 fp32 舍入成 16777216，应透传的位置输出 0（期望 3），33554431 附近同样丢低位。2) Threshold 前向（issue #13059）：A2 实际走安装包 legacy kernel impl/ops_legacy/dynamic/threshold_v2.py 的 threshold_v2_compute，int32 被 tbe.cast_to(...,''float32'') 后比较再 cast 回 int32；x={16777215..16777219}、th=16777216、v=-3 输出 {-3,-3,-3,16777218,16777220}（应 {-3,-3,16777217,16777218,16777219}），16777217 被判 <=threshold 写成 -3、16777219 被改成 16777220；950 arch35 threshold_dag.h 使用原生 int32 比较正常。两接口资料公式均声明 INT32 精确比较、无精度损失。#13059 标注 ROOTCAUSE distinct-from=#13035，但二者共享“INT32 阈值比较经 float32 提升丢失 2^24 以上低位”的失效机制，本条目合并两来源。'
+  source: https://gitcode.com/cann/ops-nn/issues/13035（open，2026-12-17；ThresholdBackward）与 https://gitcode.com/cann/ops-nn/issues/13059（open，2026-12-17；Threshold 前向）
+  behavior: 在 Ascend 910B3 上用 int32 输入做 Threshold 前向或其反向 ThresholdBackward 时，只要输入/阈值绝对值超过 2^24（16777216），阈值比较会按 float32 精度把相邻整数当成相等：前向把本应原样透传的 16777217 改写成 -3、16777219 改成 16777220；反向在 16777217>16777216 的位置错误输出梯度 0。接口返回成功无任何告警，嵌入层/量化掩码等 int32 阈值路径会静默错值或丢梯度。
+  trigger_surface: Atlas A2 910B3 + CANN 9.3.0.P253；aclnnThreshold（A2 legacy threshold_v2.py）或 aclnnThresholdBackward（op_api），INT32 的 self/gradOutput/threshold 且 |x|>2^24；C++ 复现。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+  notes:
+  - '2026-12-19 同机制新实例：cann/ops-nn #13253（open，2026-12-18）InplaceThreshold INT32 输入 |x|>2^24 时静默错误（16777217 误判为 <=16777216 且原地透传值被改写），与 #13035/#13059 同一 fp32 比较机制，补证据不另建条。'
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+  updates:
+  - date: '2026-12-19'
+    fields:
+    - evidence
+    - original.notes

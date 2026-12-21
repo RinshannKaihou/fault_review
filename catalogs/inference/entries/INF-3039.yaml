@@ -1,0 +1,67 @@
+id: INF-3039
+legacy_ids: []
+slug: vllm_ascend_moe_lora_dp_allgather_misroute
+aliases: []
+title: MoE LoRA DP>1 错配 AllGather 槽位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: vllm-ascend
+    component: PrepareAndFinalize
+  behavior: AllGather 只聚 hidden_states/router_logits，不聚每 token LoRA slot；恢复路由把 gathered 序号 clamp 到 rank 本地索引，W8A8 只看本地 has_lora。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  - 可用性/进度
+  detail: DP>1/PCP>1 的 MoE LoRA 混有 LoRA、base 或空闲 dummy batch 时，各 rank 给远端/padding token 套本地 adapter，base 输出被注入 delta、LoRA delta 被丢；W8A8 还会 collective 不一致或挂起。
+  visibility: 静默错误
+mitigation:
+  detect: DP>1 或 PCP>1 服务 MoE LoRA 模型，混排 LoRA、base-only 与空闲 dummy 请求（各 rank adapter 映射相同），逐 rank 比对 token 输出与 collective 调用序列。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27305 （open，聚 token_lora_indices 并统一分布式 W8A8 分支；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-20'
+remarks: 与 INF-1433（vLLM DP>1 MoE-LoRA 以本机 LoRA 态算全部 token）共享「DP 副本只保留 rank 本地 LoRA 态却作用于 all-gather 后的全部 token」机制；本条为 vllm-ascend AllGather 槽位未聚合并伴随分布式 W8A8 collective 分歧。
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/27304
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27305
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-1433
+pattern: PAT-INF-0261
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #27304（open，2026-12-20，A2/A3/A5，origin/main 5d301383，vLLM v0.35.0）与 PR #27305：MoE 模型开 LoRA 且 dp_size>1 或 pcp_size>1 时，即使各 rank 的 adapter→slot 映射完全相同，只要混有 LoRA、base-only 或空闲 dummy batch 就有两处错误。(1) PrepareAndFinalizeWithAllGather._prepare_with_dp_group() 只 pad/gather hidden_states 和 router_logits，不聚每 token LoRA slot indices；_recover_moe_lora_routing_allgather() 用 gathered token 数计算 orig_token=inv_perm//top_k，然后索引 rank 本地 token_lora_indices 并 clamp 到本地长度-1。各 rank 因此把本地 adapter slot 套到远端与 padding token：示例 dp_size=2/top_k=1，rank0 本地 [0] 而 gathered [0,-1] 恢复成 [0,0] 把 adapter0 注入 rank1 的 base token，rank1 本地 [-1] 把 gathered [0,-1] 恢复成 [-1,-1] 丢掉 rank0 的 LoRA delta。(2) PunicaWrapperNPU.update_metadata() 仅按本地 batch 设置 no_lora；一个 DP rank 有活跃 LoRA（no_lora=False）、对端 base-only/idle（no_lora=True）时，TokenDispatcherWithAll2AllV 一侧 with_quant=False 发 BF16 激活，对端 with_quant=True 多发一次 FP32 dynamic_scale AlltoAll 并走 INT8，HCCL collective 数/类型不匹配导致报错或挂起；AllGather 与 apply_moe_mlp 分支也会把 gathered 激活量化成 INT8 并跳过 quant_apply_mlp_with_moe_lora，丢掉远端 LoRA delta。PR 给 AscendMoELoRAContext 增加 is_distributed/gathered_lora_indices，gather 时用 -1 右填充并按 gathered 索引恢复，distributed 模式统一走 quant_apply_mlp_with_moe_lora。'
+  source: 2026-12-20 每日扫描（NPU 共享批次 batch-20261220T230022920045-jgmh8u9o）。https://github.com/vllm-project/vllm-ascend/issues/27304 （open）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/27305 （open）
+  behavior: 在 vllm-ascend 上用 DP>1 或 PCP>1 服务带 LoRA 的 MoE 模型，只要同一批里混合 LoRA 请求、base-only 请求或空闲 dummy 请求，输出就会静默错误：base 请求被注入别的 rank 的 adapter delta、LoRA 请求丢失远端 delta；开启 W8A8 时还会因各 rank 对是否量化判断不同而出现 HCCL collective 数/类型不匹配或挂起。所有 rank 的 adapter 映射相同也可能触发，服务无显式告警，只有逐 token 比对或查看 collective 序列才能发现。
+  trigger_surface: vllm-ascend origin/main 5d301383（vLLM v0.35.0）；MoE LoRA；data_parallel_size>1 或 pcp_size>1；混有 LoRA/base-only/空闲 dummy batch；W8A8 动态量化
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 并行切分
+        to: MoE路由
+    uncertain:
+    - effect

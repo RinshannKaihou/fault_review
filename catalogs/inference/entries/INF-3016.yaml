@@ -1,0 +1,54 @@
+id: INF-3016
+legacy_ids: []
+slug: vllm_ascend_batch_invariant_addmm_beta0_nan
+aliases: []
+title: batch-invariant addmm beta=0 传播 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: addmm_batch_invariant
+  behavior: 通用路径无条件计算 output*alpha + input_*beta，beta=0 仍读 input_，IEEE NaN/±Inf*0 变 NaN；1D 广播 bias 长度未校验直接转发 matmul_persistent。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  - 输出内容
+  detail: VLLM_BATCH_INVARIANT=1 下 aten::addmm 的 beta=0 调用只要 input_ 含 NaN/±Inf 或未初始化，整张有限矩阵乘输出被 NaN 污染；shape (1,) bias 还会触发 Bias dimension mismatch。
+  visibility: 数值异常
+mitigation:
+  detect: 在 batch-invariant 模式下用含 NaN/+Inf/-Inf 的 input_ 与 beta=0 调用 torch.addmm，并与 PyTorch 参考比较；同时测 shape (1,) 1D bias 广播。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27277 （open，beta=0 短路并门控 fused bias；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/27274
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27277
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #27274（open，2026-12-20，A2 910B2 / CANN 9.2.1 / Triton Ascend 3.6.0 / vLLM commit d85892a64f）与 PR #27277：VLLM_BATCH_INVARIANT=1 时 enable_batch_invariant_mode() 在 Triton 可用时无条件把 aten::addmm 绑到 addmm_batch_invariant()，即使 AscendC batch_invariant_ops 已安装。addmm_batch_invariant() 通用路径无条件计算 output * alpha + input_ * beta；PyTorch torch.addmm 契约要求 beta=0 时忽略 input_，NaN/Inf 不传播，但 IEEE 754 下 NaN*0=NaN、±Inf*0=NaN，调用方传 torch.empty 未初始化缓冲或含非有限值的 input_ 时整个有限 a@b 输出被 NaN 污染。快速路径 alpha==1/beta==1/input_.dim()==1 未检查 input_.shape[0]==b.shape[1]，把合法广播 (1,) bias 直接传给 matmul_persistent 触发 AssertionError: Bias dimension mismatch。PR 新增 _addmm_fused_bias() 门控 fused bias（alpha==1、beta!=0、1D 宽度匹配），未融合路径仅 alpha!=1 时缩放、beta!=0 时才读 input_，并补 CPU 与 nightly 回归（NaN/+Inf/-Inf under beta=0、alpha=1/beta=2 scaled bias）。'
+  source: 2026-12-20 每日扫描（NPU 共享批次 batch-20261220T230022920045-jgmh8u9o）。https://github.com/vllm-project/vllm-ascend/issues/27274 （open）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/27277 （open）
+  behavior: '在 vllm-ascend 的 batch-invariant 模式下调用 torch.addmm（beta=0）时，如果调用方传入的 input_ 是未初始化张量或含 NaN/±Inf，即使 a@b 完全有限，输出也会整张变成 NaN；这在模型推理中表现为 logits/隐状态突然污染。另一个触发是合法的 (1,) 1D bias 广播，会直接抛 AssertionError: Bias dimension mismatch。正常有限 input_ 或 beta!=0 时结果正确，服务不会给出其他告警。'
+  trigger_surface: vllm-ascend main（commit 8edc0f26 / 0.35.0）；VLLM_BATCH_INVARIANT=1；Triton 可用（含已安装 batch_invariant_ops）；aten::addmm beta=0 且 input_ 非有限/未初始化或 1D (1,) 广播 bias
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

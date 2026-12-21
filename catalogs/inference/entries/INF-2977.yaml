@@ -1,0 +1,57 @@
+id: INF-2977
+legacy_ids: []
+slug: vllm_completion_batch_shared_kv_transfer_id
+aliases: []
+title: completion 批量 prompt 共用 KV transfer ID
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 调度/服务
+    stack: vllm
+    component: completions transfer ID
+  behavior: completions/render 拆批量 prompt 时各子请求共用同一 kv_transfer_params.transfer_id；NIXL 按该 ID 配对 P/D，两 prompt 共用 lookup key。
+effect:
+  objects:
+  - 跨请求/跨样本数据
+  - KV状态
+  detail: 批量prompts>1且kv_transfer_params含相同transfer_id时，completions/render或Rust前端在NIXL push模式按该ID配对P/D，KV传输串线，客户端可能拿到另一prompt生成内容；单prompt或显式不同transfer_id不受影响。
+  visibility: 静默错误
+mitigation:
+  detect: 向 /v1/completions/render 发送含两个 prompt 且带 kv_transfer_params.transfer_id 的请求，检查两子请求的 transfer_id 是否不同（-0/-1）；Rust frontend 同步验证。
+  fix: PR https://github.com/vllm-project/vllm/pull/75645 （open，未核实合入/发布；在 to_sampling_params 统一追加 prompt 后缀，Python/Rust 同步）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75645
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vLLM /v1/completions/render 对批量 prompt=["a","b"] 拆分为两个请求时，两请求有不同 request id，但都把调用方同一个 kv_transfer_params.transfer_id="xfer" 原样带上；NIXL push 模式按 transfer ID 配对 prefill 与 decode，因此两个 prompt 共享同一个 lookup key，KV 传输会串线。Python 的 /v1/completions 路径已在 #59758 追加 prompt 索引，但 standalone renderer 绕过了该步骤，Rust frontend 也复用同一 transfer ID。PR #75645（open，2026-12-18）把 Python 后缀逻辑移入 CompletionRequest.to_sampling_params 供两个调用方复用，并在 Rust 拆批时同步追加后缀，使首 prompt 为 xfer-0、第二个为 xfer-1，单 prompt 保持 xfer。'
+  source: https://github.com/vllm-project/vllm/pull/75645 （open，2026-12-18）
+  behavior: 在 vLLM 中向 /v1/completions/render（或 Rust frontend 的 completions 入口）发送包含多个 prompt 且带 kv_transfer_params.transfer_id 的批量请求：每个子请求都带相同的 transfer_id，NIXL push 模式按该 ID 配对 prefill 与 decode 时会把两个 prompt 的 KV 混在一起，客户端可能拿到另一 prompt 的生成内容；单 prompt 或显式不同的 transfer_id 不受影响。
+  trigger_surface: vLLM /v1/completions/render（standalone renderer）或 Rust frontend completions；批量 prompts >1 且 kv_transfer_params 含相同 transfer_id；NIXL push 模式 P/D
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - subsystem
+    - effect
+    - behavior

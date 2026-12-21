@@ -1,0 +1,48 @@
+id: INF-2994
+legacy_ids: []
+slug: vllm_ascend_fused_recurrent_kda_output_shape_oob
+aliases: []
+title: fused_recurrent_kda_fwd 输出形状错位越界写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: Triton KDA recurrent
+  behavior: fused_recurrent_kda_fwd 用 empty_like(k) 按 [B,T,H,K] 分配，但 kernel 写 [B,T,HV,V]；HV>H 或 V!=K 时越界写并返回错形状，p_gk 载入无 mask。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: H=2,HV=4,K=32,V=64：修复前返回 (1,2,2,32) 而 kernel 写 (1,2,4,64) 越界；修复后匹配参考 atol/rtol 1e-4；K=48（BK=64）无 mask 尾读同修。
+  visibility: 静默错误
+mitigation:
+  detect: 用 HV>H 或 V!=K 的 GVA/GQA 形状调用 fused_recurrent_kda_fwd，检查返回 shape 是否 [B,T,HV,V]、是否越界写并与参考比对；补 K 非 2 幂用例。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27196 （open，改 empty_like(v) 并给 p_gk 加 mask；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/27196
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR #27196（open，2026-12-19 窗口内）修复 Triton KDA recurrent 路径两处正确性/内存安全问题：① vllm_ascend/ops/triton/kda/kda.py 的 fused_recurrent_kda_fwd 第 73 行用 o = torch.empty_like(k) 分配 [B,T,H,K]，而 fused_recurrent_kda.py 的 fused_recurrent_gated_delta_rule_fwd_kernel（第 92/137/152 行）按 [B,T,HV,V] 写元素（每 token 跨 HV 个 value head、V 维推进 HV*V）。当 HV>H（GVA/GQA，通过 i_h = i_hv//(HV//H) 支持）或 V!=K 时，kernel 越界写 o 的分配并返回错误形状，out.copy_(o) 也会失败。修复改为 o = torch.empty_like(v)。② fused_recurrent_kda.py 第 127 行 tl.load(p_gk) 未加 mask=mask_k, other=0（p_q/p_k 有），K<BK 时发生未掩码尾读；修复补 mask。测试：B=1,T=2,H=2,HV=4,K=32,V=64 修复前返回错误 shape (1,2,2,32) 且越界写，修复后为 (1,2,4,64) 并匹配 PyTorch KDA 参考（atol/rtol 1e-4）；K=48(BK=64) 同样匹配；新增 CPU 单测覆盖三种形状组合。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://github.com/vllm-project/vllm-ascend/pull/27196 （open；含真实 Triton kernel 复现）
+  behavior: 在 vllm-ascend 上用 Triton KDA 递归路径做 decode/多 token 递推，模型是 GVA/GQA（HV>H）或 K/V 维不等（V!=K）时，算子返回的输出张量形状与预期不符（如 H=2,HV=4 却返回 [B,T,2,32]），同时 kernel 已按 [B,T,4,64] 越界写到分配之外；调用不报错，随后 copy/reshape 或相邻张量被写坏，数值也不再与参考一致。
+  trigger_surface: vllm-ascend main（8f24d245）；Triton fused_recurrent_kda_fwd；HV>H（GVA/GQA）或 V!=K；K 非 2 的幂（K=48，BK=64）
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

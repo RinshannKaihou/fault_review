@@ -1,0 +1,53 @@
+id: INF-2905
+legacy_ids: []
+slug: trtllm_connector_manager_reinvoke_meta_corrupt_peer
+aliases: []
+title: KV连接器清理前缀时重复构建元数据覆盖peer请求状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: tensorrt-llm
+    component: KvCacheConnectorManager
+  behavior: release_unstarted_prefix_loads 删除请求后无条件重调有状态的 build_connector_meta 并覆盖 worker 元数据，peer 请求已消费的 tokens/chain/page 状态被重复推进。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: 绑定批次内请求B接受未启动async前缀预留后，在前缀加载尚未派发时被取消；同批peer请求A的待加载/待保存块元数据被再次构建的连接器元数据改写，worker侧loads/saves与调度器不一致，可能漏前缀加载或重复保存KV块，无异常日志，下游生成输出静默偏离。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/TensorRT-LLM/issues/24196
+  kind: github_issue
+relations: []
+original:
+  mechanism: TensorRT-LLM main da4903ab 的 KvCacheConnectorManager.release_unstarted_prefix_loads（kv_cache_connector.py:1382-1398）在取消/释放请求 B 时，先把它从 _bound_scheduler_output 的 prefix_loads/new_requests/cached_requests 删除，随后无条件对剩余批次再次执行 scheduler.build_connector_meta() 并 worker.bind_connector_meta()。MooncakeStoreConnectorScheduler.build_connector_meta() 是有状态的：每次调用会 extend state.tokens/chain、_record_pages、消费 state.load_blocks=0 并置 state.emitted_saves=True。因此第二次调用会把尚未执行的 peer 请求 A 的加载块/保存块状态再推进一遍，返回的 metadata 与调度器已有状态不一致。报告者在后续评论中用未修改的真实 MooncakeStoreConnectorScheduler 复现，并用真实 PyExecutor 路径确认生产可达。
+  source: https://github.com/NVIDIA/TensorRT-LLM/issues/24196
+  behavior: 在 TensorRT-LLM 1.3.0 main（da4903ab，PyTorch 2.14/CUDA 13.0）中，一个绑定批次内的请求 B 接受未启动 async prefix 预留后，在 mark_prefix_loads_dispatched 之前被取消；同批 peer 请求 A 的待加载/待保存块元数据会被再次构建的连接器元数据改写。worker 侧得到与调度器状态不一致的 loads/saves，可能漏掉前缀加载或重复保存 KV 块，过程无异常日志，下游生成输出静默偏离。
+  trigger_surface: TensorRT-LLM main da4903ab，KvCacheConnectorManager + 有状态 connector（MooncakeStoreConnectorScheduler），请求在 prefix load 尚未 dispatch 时被取消
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

@@ -1,0 +1,51 @@
+id: INF-2872
+legacy_ids: []
+slug: quant_matmul_v5_a8w4_inplace_x1
+aliases: []
+title: QuantMatmulV5 A8W4-INT 原地改写 x1 输入
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: QuantMatmulV5 A8W4 MSD
+  behavior: A8W4-INT MSD 预处理把输入 x1 同时作输入与输出地址传给 opPre.Init(x1,x1,...)，按 ×0.0625 拆分高低 4bit 写回同一缓冲，首次调用后输入被改写。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 910B4/CANN9.3.0 A8W4-INT MSD（M=16,K=256,N=64）：首次调用后 x1 4079/4096 字节变化；同一 x1 地址二次调用 out1/out2 max_abs_diff=63.375、mean=16.2975，rc=0，文档声明 x1 只读。
+  visibility: 静默错误
+mitigation:
+  detect: 调 aclnnQuantMatmulV5 A8W4-INT 前后回读 x1 逐字节比较；再用同一 x1 地址连续调用两次比较 out，并用 host 原始数据恢复后复测。
+  fix: 待定（#13008 open，2026-12-16；根因在 quant_batch_matmul_v4_msd.h 复用 x1 作 yGlobal_，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13008
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn issue 13008（open，2026-12-16；Ascend910B4 arch22，CANN 9.3.0）：aclnnQuantMatmulV5 的 A8W4-INT MSD 配置（x1=INT8、x2=INT32 打包 INT4、x1Scale FP32、x2Scale UINT64/TransQuantParamV2、groupSize=256、out BF16；M=16,K=256,N=64）首次调用后把输入 x1 原地改写：调用前逐字节相等的 4096 字节中 4079 字节变化（99.58%），首行前 8 元素由 [-63,14,23,23,-47,-10,-58,11] 变为 [12,17,-3,12,51,-49,-32,-34]。随后复用同一 x1 地址第二次调用，out1 与 out2 的 max_abs_diff=63.375、mean_abs_diff=16.2975（差异来自第二次读到已改写 x1，不是同输入非确定性）。源码线索：quant_batch_matmul_v4.cpp:32 的 MSD 预处理把 x1 同时作为输入和输出传给 opPre.Init(x1,x1,...)，quant_batch_matmul_v4_msd.h:103-107/159/175/178/181/204 把 xGlobal_/yGlobal_ 均绑定到 x1 地址，按 ×0.0625 拆分高低 4bit 后写回；接口文档 aclnnQuantMatmulV5.md:253-254 声明 x1 为 const 只读输入。接口两段与同步返回码均 0；未测首次调用输出相对外部参考的精度和恢复 x1 后二次调用差异。
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/13008 （open，2026-12-16，含 ctypes 复现与实机日志）
+  behavior: 在 Ascend 910B 上跑量化矩阵乘 A8W4-INT（x1=INT8、x2 打包 INT4、groupSize=256）时，算子会悄悄把只读输入 x1 原地改写（4096 字节里 4079 字节变化），调用返回成功、无告警；如果调用方复用同一块 x1 缓冲再算一次，两次输出最大差 63.4、平均差 16.3，相当于输入被偷偷换了。
+  trigger_surface: Ascend910B4（arch22）+ CANN 9.3.0 + aclnnQuantMatmulV5 A8W4-INT MSD（groupSize=256、BF16 输出）；首次调用即改写 x1，复用 x1 地址的后续调用输出变化
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

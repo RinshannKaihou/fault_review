@@ -76,6 +76,8 @@
 
 2026-12-11 同类新增：[#292](https://gitcode.com/Ascend/mssanitizer/issues/292)（open，950PR / CANN 9.3.0.P255 / mssanitizer 26.3.0）racecheck 把 GDN chunk32 用 mode 4 旗标保护的 AIV L1 复用报成 `Potential WAW hazard at L1`：AIC 读完上一块后 AIV 才写下一块，实际有序；26.2.0 按 Wait 推断核内闭环、26.3.0 改为按配对 Set 起点追踪，初始 H 上传那 8 对因此落进 WAW 判定，每个用例 18 条。属同步保护语义未被检测器建模的假阳性，不转述为模型计算数据竞争。
 
+2026-12-18 同工具新增：`Ascend/mssanitizer #306`（open，910B）算子卡死误报，增大 cache-size 参数可规避但工具未提示该参数；`#307`（open，Ascend310P3/dav_m200，CANN 9.3.T5，mssanitizer 27.0.0.dev）memcheck 把 count 模式 mask 当作元素个数，且对 UB 地址未做基址归一化，导致访问长度恒为 2^40−256 的量级误报与海量 size=32 越界误报（同一二进制精度 Pass），均为工具侧假阳性，不转述为模型计算已损坏。https://gitcode.com/Ascend/mssanitizer/issues/306 https://gitcode.com/Ascend/mssanitizer/issues/307
+
 ## B.14 msprobe 采集链静默丢层/覆盖/错位（CORE 过滤、热更新覆盖、异常不回滚、反向错位）
 
 `Ascend/msprobe` 2026-12-01 一批 open issue，均 CPU 可复现、dump 流程无告警：
@@ -94,6 +96,10 @@
 2026-12-06 同族新增（DeepInfer 整网采样面）：[#747](https://gitcode.com/Ascend/msprobe/issues/747)（open）无法 dump 出 DeepEP 仓自定义算子（class 类对象接口）；[#748](https://gitcode.com/Ascend/msprobe/issues/748)（open）对 `deep_gemm.bf16_gemm_nt` 这类 output 内置在入参里的接口采集不到输出；[#749](https://gitcode.com/Ascend/msprobe/issues/749)（open）整网 dump 需手工配置算子 API 路径；[#750](https://gitcode.com/Ascend/msprobe/issues/750)（open）不同模式 dump 方式不一致；[#751](https://gitcode.com/Ascend/msprobe/issues/751)（open）不支持在注册属性之前 import 属性。五条都使 DeepSeek-V4.1 Flash 整网精度 FAIL 的定位链缺层或缺算子，属采集覆盖面缺口，不转述为模型计算已损坏。
 
 2026-12-11 同族新增（monitor 控制面与 bf16 dump 口径）：[#752](https://gitcode.com/Ascend/msprobe/issues/752)（open，master c93ecf2 与 26.3.0 均复现）monitor 动态启停三项停止语义失效——运行中把 `dynamic_on` 写 false 被静默忽略、监测继续；`collect_times` 改 0 因 `step_final_hook` 先写数据后判停而多采一步；提前停止时回写配置只翻 `dynamic_on=false`、`collect_times=0` 残留，用户按文档只改回 true 会只采一步又停。用户以为已经关掉的监控仍在采、以为重启的监控只采一步，监控数据的启停边界不可信。[#758](https://gitcode.com/Ascend/msprobe/issues/758)（open，mindstudio-probe 26.2.0 / 910C / CANN 9.1.0）mindspore 侧把 bf16 tensor 隐式转 fp32 后再算 md5/dump，pytorch 侧不转；训推对齐（mindformers vs vllm）时运行张量完全一致，统计量 md5 却对不齐，属比较口径不一致的假红。两者都让精度对拍结论失真，按口径记盲区。
+
+2026-12-18 再次上报：[#769](https://gitcode.com/Ascend/msprobe/issues/769)（open）与 B.14 的 #743 同机制（配置加载按 `(mtime_ns, size)` 判重漏检等长改写，默认 `config.json` 缺失时仅传参构造 `PrecisionDebugger` 抛异常不可操作），不新增机制。
+
+2026-12-18 同族新增（DeepInfer 采集面与工具构建）：`Ascend/msprobe #766`（open）eager statistics 默认只自动注册 `_C_ascend` 命名空间自定义算子，vllm-ascend 的 `vllm_ascend::` / `vllm::` 算子全部漏采（1083 条 dump 仅 36 类算子、自定义算子只覆盖 `_C_ascend`）；`#768`（open，950DT×8×2/CANN 节点、vllm-ascend 0.34.0）eager L1 全量 statistics `list=[]` 对 uint16/uint64 张量 `torch.max` 触发 aclnnMax EZ1001，Tensor API hook 无兜底，vllm worker 退出、服务 504；`#767`（open）带 `include-mod=aclgraph_dump` 编译安装后拉起图模式服务报错。均使精度监测缺层或直接打断服务，按口径记盲区、不转述为模型计算已损坏。https://gitcode.com/Ascend/msprobe/issues/766 https://gitcode.com/Ascend/msprobe/issues/767 https://gitcode.com/Ascend/msprobe/issues/768
 
 ## B.15 torchtitan SDCReplayer 不覆盖模块自管反向状态，重放梯度乘 (k+1) 且签名不报
 
@@ -120,3 +126,49 @@
 - `cann/ops-transformer #9905`（open，2026-12-15，950PR/960DT）：SparseFlashAttention 的普通 CPU 参考在 BF16 极值时整行重算 QK，会改写同行已算好的有限分数并影响 softmax 权重；同时 TTK 种子未传给 pytest 备数的 PyTorch RNG，同 seed 重备输入会变。TTK 参考与种子口径失真。https://gitcode.com/cann/ops-transformer/issues/9905
 - `cann/ops-transformer #9936`（open，2026-12-15，960DT）：KvQuantSparseFlashAttentionV2 的 CPU 参考在无可见 KV 行上写 sink 和 1，而设备保留初始值（attention 0 / softmax_max -Inf / softmax_sum 0），导致统计量对拍假红；同套测试代码同样不传 TTK 种子。https://gitcode.com/cann/ops-transformer/issues/9936
 - `cann/runtime #2087`（open，2026-12-15）：预冒烟清单没有有效用例时脚本仍报告全部成功，属冒烟门禁假绿。https://gitcode.com/cann/runtime/issues/2087
+
+2026-12-17 同族新增（测试资产/对拍器假绿，均按口径记盲区，不占故障条目）：
+
+- `cann/ops-nn #12919`（open，2026-12-16）：ScatterList 内核 UT 比较 int8 输出时，把相差 128 的两个值判为一致，错误结果可判 PASS。https://gitcode.com/cann/ops-nn/issues/12919
+- `cann/ops-nn #12963`（open，2026-12-16）：experimental/matmul 两个样例的 verify_result.py 直接 np.isclose/np.fromfile，单元素文件会广播、末尾不足一元素的字节被忽略，截断或缺元素的结果文件被判 pass 且退出码 0。https://gitcode.com/cann/ops-nn/issues/12963
+- `cann/ops-nn #12970`（open，2026-12-16）：scripts/ci/ops_test_util.py 宽松解析精度 CSV，未闭合引号会吞掉后续 FAIL 行，检查与 summary 均返回 0。https://gitcode.com/cann/ops-nn/issues/12970
+- `cann/ops-nn #12975`（closed，2026-12-16）：QBMMAQ 的 WeightNZ 转置 ST 在入参校验报 EZ0027 无法进入比对；QBMMIA 的 Golden 用 x2_scale.dtype 是否含 e8m0 判断 MX，ACLNN 将 E8M0 升 FP32 后 3D scale 被误判成 HiFloat8 单元素 scale；公共比对器用 1-precision 计算超差比例还会在 1/1000 边界浮点舍入误判失败。https://gitcode.com/cann/ops-nn/issues/12975
+- `cann/ops-nn #12990`（closed，2026-12-16）：10 个算子的接口 UT 因命名/路径/CMake 注册问题未被编译，测试门禁漏跑。https://gitcode.com/cann/ops-nn/issues/12990
+- `cann/ops-nn #12993`（open，2026-12-16）：dynamic_dual_level_mx_quant 的 golden 缺 aclnn/e2e 注册且 input hook 不支持可选输入，精度对拍资产不完整。https://gitcode.com/cann/ops-nn/issues/12993
+- `cann/ops-transformer #9957`（closed，2026-12-16）：moe_init_routing_v3 的 HiFloat8 golden 在 qm=7/8 边界对 NaN 的处理与 kernel 不一致，参考语义待对齐。https://gitcode.com/cann/ops-transformer/issues/9957
+
+2026-12-18 同族新增（测试资产/对拍器/CI 门禁假绿，均按口径记盲区，不占故障条目）：
+
+- `cann/ops-nn #13103`（open，Ascend950/CANN9.2.1）：dynamic_block_quant 的 golden 对中间 FP32 商做 `np.round(out_f32, 8)` 十进制预舍入，引入与算子实现不一致的 rounding 偏差，可误判或掩盖真实误差。https://gitcode.com/cann/ops-nn/issues/13103
+- `cann/ops-nn #13144`（open）：dequant_swiglu_quant 的 Torch 第三方参考把一维逐行 activation_scale 按最后一维广播（非方阵报错、方阵乘到列上），arch35 专项 Golden 把全零行 scale 写成 1（kernel 给 0），另 3 处文档与实现不一致；修复 PR `!20709`（open）只改测试参考与文档、算子实现未变。https://gitcode.com/cann/ops-nn/issues/13144 https://gitcode.com/cann/ops-nn/merge_requests/20709
+- `cann/ops-nn #13155`（open）：swiglu_mx_quant 与 swiglu_mx_quant_with_dual_axis 的 9.3.0 分支缺少 master 已合入（#20133/#20517）的第三方参考、input hook、比较器与文档修复，对拍资产不完整。https://gitcode.com/cann/ops-nn/issues/13155
+- `cann/ops-nn #13048`（closed）：FakeQuantWithMinMaxVarsPerChannel golden 与 opencann 已验证版本不一致，且模块顶层 import torch 在无 torch 的 TF 端点加载即失败。https://gitcode.com/cann/ops-nn/issues/13048
+- `cann/ops-nn #13101`（open）：activation/swi_glu arch35 ST CSV 多条用例把 output shape 写成输入 shape（未沿 split 维减半），与算子真实输出不一致。https://gitcode.com/cann/ops-nn/issues/13101
+- `cann/ops-transformer #10056`（open）：GMM TTK E2E 基础设施中，非 FP4 分支的非连续 NZ 权重视图未恢复连续基张量与图内视图，TTK 一维展平的私有类型输出（float4_e1m2/hifloat8）未恢复形状，测试比对失真。https://gitcode.com/cann/ops-transformer/issues/10056
+- `cann/ops-transformer #10069`（open）：scripts/ci/check_examples_ut.py 的 `^[MADRC]\t` 剥前缀解析会丢弃 git rename/copy（R100/C75 带相似度与两路径）和 typechange/非 ASCII 路径条目，纯 rename PR 解析出 0 个算子、examples/UT 门禁静默放行。https://gitcode.com/cann/ops-transformer/issues/10069
+
+## B.19 HCCL 测试/调优脚本与 runtime/build 门禁假绿（2026-12-18 扫描）
+
+2026-12-18 新增的一批测试、调优、构建与预冒烟脚本缺陷，均会让「测试通过 / 构建成功 / 版本匹配」结论失真，按口径记盲区，不占训练故障条目，也不转述为通信或计算已损坏：
+
+- HCCL 工具链：`cann/hccl #1203`（open）hccl4py 性能阈值 NaN 时逐项 FAIL 但汇总可能成功；`#1204`（open）多进程测试收到成功消息后忽略子进程异常退出，可能误报通过；`#1194`（open）hccl4py 把超指针宽度的整数地址静默截断；`#1197`（open）调优 CSV 中不存在的日期会覆盖真实采样结果。同批 `#1195/#1198/#1199/#1200/#1201/#1202` 为 batch_send_recv、探测名单、告警与日志覆盖类工具缺陷。https://gitcode.com/cann/hccl/issues/1203 https://gitcode.com/cann/hccl/issues/1204 https://gitcode.com/cann/hccl/issues/1194 https://gitcode.com/cann/hccl/issues/1197
+- runtime / hcomm 预冒烟与版本检查：`cann/runtime #2117`（open）version.info 缺失时 ver_check.sh 返回 0 并报 matched；`#2110`（open）安装失败后仍启动预冒烟测试；`#2107`（open）复用工作区会运行上次解包的 rtstest_host；`#2108/#2109/#2116` 为 CDPATH、分支变量未生效、动态 stub wrapper map fail-open。`cann/hcomm #1737`（open）pre_smoke.sh 失败仍假绿退出 0。https://gitcode.com/cann/runtime/issues/2117 https://gitcode.com/cann/runtime/issues/2110 https://gitcode.com/cann/hcomm/issues/1737
+- 算子仓 CI 与参考资产：`cann/ops-nn #13277`（open）ut.sh/compile.sh 在缺 pr_filelist.txt 或未知 task_name/ut_type 时跳过构建/测试仍成功；`#13184`（open）compile_single 残留单算子包覆盖 Pre_compile 产物；`cann/ops-transformer #10076`（open）check_examples_ut.py PR 模式漏检 engram 算子 UT；`cann/ops-math #6356`（open）aclnnOneHot 参考实现未使用 offValue 且越界索引被 clamp 到末类，属参考侧缺陷。https://gitcode.com/cann/ops-nn/issues/13277 https://gitcode.com/cann/ops-nn/issues/13184 https://gitcode.com/cann/ops-transformer/issues/10076 https://gitcode.com/cann/ops-math/issues/6356
+- 构建与示例门禁：`cann/ge #1126–#1132`（open）AIR 增量构建配置失败后仍执行旧 Makefile 返回成功、Ninja 配置后仍调用 make、OM2 头文件/符号导出/文档检查漏检；`cann/ops-math #6344`（open）Asin 示例拷贝失败后仍以 0 退出。均属构建/示例门禁假绿。https://gitcode.com/cann/ge/issues/1126 https://gitcode.com/cann/ops-math/issues/6344
+
+## B.20 测试/构建/监控工具假绿与观测缺陷（2026-12-19 批次）
+
+2026-12-19 扫描新增的一批 CI、构建、预冒烟与观测工具缺陷，均使「测试通过 / 构建成功 / 监控有数据」结论失真，按口径记盲区，不占训练故障条目，也不转述为模型计算已损坏：
+
+- CI 测试漏跑：`Ascend/pytorch #7035`（open）测试文件只要含任意 `@runIfVersion` 装饰器，在非版本化任务中会被 `version_filter.filter_test_files(None, None)` 整文件丢弃，文件内未装饰用例也不执行（PR #51832 的流水选出 20 个文件，调度 5 个 UT 任务却 0 用例执行）；修复 PR `!52095` open。https://gitcode.com/Ascend/pytorch/issues/7035
+- 构建/版本门禁假绿：`cann/hcomm #1747`（open）`build.sh --cb_test_verify` 实际构建调用被注释、只 grep 日志导致假绿（PR `!7931` open）；`#1755`（open）`ver_check.sh` 在 version.info 缺失时仍返回 0 放行（PR `!7943` open）；`cann/runtime #2118`（open）`install_deps.sh` 的 `run_command` 失败退出码恒为 0，且管道用法写坏 kitware.list（PR `!7965` open）；`#2127`（open）compile.sh/ut.sh 优先切 gcc-16 但 lib_cache 选择只认 15./14.，gcc 16 静默链接 ubuntu20 旧缓存（PR `!7978` open）。https://gitcode.com/cann/hcomm/issues/1747 https://gitcode.com/cann/hcomm/issues/1755 https://gitcode.com/cann/runtime/issues/2118 https://gitcode.com/cann/runtime/issues/2127
+- 观测/性能采集工具缺陷：`cann/runtime #2120`（open）`msprof op` 输出目录权限校验失败时打印 ERROR 但进程退出码为 0 且不生成任何 profile 数据；`#2124`（open）adump `SendFile` 对 ≥4GB 文件长度截断、mmRead 返回 0 时死循环（PR `!7975` open）；同批 `#2123`（open）`RecvResponse` 未校验应答报文长度致堆越界读（PR `!7974` open）、`#2125`（open）`AdxDevCommShortLink` 失败路径对未初始化 result 执行 strlen 致越界读（PR `!7976` open）。https://gitcode.com/cann/runtime/issues/2120 https://gitcode.com/cann/runtime/issues/2124 https://gitcode.com/cann/runtime/issues/2123 https://gitcode.com/cann/runtime/issues/2125
+- 2026-12-20 同族新增：`cann/ops-nn #13301`（open）AddRmsNorm golden 在 TTK Promote 模式下未遵循 FP32 溢出/下溢边界语义；`#13302`（open）rms_norm/inplace_add_rms_norm/add_rms_norm_cast golden 存在 FP32 边界语义与 XpuRef 参数绑定缺陷；修复 PR `!20796`/`!20797` open。https://gitcode.com/cann/ops-nn/issues/13301 https://gitcode.com/cann/ops-nn/issues/13302
+
+## B.21 测试/构建/观测工具假绿与源码审计缺口（2026-12-21 扫描）
+
+2026-12-21 批次新增的观测、测试资产、构建/版本门禁与工具缺陷，均使「精度通过 / 构建成功 / 配置正确」结论失真，按口径记盲区，不占训练故障条目，也不转述为模型计算已损坏：
+
+- 测试/参考资产假绿与漏测：`cann/ops-nn #13308`（open）FlatQuant quantScale 单侧为 NaN 时 ULP 比对仍返回 100%；`#13309`（open）部分 Kernel UT 驱动/样例不校验数据准备、文件 I/O 或 compare 退出码，异常时可能静默通过；`#13310`（closed，!21094 merged）GeGluGradV2 FP16 溢出回归输出改成 NaN 仍比对返回 0。`cann/ops-math #6379`（open）aclnnDiagFlat 的 ATK 参考实现对 3D+ 输入报错（测试参考侧）。`cann/ops-transformer #10128`（open）LightningIndexerKLLoss tiling UT 未接入构建，启用后暴露空 shape host 除零与秩校验缺失。https://gitcode.com/cann/ops-nn/issues/13308 https://gitcode.com/cann/ops-nn/issues/13309 https://gitcode.com/cann/ops-nn/issues/13310 https://gitcode.com/cann/ops-math/issues/6379 https://gitcode.com/cann/ops-transformer/issues/10128
+- 版本/构建/脚本门禁假绿或 fail-open：`cann/ops-nn #13354`（open）`check_build_dependencies.py` 等值比较按短边 zip 截断，9.2 与 9.2.1 互判相等静默放行；`#13331`（open）`parse_ini_to_json.py` 在缺输入、较短重写留旧 JSON 尾巴、缺 output0 时仍退出 0；`#13322`（open）`check_experimental_example.sh` 不检查示例构建退出码；`#13323`（open）`format_cpp.sh` 无效目录静默成功且排除规则失效；`#13321`（open）`build.sh` clean 系列对含空格路径无保护、可能静默漏清/误删；`#13332`（open）`build.sh --pkg --static` 缺库或残留同名目录仍成功发布不完整/过期静态包。`cann/ops-transformer #10133`（open）`repack_custom_operator.sh` 只校验 kernel+json 总数，残缺交付件仍打 run 包。`cann/runtime #2132`（open）`prereq_check.bash` stdin 关闭时无限刷屏、缺工具只 WARNING 直接放行；`#2133`（open）`cmake/stub/h2c.py` 对 include guard/#elif/#else 处理坏产出不可编译 stub；`#2134`（open）`gen_stubapi.py` 空/缺 include 目录 fail-open，写四个空 stub.cpp 仍退出 0。`cann/hcomm #1756`（open）`cluster_link_diag` 并行执行器子进程启动失败仍报退出码 0；`#1758`（open）`parser_ini.py` 校验失败仍写 json 并退出 0；`#1762`（open）`migrate_config` v1→v2 迁移静默丢分组主机与凭据。https://gitcode.com/cann/ops-nn/issues/13354 https://gitcode.com/cann/ops-nn/issues/13331 https://gitcode.com/cann/ops-nn/issues/13322 https://gitcode.com/cann/ops-nn/issues/13323 https://gitcode.com/cann/ops-nn/issues/13321 https://gitcode.com/cann/ops-nn/issues/13332 https://gitcode.com/cann/ops-transformer/issues/10133 https://gitcode.com/cann/runtime/issues/2132 https://gitcode.com/cann/runtime/issues/2133 https://gitcode.com/cann/runtime/issues/2134 https://gitcode.com/cann/hcomm/issues/1756 https://gitcode.com/cann/hcomm/issues/1758 https://gitcode.com/cann/hcomm/issues/1762
+- 观测/DFX 与解析工具：`cann/hcomm #1757`（open）`ccuTaskException.cc` 四处 TLV 查询未校验 `outBuff.opRet` 与返回长度、错用 `inBuff.dataLen` 拷贝数据；`cann/ge #1143`（open）base/common 与 compiler 多处核心解析工具将有符号 char 传入 `<cctype>` 函数触发 C/C++ 未定义行为；`cann/hccl #1209`（open）`alg_env_config.cc` `IsValidNumberFormat` 直接将有符号 char 传入 `std::isdigit` 触发未定义行为。https://gitcode.com/cann/hcomm/issues/1757 https://gitcode.com/cann/ge/issues/1143 https://gitcode.com/cann/hccl/issues/1209

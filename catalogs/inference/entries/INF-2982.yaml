@@ -1,0 +1,57 @@
+id: INF-2982
+legacy_ids: []
+slug: hccl_omnipipe_allreduce_tail_offset
+aliases: []
+title: HCCL OmniPipe AllReduce 尾分片耗尽致偏移错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: cann
+    component: OmniPipe AllReduce
+  behavior: 非对称内存路径按本 rank 已处理元素数推进偏移；尾分片在末轮前耗尽时，尾 rank 下一轮搬运其他有效分片仍用提前偏移，原地 SUM 复读上轮结果并漏写。
+effect:
+  objects:
+  - 数值结果
+  detail: 1536 rank、39,566,716 FP32 仿真：尾 rank 第二轮首片提前 356 元素访问，原地 SUM 复读上轮值并漏写，值 3071（应 1536）；PR !5014 回归源偏移提前 6 个 FP32。
+  visibility: 静默错误
+mitigation:
+  detect: 构造各 rank 尾分片长度不等且在末轮前耗尽的 OmniPipe 三级 AllReduce 用例，比对每轮拷入/回写区间与原地 SUM 输出。
+  fix: PR https://gitcode.com/cann/hccl/merge_requests/5014 （open，改用 loopOffsetCount×dataTypeSize_ 统一逻辑轮偏移；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: '训练库同源条目 TRN-1051（今日训练扫描已收录同一 #1205）；本条为推理侧 cross 关联。'
+evidence:
+- url: https://gitcode.com/cann/hccl/issues/1205
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/hccl/merge_requests/5014
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: TRN-1051
+original:
+  mechanism: 'cann/hccl issue #1205（open，2026-12-18）与 PR !5014（open，Fixes #1205）：InsV2AllReduceOmniPipeExecutor::OrchestrateLoop 在非对称内存路径上按本 rank 负责分片的已处理元素数推进用户缓冲区偏移。若尾分片在最后一轮之前耗尽，尾 rank 下一轮仍需为其他有效分片提供输入并接收结果，此时拷入与回写都使用提前偏移；原地 SUM 会再次读到上一轮归约结果且部分位置漏写。Issue 用 4×4×96=1536 rank、每 rank 39,566,716 个全 1 FP32、CCL 空间 200MiB 做 CPU 区间仿真：普通片长 25,760、尾片 25,116、每轮上限 25,472，第二轮 rank 1535 对首片访问 [25116,25404) 而非正确 [25472,25760)，提前 356 个元素，首个异常位置值 3071（期望 1536）；改 count 令分片等长后不复现。PR !5014 在 OrchestrateLoop 中统一用 loopOffsetCount × dataTypeSize_ 作为本地拷贝字节偏移，移除本地进度累加，8 rank 仿真中修复前语义校验器检出源偏移提前 6 个 FP32，修复后通过。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://gitcode.com/cann/hccl/issues/1205 https://gitcode.com/cann/hccl/merge_requests/5014 （issue/PR 均 open，CPU 区间仿真，未真机验证）
+  behavior: 在超大规模且 CCL 空间受限的 HCCL OmniPipe AllReduce 中，各 rank 尾分片长度不等并在最后一轮前耗尽时，部分 rank 下一轮会从提前数百个元素的位置读写用户缓冲：原地 SUM 复读上一轮已归约的值、另有位置漏写，输出出现 3071 而非 1536 等错值；调用成功无报错，只有逐元素核对才能发现。
+  trigger_surface: cann/hccl master 0e4b2654 三级 OmniPipe AllReduce、非对称内存、FP32 原地 SUM；rank 数多且分片尾片提前耗尽（1536 rank / 39,566,716 FP32 / 200MiB CCL 仿真）
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior
+    - detail

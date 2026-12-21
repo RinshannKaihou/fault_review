@@ -1,0 +1,58 @@
+id: INF-2902
+legacy_ids: []
+slug: ring_attention_update_softmax_sum_overflow
+aliases: []
+title: RingAttentionUpdate softmaxSum 溢出致输出归零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnRingAttentionUpdate
+  behavior: 两侧softmaxSum为有限正数3e38时和溢出为+Inf，out_attn输出0.0而非应为3.0（相对误差100%）；sum=0、全掩码或负inf max边界全NaN；Host CheckDtypeValid放过混合dtype。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4/CANN9.3.0 RingAttentionUpdate：3e38+3e38（两侧各占 1/2 应输出 3）SBH/TND 下 out_sum=inf、out_attn=0（100% 偏差）；零和全 NaN 4096/4096；混合 curSum FP16 二段才报 561000。
+  visibility: 数值异常
+mitigation:
+  detect: 在 910B4 上用 aclnnRingAttentionUpdate 对比两侧 sum=2 对照与两侧 3e38+3e38（SBH/TND）、零和/负 inf 边界及混合 fp16 curSum，检查 out_sum/out_attn/NaN 数与两段返回码。
+  fix: 待定（#9965 open，2026-12-16；公开超界返回策略并修归一化/零和边界与 Host 类型校验，未见 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/9965
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: TRN-1009
+original:
+  mechanism: cann/ops-transformer issue 9965（open，2026-12-16；Ascend910B4 arch22，CANN 9.3.0 分支 e4f02e4c，libopapi 直调）：aclnnRingAttentionUpdate 在 910B4 上出现三组问题。(1) 严格正数合法输入：两侧 softmaxMax 相同、prevAttnOut=2、curAttnOut=4、两侧 softmaxSum 同为 2 时输出 3；把两侧 sum 同时换成有限正数 3.0e38（权重仍应为 1:1）后，SBH 与 TND 布局下 out_sum 变为 +Inf、out_attn 由应 3.0 变成 0.0（相对误差 100%），两段接口与流同步返回码 0。(2) 两侧 sum=0 或全掩码/负 inf max 边界：4096/4096 输出全 NaN、out_sum=0 或 NaN（属文档正数前提外的健壮性请求）。(3) 非法混合 dtype：仅 curSoftmaxSum 为 FP16（其余 FP32）时 GetWorkspaceSize 返回 0，第二阶段才报 561000，Host CheckDtypeValid 的逻辑或组合放过。
+  source: GitCode cann/ops-transformer issue https://gitcode.com/cann/ops-transformer/issues/9965 （open，2026-12-16，含三组原生复现与输出日志）
+  behavior: 在 Ascend 910B 上用 aclnnRingAttentionUpdate 合并两段环形注意力统计时，若两侧 softmax 权重和都是合法有限正数但接近 FP32 上限（如各 3e38），它们的和溢出成 +Inf，归一化后注意力输出不是应有的加权值 3 而是直接变成 0（100% 偏差）；两侧和为零或全掩码时输出整块 NaN。接口返回成功、无告警；混合 dtype 还要到第二阶段才报错。
+  trigger_surface: Ascend910B4 + CANN 9.3.0 + aclnnRingAttentionUpdate FP32 + 两侧 softmaxSum 约 3e38（和>FLT_MAX）或零和/全掩码；SBH 与 TND 均触发
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  updates:
+  - date: '2026-12-17'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

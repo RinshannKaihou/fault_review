@@ -1,0 +1,61 @@
+id: INF-2993
+legacy_ids: []
+slug: vllm_ascend_fia_causal_sliding_window_off_by_one
+aliases: []
+title: FIA 因果滑窗 W 与 W-1 差一致多算一个键
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: 因果 FIA 滑窗掩码
+  behavior: FIA 计数“之前的键”，而大小 W 的因果滑窗包含当前 token；共享 causal FIA mask helper 直接传 W，使首个窗外键在位置 W 仍被计入，应传 W-1。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 输出内容
+  detail: Ascend950DT：test_fia_non_pa_inputs.py 58/60→60/60；sliding-window prefill 7/10→10/10；paged decode/chunked prefill 4/20→20/20；全注意力与非因果mask不变。
+  visibility: 静默错误
+mitigation:
+  detect: 以零 Q/K 加哨兵值构造因果滑窗边界探针，比较 FIA 与直接对可见键求均值；覆盖 paged decode 与 chunked prefill 的窗口边界。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27245 （open，改为 W-1；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/27245
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR #27245（open，2026-12-19 窗口内，Part 2/N of #27236）：FIA 内部把窗口计数按“之前的键”计，而因果滑窗大小 W 实际包含当前 token。共享 causal FIA mask helper 直接传 W，导致第一个窗外键在 0-based 位置 W 仍被计入，边界键多算一个。修复在共享 causal FIA mask helper 改用 W-1；全注意力与非因果 mask 不变。验证（Ascend950DT，vLLM d85892a6，main 96e218c8 vs 修复 4f0385e37）：test_fia_non_pa_inputs.py 58/60→60/60；sliding-window prefill 7/10→10/10；paged decode 与 chunked prefill 4/20→20/20；零 Q/K + 哨兵值探针对比直接可见键均值，覆盖 query length 1/17、block size 128、KV 长度 2047~131072；Muse Glimmer 1.5 30B text-only TP4 BF16 eager 3/3 正常作为回归。另被引用在 #27236。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://github.com/vllm-project/vllm-ascend/pull/27245 （open；Ascend950DT 探针/回归）
+  behavior: 在 vllm-ascend 上使用 causal FIA 滑窗注意力（tok=滑窗 W）做 prefill/分页 decode 时，窗口边界外紧邻的一个键（位置 W）会被错误纳入 softmax 分母与加权和：输出不报错、无 NaN，但每个窗口边界多了一个本应被 mask 的 K/V 贡献，单测对比 FIA 与参考可见键均值时 7/10~4/20 不一致；全注意力或非因果 mask 不受影响。
+  trigger_surface: vllm-ascend v0.35/main + Ascend950DT；FIA causal sliding-window（W 为窗口大小，含当前 token）；paged decode / chunked prefill 边界
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 模型定义
+        to: 算子/内核
+      effect:
+        from: 隐状态
+        to: 数值结果
+    rewritten:
+    - detail

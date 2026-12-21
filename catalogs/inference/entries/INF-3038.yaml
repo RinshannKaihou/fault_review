@@ -1,0 +1,61 @@
+id: INF-3038
+legacy_ids: []
+slug: vllm_ascend_entropy_verify_zero_prob_underflow
+aliases: []
+title: Entropy Verify 下溢接受零概率草稿
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: vllm-ascend
+    component: rejection_sampler_utils
+  behavior: _entropy_verify 检查 draft_prob>0 并用非严格 >= 比较 target_prob/draft_prob 与 threshold*u；threshold*u 下溢 0 时 target_prob=0 草稿被接受。
+effect:
+  objects:
+  - 输出内容
+  - 输出分布
+  detail: MRv2 开 enable_entropy_verify 且标准验证时，高熵或大 posterior_alpha 使 threshold*u 下溢为 0，被 top-k/top-p/grammar 屏蔽的零概率 draft token 被静默接受，输出禁用 token。
+  visibility: 静默错误
+mitigation:
+  detect: 用 uniform 大词表或 posterior_alpha=200 触发 threshold*u FP32 下溢，构造 target_log_prob=-inf 的 draft token，检查标准 Entropy Verify 是否接受该 token 及输出是否含被屏蔽 token。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27271 （open，valid_prob 同时要求 target_prob>0；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-20'
+remarks: 与 INF-1833（v2 拒绝采样硬编码 u=0 致随机采样恒接受草稿）共享「概率拒绝判据在边界退化时无条件接受零概率草稿」机制；本条触发源是 Entropy Verify 的 threshold*u FP32 下溢与非严格比较。
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/27270
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27271
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-1833
+pattern: PAT-INF-0262
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #27270（open，2026-12-20，MRv2 / 910B2 / CANN 9.2.1）与 PR #27271：vllm_ascend/worker/v2/spec_decode/rejection_sampler_utils.py 的 rejection_sample 在 enable_entropy_verify=True 时用 _compute_entropy_threshold() 在 FP32 计算 threshold=min(exp(-entropy*posterior_alpha), posterior_threshold)。标准（非 block）验证路径的 Triton helper _entropy_verify() 只检查 valid_prob = draft_prob > 0.0，并计算 target_prob/draft_prob >= threshold*u。当 threshold 本身下溢（entropy*posterior_alpha>=103.98，或 subnormal 冲零时约 88.72；如 1024-token 均匀分布 entropy≈6.9315 配 posterior_alpha=20，或 151936-token 均匀分布 entropy≈11.9312 配 posterior_alpha=9），或 threshold*u 乘积下溢为 0（u 下限 4.6566e-10），或调用方传 u=0，target_log_prob=-inf、target_prob=0 的 draft token 满足 0.0/draft_prob >= 0.0 被接受。被 top_k/top_p/min_p/logit bias/bad-word/结构化输出 grammar 用 -inf 屏蔽的 token 因此可能被发出。Block Verification 路径已有 (h>0.0)&(threshold*u<=h) 防护；PR 把 valid_prob 改为 target_prob>0.0 & draft_prob>0.0，并在 E2E 增加 posterior_alpha=200 的 masked draft 用例。'
+  source: 2026-12-20 每日扫描（NPU 共享批次 batch-20261220T230022920045-jgmh8u9o）。https://github.com/vllm-project/vllm-ascend/issues/27270 （open）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/27271 （open）
+  behavior: 在 vllm-ascend 的 MRv2 投机解码上开启 enable_entropy_verify（rejection_sample_method=standard）后，当目标分布熵较高或 posterior_alpha 较大时，threshold*u 在 FP32 下溢为 0，标准 Entropy Verify 会把目标概率为 0、已被 top-k/top-p/grammar 屏蔽的 draft token 当作可接受并输出；用户看到本应被禁止的 token 出现在生成结果里，服务无报错，只有检查输出 token 是否越过 mask 才能发现。
+  trigger_surface: vllm-ascend MRv2；speculative_config.rejection_sample_method=standard；additional_config.rejection_sampler_config.enable_entropy_verify=true；高熵目标分布、大 posterior_alpha 或 u 很小时
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 输出分布
+        to: 输出内容

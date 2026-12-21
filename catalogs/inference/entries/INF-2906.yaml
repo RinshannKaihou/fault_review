@@ -1,0 +1,55 @@
+id: INF-2906
+legacy_ids: []
+slug: trtllm_v1_kvcache_manager_preempt_no_reset
+aliases: []
+title: V1 KV管理器抢占重算未重置连接器请求状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: tensorrt-llm
+    component: KVCacheManager
+  behavior: V1 释放抢占/重算请求资源时未调用 reset_request_state；抢占路径因请求将重放不调用 request_finished。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: V1 引擎在抢占、重算或权重更新后重放请求时：残留调度器输出增量携带已不存在的 block id，connector 只看 new_requests 则不发起 load，或把请求当 cached_requests 处理，输出偏离预期且无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 'PR #24227 [https://github.com/NVIDIA/TensorRT-LLM/pull/24227]（open，未核实合入与发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/TensorRT-LLM/issues/24200
+  kind: github_issue
+- url: https://github.com/NVIDIA/TensorRT-LLM/pull/24227
+  kind: github_pr
+relations: []
+original:
+  mechanism: TensorRT-LLM 的 V2 KVCacheManagerV2.free_resources() 在释放请求资源时会调用 kv_connector_manager.reset_request_state(request)，注释说明 scheduler-output delta 与本次分配绑定，残留会使重放落入 cached_requests、带着指向已不存在页的 block 增量，且只遍历 new_requests 的连接器完全不会发起加载。V1 KVCacheManager.free_resources()（resource_manager.py:1795-1808）以及 PyExecutor._free_request_resources() 从未调用 reset_request_state；抢占路径（_terminate_recompute_paused_requests、_terminate_requests）也不会调用 request_finished，因为请求尚未结束而是要重放。报告者用真实 V1 free_resources 在 enable_attention_dp=False、GUARANTEED_NO_EVICT 的合法 V1 connector 配置下复现，并定位到 recompute_active_requests 的权重更新后路径。
+  source: https://github.com/NVIDIA/TensorRT-LLM/issues/24200 https://github.com/NVIDIA/TensorRT-LLM/pull/24227
+  behavior: 在 TensorRT-LLM V1 引擎（main da4903ab，PyTorch 2.14，RTX PRO 6000）中，请求因抢占/重算（例如控制动作触发权重更新后的 recompute_active_requests）释放 KV 资源后再次被调度：连接器仍保留该请求旧的 block 增量/缓存请求标记，重放时会跳过应有的 KV 加载或把已释放页当成有效缓存，生成结果与预期偏离，过程中 API 调用与日志均无错误。
+  trigger_surface: TensorRT-LLM V1 KVCacheManager + KV connector，请求被 preempt/recompute 后重放
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

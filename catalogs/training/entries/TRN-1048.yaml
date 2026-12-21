@@ -1,0 +1,59 @@
+id: TRN-1048
+legacy_ids: []
+slug: openrlhf_vlm_dynamic_batch_packing_mrope_drop
+aliases: []
+title: OpenRLHF VLM 动态批打包绕检查丢 M-RoPE
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: openrlhf
+    component: VLM packed position_ids
+  behavior: 检查只看 packing_samples 原值；dynamic_batch/ring_attn 后置开 packing，packed 分支传 1-D position_ids 且不建 mm_token_type_ids，跳过 M-RoPE
+effect:
+  objects:
+  - 输出分布
+  - 输入编码
+  - 训练信号
+  detail: Qwen3-VL+dynamic_batch：图像样本训练/vLLM logprob 均值差 0.063（基线 0.017）、最大 10.99，vllm_kl 升约 14 倍，0.8~1.0% token 被 IS 过滤；无报错
+  visibility: 静默错误
+mitigation:
+  detect: VLM 开 dynamic_batch_enable/ring_attn_size 后检查 Actor.forward 是否走 packed 分支；对比 actor 与 vLLM 逐 token logprob 并检查 mm_token_type_ids/3D position_ids 是否传入
+  fix: 待定（issue 未给 PR；建议在动态批/ring attn 改写 packing_samples 后重新执行 VLM 约束检查，或 packed 分支保留 M-RoPE 的 token_type_ids 与 3D position_ids）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/OpenRLHF/OpenRLHF/issues/1518
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'OpenRLHF/OpenRLHF #1518（open，2026-12-18）：train_ppo_ray.py:677-687 只在 args.ds.packing_samples 原值为真时拒绝 VLM，但 L702-705 的 --ds.ring_attn_size>1 与 L707-713 的 --train.dynamic_batch_enable 随后把 args.ds.packing_samples 设为 True，L715-721 又把 attention 实现覆盖成 flash_attention_2（覆盖 VLM recipe 的 eager），之后不再复查 VLM 约束。Actor.forward packed 分支（openrlhf/models/actor.py:236-240）传 1-D per-sample position_ids 且不传 mm_token_type_ids；unpacked VLM 分支（L246-260）则 position_ids=None 并构造 token_type_mask。因传入 position_ids，Qwen3-VL/Qwen3.5 跳过 get_rope_index，1-D ids 套到所有 rotary 轴，图像 token 丢 (t,h,w) 位置，图像后的文本 token 相对 HF/vLLM 偏移 N_image_tokens-max(h'',w'')（448×448 图偏移 182 位），训练评分位置与采样不一致且无报错。实测 1×H100、Qwen3-VL-2B-Instruct（vLLM 0.34.0，algo.advantage.is_correction_level=token）：shipped recipe 图像样本 |Δlogp| 均值 0.017/最大 0.82，加 --train.dynamic_batch_enable 后均值 0.063/p95 0.306/最大 10.99，vllm_kl 0.0012/0.0007 升至 0.0168/0.0131，IS-filtered token 0→1.0%/0.8%；文本对照组 mean 0.004 不变。issue 称官方 VLM recipe 不开这两个开关时不受影响。'
+  source: https://github.com/OpenRLHF/OpenRLHF/issues/1518
+  behavior: 在 OpenRLHF 的 VLM RL 训练中给图像任务打开 --train.dynamic_batch_enable（或 --ds.ring_attn_size>1）后，程序不会拦住 VLM 不支持的 packing，也不报错，只是进 packed 分支后用 1-D position_ids 代替 M-RoPE 并丢掉 token_type_ids：图像样本的 trainer logprob 与 vLLM 采样 logprob 明显偏离（均值差约 4 倍，最大可达 10.99），vllm_kl 与重要性过滤比例同步飙升；纯文本对照看不出问题。
+  trigger_surface: OpenRLHF train_ppo_ray（main 69686e5d）；VLM 训练同时使用 --train.dynamic_batch_enable 或 --ds.ring_attn_size>1（Qwen3-VL/Qwen3.5 等 M-RoPE 模型）；1×H100 + vLLM 0.34.0 复现
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 输入编码
+        to: 输出分布
+    uncertain:
+    - subsystem

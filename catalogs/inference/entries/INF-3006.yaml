@@ -1,0 +1,57 @@
+id: INF-3006
+legacy_ids: []
+slug: sglang_quantize_k_cache_fast_kernel_subnormal_448
+aliases: []
+title: DSA K cache 量化次正规被写成 +448
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: sglang
+    component: dsa_quant_k_cache
+  behavior: SCALE_UE8M0=False 时 kernel 直接 y_s_inv=1/y_s 无零/次正规防护；全零或极小 BF16 tile 的 y_s 为 0 或次正规，1/y_s=inf，0*inf=NaN 被 clamp 成 +448。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: SM90：全零 tile 每个 FP8 槽写成 +448.0（scale=0）；稀疏极小 tile y_s=2^-126/448 时零元素被写成 448，反量化后 448*y_s=1.1755e-38（或 9.99e-37），scale_ue8m0=True 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 用 S=4、D_nope=512、D_rope=64、GS=128 的全零与稀疏次正规 BF16 K 输入调用 quantize_k_cache，检查各 FP8 槽与反量化结果；对照 SCALE_UE8M0=True。
+  fix: 'PR https://github.com/sgl-project/sglang/pull/59625 （open，Fixes #59621；守卫 y_s>0 并保留精确零；未核实合入/发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/59621
+  kind: github_issue
+- url: https://github.com/sgl-project/sglang/pull/59625
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sglang issue #59621（open，2026-12-19 窗口内）与 PR #59625（open）：python/sglang/kernels/ops/quantization/dsa_quant_k_cache.py 的 _quantize_k_cache_fast_kernel 在 SCALE_UE8M0=False 时计算 y_s=tl.max(tl.abs(y))/FP8_MAX 后直接 y_s_inv=1.0/y_s，没有零/次正规防护。① 全零 tile：y_s=0，1/0=+inf，0*inf=NaN，SM90 上 Triton 的 tl.clamp(NaN,-448,448) 把 NaN 映射为 +448.0，存入每个 FP8 槽（scale=0）；② 稀疏极小正常 BF16 tile（如 [2^-126,0,...] 或 [1e-36,0,...]）：y_s=2^-126/448≈2.624e-41 是正 FP32 次正规，1/y_s 溢出 +inf，所有零元素 0*inf=NaN→+448，且 scale 非零，反量化这些零槽得到 448*y_s≈1.1755e-38（或 9.9917e-37），把零值放大成该 tile 最大值。SCALE_UE8M0=True 路径在 line 300 有 tl.maximum(y_s,1e-4) 且正常输出 0。PR #59625 在 SCALE_UE8M0=False 时用 safe_y_s=tl.where(y_s>0,y_s,1.0) 并保留 y==0 → 0，对全零与次正规 tile 输出 0 且不改变非零信号。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/sgl-project/sglang/issues/59621 https://github.com/sgl-project/sglang/pull/59625 （issue open；PR open）
+  behavior: 在 SGLang DSA 上使用非 UE8M0 的 K cache 量化（SCALE_UE8M0=False）处理全零或含极小幅值/稀疏零元素的 BF16 K tile 时，算子不报错，但所有零值被量化成 +448.0，反量化后零槽变成非零小量（约 1e-38~1e-36），K cache 内容被静默污染，注意力输出与参考不一致；开启 SCALE_UE8M0=True 或使用正常幅值 tile 时正常。
+  trigger_surface: SGLang DSA quantize_k_cache（dsa_quant_k_cache.py）；SCALE_UE8M0=False；BF16 K 输入含全零 tile 或最小正规/次正规幅值
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: KV缓存
+        to: 量化

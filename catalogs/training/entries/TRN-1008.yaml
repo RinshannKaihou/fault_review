@@ -1,0 +1,54 @@
+id: TRN-1008
+legacy_ids: []
+slug: cann_multilabel_margin_loss_is_target_count
+aliases: []
+title: MultilabelMarginLoss 重复标签掩码写成计数
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MultilabelMarginLoss
+  behavior: A2 legacy TBE 路径写出的 isTarget 是标签出现次数而非 0/1 掩码；非 regbase 包装未做归一化，master 未修。
+effect:
+  objects:
+  - 数值结果
+  - 训练信号
+  detail: 910B2/CANN 9.2.0/9.3.0.P253：target={0,0,-1} 时 out=3.0 正确但 isTarget=[2,0,0]，{0,0,0} 为 [3,0,0]（应 [1,0,0]）；按 0/1 掩码消费会得 2/3 倍权重，torch 反向拒收 >1 值。
+  visibility: 静默错误
+mitigation:
+  detect: 在 910B2 上跑 aclnnMultilabelMarginLoss target={0,0,-1} 与 {0,0,0}，检查 isTarget 是否为 0/1 掩码；对照 torch.ops.aten.multilabel_margin_loss_forward 的 is_target 与 backward 取值 [0,1] 契约。
+  fix: 待定（#12988 open，2026-12-16；A2 legacy TBE 需把 isTarget 归一化为 0/1 或包装层归一化，未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/12988
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn issue #12988（open，2026-12-16；Atlas A2 910B2，CANN 9.2.0 与 9.3.0.P253 均复现，ops-nn master 9529a503bc03）。aclnnMultilabelMarginLoss 对重复 target 标签返回的 isTarget 是标签出现次数而非资料规定的 0/1 掩码。固定 self=float32[1,3]={-1,0.75,-0.25}、reduction=0：target={0,0,-1} 时 out=3.000000（与 torch 一致）但 isTarget=[2.0,0.0,0.0]（应 [1.0,0.0,0.0]）；target={0,0,0} 时 out=4.5（与 torch 一致）isTarget=[3.0,0.0,0.0]；唯一标签 {0,1,-1} 的 isTarget=[1,1,0] 正确。资料 loss/multilabel_margin_loss/docs/aclnnMultilabelMarginLoss.md:31/152/274 定义 isTarget 为 0/1 掩码，torch.ops.aten.multilabel_margin_loss_forward CPU 同输入返回 is_target=[[1,0,0]]，aten backward 限制 is_target 取值 [0,1]（传 2.0 报 argument out of range）。源码复读 op_api/multilabel_margin_loss.cpp:35：非 regbase 路径 isTgtDtype 取 DT_INT32 并下发同名算子，未做 0/1 归一化，master 未修复。此前 #7044 同现象按非问题关闭，本条补 9.3.0.P253 复现、torch/backward 契约、x/秩控制实验与 A2/arch35 实现差异。'
+  source: GitCode cann/ops-nn issue https://gitcode.com/cann/ops-nn/issues/12988 （open，2026-12-16，含复现步骤与输出）
+  behavior: 在 Ascend 910B2（A2 legacy TBE）上训练带重复标签的多标签 margin loss 时，aclnnMultilabelMarginLoss 返回成功、loss out 数值与 torch 一致，但 isTarget 输出写的是重复标签出现次数而不是 0/1 掩码：target={0,0,-1} 得 [2,0,0]（应 [1,0,0]），{0,0,0} 得 [3,0,0]；训练中按文档 0/1 掩码对该输出做自定义反向/加权的代码会把权重放大到 2/3 倍，或传给 aten backward 时因 is_target 超出 [0,1] 报 argument out of range。
+  trigger_surface: Atlas A2 910B2 + CANN 9.2.0/9.3.0.P253 + aclnnMultilabelMarginLoss + target 含重复标签；arch35 实现不同
+  discovery: 2026-12-17 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

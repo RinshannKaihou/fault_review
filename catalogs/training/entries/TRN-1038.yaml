@@ -1,0 +1,54 @@
+id: TRN-1038
+legacy_ids: []
+slug: opstransformer_moe_fused_topk_flt_max_sentinel
+aliases: []
+title: MoeFusedTopk 用 -FLT_MAX 哨兵致错组越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: cann
+    component: MoeFusedTopk 排序填充
+  behavior: 910B 核函数用 -FLT_MAX（0xFF7FFFFF > -inf）填充 32 元素排序尾槽；有限大负值求和溢出 -inf 时填充组排在有效组前，或 -inf 输入下填充专家索引越界。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B4/CANN9.3：大负 addNum 错选 indices [[0,1]]（应 [[4,5]]）、max_abs_err 0.612；全 -inf 时返回越界 indices [[8,9]]（expertNum=8）并输出 -inf；小负值对照正确。
+  visibility: 静默错误
+mitigation:
+  detect: 910B4 上对 aclnnMoeFusedTopk 喂大负值 addNum（有限但两项和溢出 -inf）及全 -inf 输入，断言 indices < expertNum 且与 FP64 参考一致；检查尾槽哨兵是否用 -inf。
+  fix: 待定（#10074 open，2026-12-17；源码定位 910B 核函数排序填充常量，未见修复 PR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10074
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2933
+original:
+  mechanism: cann/ops-transformer 的 aclnnMoeFusedTopk（MoeFusedTopk，Ascend 910B4/arch22、CANN 9.3.0-20261202）在 910B 核函数中用 -FLT_MAX（0xFF7FFFFF）而不是 IEEE -inf（0xFF800000）填充 32 元素排序对齐尾槽。因为 -FLT_MAX > -inf：1) 有限 FP32 输入 addNum=[-2.0e38,-2.0e38,-2.1e38,-2.1e38,-1.8e38,-1.8e38,-2.2e38,-2.2e38]、expertNum=8、groupNum=2、groupTopk=2、topK=2、activateType=0 时，GroupReduceSum 把 topN=2 项加出 -inf < -FLT_MAX，无效填充组索引 2/3 排到有效组 0/1 前并写 1.0 到对齐尾槽 topkGroupValue[2..3]，错误返回 indices [[0,1]]、y [[0.268941,0.268941]]（应为 [[4,5]]、[[0.880797,0.880797]]，max_abs_err 0.611856）。2) addNum=[-inf]*8、topN=1 时尾槽专家 8/9（-FLT_MAX）击败有效专家 0..7（-inf），静默返回越界 indices [[8,9]]（>=expertNum=8），随后 Gather 越界读 UB 尾部输出 y=[-inf,-inf]；开启 enableExpertMapping 还会按越界 expertId 越界读 mappingNum/mappingTable。小负值对照组 indices [[4,5]]、y [[0.880797,0.880797]] 与 FP64 参考精确一致。
+  source: https://gitcode.com/cann/ops-transformer/issues/10074（open，2026-12-17）
+  behavior: 在 Ascend 910B 上用 MoeFusedTopk 做 MoE 专家路由时，如果某 token 的专家偏置是很大的负值（有限值但两项求和溢出 -inf）或全为 -inf，算子会把用于排序补齐的填充槽当成真实候选，选出错误专家组（甚至返回 >= expertNum 的越界专家索引 8/9）并把输出/权重算错；接口两段都返回 0、没有任何日志。训练中路由统计被污染、可能触发越界读，且只在极端负偏置出现。
+  trigger_surface: Ascend 910B4（arch22）+ CANN 9.3.0-20261202；aclnnMoeFusedTopk，expertNum=8、groupNum=2、groupTopk=2、topK=1/2、activateType=0、FP32，addNum 含 -2e38 级大负值或 -inf。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

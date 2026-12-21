@@ -1,0 +1,58 @@
+id: INF-3027
+legacy_ids: []
+slug: vllm_kimi_k3_dcp_stale_w_uv_after_reload
+aliases: []
+title: Kimi K3 DCP 特化解码重载后沿用旧 W_UV
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: vllm
+    component: Kimi K3 DcpBox
+  behavior: 特化解码把各 DCP rank 的 W_UV 一次性 gather 到 DcpBox 的 uv_gathered，reload_weights 后只更新原权重未重新 gather；大步长 DSA verify 读旧副本，小步长读新副本。
+effect:
+  objects:
+  - 输出内容
+  - 模型权重
+  - 输出分布
+  detail: Kimi K3.1 DCP>1 开 DSpark 与 --monokernel，RL 权重同步/reload_weights 后，DSA verify ≥160 行（32 请求×k=4）仍用旧 W_UV，小步长用新权重，输出无报错但错误，同一请求在不同步长下结果不一致。
+  visibility: 静默错误
+mitigation:
+  detect: Kimi K3.1 DCP>1 + DSpark + --monokernel 下先推理一次，再 reload_weights 为不同权重，构造 ≥160 行 DSA verify（32 请求×k=4）与小步长请求，比较两者输出/与冷启动新权重参考。
+  fix: PR https://github.com/vllm-project/vllm/pull/75902 （open，加载后原地 re-gather W_UV；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75902
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm PR #75902（open，2026-12-20）：Kimi K3 NVIDIA specialized decode（--monokernel）在 decode context parallelism 下为每个 DCP rank 维护一份 all-gathered 的 W_UV 副本（DcpBox.value_weights，存为 uv_gathered），DSA verify 步长 ≥160 行（32 请求×k=4）会读该副本。副本只在首次构建，之后从不刷新；当权重更新为不同权重（RL weight sync、reload_weights、任意 weight-transfer engine）后，Kimi K3.1 DCP>1 + DSpark 的大步长 verify 仍用旧 W_UV 投影，小步长用新 W_UV，输出无报错但错误，且同一请求在不同步长下结果不一致。reload 契约 #72669 要求 reload 后达到与新权重冷启动相同状态且地址不变；uv_gathered 随 #66030 引入但缺少刷新。PR 在加载后原地重新 gather W_UV 到同一存储，保持 captured CUDA graph 读取同一地址；范围是 TP specialized decode、无 EP，stock decode 路径与 DSpark drafter 自身权重不在范围。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/vllm-project/vllm/pull/75902 （open）
+  behavior: 在 vLLM 上用 Kimi K3.1 开 DCP>1、DSpark 与 --monokernel 特化解码，做权重热更新（RL weight sync 或 reload_weights）后继续服务：短步长请求用新权重，而 DSA verify ≥160 行（如 32 请求×k=4）仍用旧 W_UV 投影，输出无报错但结果错误，且同一模型在不同 batch/步长下前后不一致。冷启动或未 reload 时正常，只有对比冷启动参考或跨步长一致性才能发现。
+  trigger_surface: vLLM main；Kimi K3.1；DCP>1 + DSpark + --monokernel；TP specialized decode（无 EP）；reload_weights / RL 权重同步后；DSA verify ≥160 行（32 请求×k=4）
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 模型权重
+        to: 输出内容
+    rewritten:
+    - detail

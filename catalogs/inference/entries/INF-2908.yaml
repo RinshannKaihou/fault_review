@@ -1,0 +1,56 @@
+id: INF-2908
+legacy_ids: []
+slug: flashinfer_attention_reduction_subnormal_recip_overflow
+aliases: []
+title: 注意力归约 kernel 次正规分母取倒数溢出致 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: flashinfer
+    component: attention reduction
+  behavior: 三处注意力归约/合并内核只在 denom>0 或 sum!=0 时取 1/denom，没有 FLT_MIN 下界；0<denom<FLT_MIN 的 FP32 次正规分母使倒数溢出为 +inf，再与 0 权重或 0 累加项相乘得 NaN。
+effect:
+  objects:
+  - 数值结果
+  detail: 强负 logits 或稀疏 mask 使 softmax/merge 的分母落入 FP32 次正规区间时，对应输出被 NaN 污染；正常范围输入无异常，调用不报错，输出张量出现 NaN。
+  visibility: 数值异常
+mitigation:
+  detect: 待定
+  fix: 待定（issue 给出 denom>=FLT_MIN 守卫建议，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/issues/11015
+  kind: github_issue
+- url: https://github.com/flashinfer-ai/flashinfer/pull/11020
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'FlashInfer main（42306ca）三个 kernel 在求倒数前只做零值判断：mla_swa_sm90/device/accumulator.cuh 的 raw_pair_weights `denominator > 0.0f ? 1.0f/denominator : 0`；sm120/nvfp4_attention_sm120 的 softmax.cuh `(sum == 0.f || sum != sum) ? 0 : 1.f/sum`；msa_sparse_decode_fp8kv_sm103/dkf16.cuh `den > 0.f ? 1.f/den : 0`。FP32 次正规正分母满足 >0 但 1/den 溢出为 +inf；随后任意 0 权重 b=0 或累加项 o=0 与 inv 相乘，0*+inf=NaN 污染输出。报告给出 sm_70 独立 CUDA 复现；建议改为 denom >= FLT_MIN 时再取倒数。'
+  source: https://github.com/flashinfer-ai/flashinfer/issues/11015
+  behavior: 在 V100（sm_70）等 GPU 上运行 FlashInfer 注意力归约/合并 kernel 时，若强负 logits 或稀疏 mask 让归一化分母成为正的 FP32 次正规数（0<denom<FLT_MIN），输出里出现 NaN 而不是有限值；输入分布正常时结果正确。该问题无异常抛出，NaN 会沿注意力输出传播，导致生成质量崩溃或后续层数值异常。
+  trigger_surface: FlashInfer main 42306ca，mla_swa_sm90、sm120 nvfp4 attention、msa_sparse_decode_fp8kv_sm103 三类 kernel
+  discovery: 2026-12-17 每日扫描
+  notes:
+  - '2026-12-18 补证：修复 PR #11020（open）将 mla_swa_sm90 / nvfp4_attention_sm120 / msa_sparse_decode_fp8kv_sm103 三处倒数守卫改为 FLT_MIN 下界，覆盖 #11015 的次正规分母 NaN 机制。'
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - evidence
+    - original.notes

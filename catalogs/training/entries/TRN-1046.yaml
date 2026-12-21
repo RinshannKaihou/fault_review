@@ -1,0 +1,53 @@
+id: TRN-1046
+legacy_ids: []
+slug: megatron_fp8_scale_subnormal_zero_nan
+aliases: []
+title: Megatron FP8 量化次正规 amax 缩放为 0 致全 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: megatron-lm
+    component: scale_from_amax
+  behavior: amax>0 但 amax/max_quantized_value 在 amax.dtype 或窄 scale_dtype 下溢为 0 时仍取该 0 为 scale，下游量化除零产出 Inf/NaN
+effect:
+  objects:
+  - 模型权重
+  - 数值结果
+  detail: FP32 128×128 权重全为 1e-43 时 scale=0.0，量化输出 16384/16384 全 NaN；FP16 scale_dtype<2^-24 同类下溢，调用无报错
+  visibility: 数值异常
+mitigation:
+  detect: 对全正次正规权重块调 quantize_* 后断言 scale>0 且输出有限；覆盖 FP32 amax=1e-43 与 FP16 scale_dtype<2^-24
+  fix: 'issue 报告修复 PR #10851（未核实状态/发布）：按 amax.dtype 与 scale_dtype 的最小正规×eps 下限 clamp，零块仍取 1.0'
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10850
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'NVIDIA/Megatron-LM #10850（open，2026-12-18）：megatron/bridge/conversion/quantization_utils.py 的 scale_from_amax 用 torch.where(amax > 0, amax / max_quantized_value, torch.ones_like(amax)) 计算非 E8M0 scale_dtype 的量化尺度。当权重块全为严格正的次正规值，商在 amax.dtype 下溢为 0（FP32 amax=1e-43 除以 448），或后续 cast 到更窄的浮点 scale_dtype 时下溢（FP16 低于 2^-24），amax>0 仍为 True 但 scale 得 0.0；下游 quantize_fp8_e4m3fn_like_scale / quantize_mxfp4_e2m1_like_scale 再除以 0.0，整块输出 Inf/NaN。最小复现（PyTorch 2.9.1+cu129，A100）：weight=(128,128) 全 1e-43 FP32，quantize_fp8_e4m3fn_like_scale 返回 scale=0.0、q 的 NaN 为 16384/16384。issue 建议对 scale 按 amax.dtype 与 scale_dtype 的最小正次正规值（finfo.smallest_normal*finfo.eps）设下限，零块维持 1.0；修复提案见 #10851（未核实是否合入）。'
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10850
+  behavior: 把全为极小正次正规值的权重块交给 Megatron bridge 的 FP8/MXFP4 量化函数时，scale_from_amax 因商下溢把非零块 scale 算成 0.0，随后整块权重被量化成 NaN/Inf（128×128 测试块 16384/16384 全 NaN），没有任何异常或告警；即使 amax 本身为正、按逻辑应走非零分支也一样中招，模型转换/量化后的权重直接不可用。
+  trigger_surface: Megatron-LM main megatron/bridge/conversion/quantization_utils.py scale_from_amax / quantize_fp8_e4m3fn_like_scale / quantize_mxfp4_e2m1_like_scale；权重块含严格正次正规值且商在 FP32 或 FP16 scale_dtype 下溢为 0
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 数值结果
+        to: 模型权重

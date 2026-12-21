@@ -1,0 +1,59 @@
+id: INF-2886
+legacy_ids: []
+slug: vllm_ascend_wo_a_direct_reload_stale_storage
+aliases: []
+title: DeepSeek-V4 wo_a 直接重载后 ACL 图读旧权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: vllm-ascend
+    component: DeepSeek-V4 wo_a reload
+  behavior: 直接重载把二维 checkpoint 重组成三维 grouped weight 赋给 layer.weight.data 时搬移存储；已捕获 ACL graph 仍读原地址，解码图重放用旧权重。
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: DeepSeek-V4 BF16、VLLM_RELOAD_MODE=direct 热重载且已捕获 FULL_DECODE_ONLY ACL graph、wo_a 2D→3D grouped weight 时，请求正常返回无报错，输出不再反映新 checkpoint，与重启服务结果不同。
+  visibility: 静默错误
+mitigation:
+  detect: 在 DeepSeek-V4 BF16、FULL_DECODE_ONLY 捕获后以 VLLM_RELOAD_MODE=direct 重载 checkpoint A→B→A，检查 wo_a 参数 storage 地址与通过原三维视图读到的值；对比捕获图解码输出与 eager。
+  fix: 'PR https://github.com/vllm-project/vllm-ascend/pull/26410 （open，2026-12-16；backport #23650，改用 replace_parameter 写回原 storage，未发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/26410
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR 26410（open，2026-12-16，backport upstream #23650 到 v0.34.0）：DeepSeek-V4 从 2D checkpoint 加载 wo_a 后 reshape 成 3D grouped weight 供推理。VLLM_RELOAD_MODE=direct 直接重载时把 reshape 后的张量赋给 layer.weight.data 会搬到新的存储（storage），而此前捕获的 ACL graph 仍读取原地址，于是 decode graph replay 继续使用旧权重值。修改：对 grouped weight 使用 vLLM 的 replace_parameter，把更新值写回 graph replay 使用的原存储，保持 reshape 条件与 TP 分片。CPU 回归 A→B→A 检查参数 identity/storage 地址/shape/stride 及原 3D view 的值，修复前 3 例均失败、修复后 TP1/TP2/TP8 全通过；NPU 上缩减 DeepSeek-V4-Flash（4 层、8 路由专家、确定性 BF16 权重）手动验证 5/5 通过。'
+  source: GitHub vllm-project/vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/26410 （open，2026-12-16，含 CPU 回归与 NPU 手动验证）
+  behavior: 在 vllm-ascend 上用 DeepSeek-V4 BF16 并开启 decode ACL/CUDA graph，再以 direct 模式在线重载权重（例如权重更新/热切换）时，wo_a 参数被搬到新的显存地址，而之前捕获的执行图仍在读老地址，解码继续使用旧权重；请求能正常返回、无报错，但输出不再反映新 checkpoint，和重新启动的服务结果不同。
+  trigger_surface: vllm-ascend DeepSeek-V4 BF16 + VLLM_RELOAD_MODE=direct 热重载 + 已捕获 FULL_DECODE_ONLY ACL graph + wo_a 2D→3D grouped weight
+  discovery: 2026-12-16 每日扫描
+  notes:
+  - '2026-12-18 回访：来源 PR #26410 closed（2026-12-18T03:44Z，非 merged）；未见发布证据。'
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - original.notes

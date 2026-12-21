@@ -1,0 +1,64 @@
+id: INF-3001
+legacy_ids: []
+slug: vllm_fp8_lora_1d_activation_scale_ignored
+aliases: []
+title: FP8 LoRA 1D 激活 scale 被全批复用
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: FP8 LoRA shrink/expand
+  behavior: shrink/expand kernel 只在 a_scale.ndim>1 时取 stride，1D per-token a_scale（M>1）被当标量、stride 置 0，全批 token 复用 a_scale[0]。
+effect:
+  objects:
+  - 数值结果
+  detail: per_channel_quant=True 且传 1D shape [M] 的 a_scale 时，M 个 token 全部按 a_scale[0] 反量化，其余 token 的 scale 被静默忽略；最小复现 M=16、a_scale=arange(1,17)。
+  visibility: 静默错误
+mitigation:
+  detect: 调用 _lora_shrink_fp8 / _lora_expand_fp8 分别传 1D [M] 与等价 2D [M,1] a_scale，比较输出是否一致并检查是否复用了 a_scale[0]。
+  fix: PR https://github.com/vllm-project/vllm/pull/75938 （open，1D a_scale 用 stride(0)；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/75872
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/pull/75938
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm issue #75872（open，2026-12-19 窗口内）：vllm/lora/ops/triton_ops/lora_shrink_fp8_op.py:334-339 与 lora_expand_fp8_op.py:298-300 在计算 a_scale_m_stride 时检查 a_scale.ndim == 2 / a_scale.dim() > 1，否则把 a_scale_m_stride 与 a_scale_k_stride 都置 0。当调用方按 per_channel_quant=True 传入 1D per-token 激活 scale（shape [M]，M>1）时，a_scale_m_stride 被静默设为 0，kernel 对所有 token 都按 a_scale[0] 反量化，其余 token 的 scale 被忽略。issue 给出最小复现：M=16,K=64,R=16，w/a_scale/b_scale 与 token_lora_mapping 等，a_scale_1d=torch.arange(1,M+1) 与等价的 a_scale_2d=a_scale_1d.unsqueeze(1) 结果不同。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/vllm-project/vllm/issues/75872 （open，无 PR）
+  behavior: 在 vLLM 的 FP8 LoRA（per-channel 量化）路径上，如果调用方传入 1D per-token activation scale（shape [M]）而不是 [M,1]，算子不报错，所有 token 的激活被错误地用第一个 token 的 a_scale[0] 反量化，输出随 token 呈系统性偏差；把同一 scale reshape 成 [M,1] 结果就正常，只有对比两种传参才看得出。
+  trigger_surface: vLLM FP8 LoRA shrink/expand Triton 算子；per_channel_quant=True；a_scale 为 1D shape [M] 且 M>1
+  discovery: 2026-12-19 每日扫描
+  notes:
+  - '2026-12-20 回访：修复 PR #75938（open，2026-12-20）为 1D 多元素 a_scale 设置 a_scale_m_stride=a_scale.stride(0)，2D 路径不变，scalar/单元素仍 stride 0；新增 1D vs 2D 精确输出对比测试；未核实合入/发布。'
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 量化
+  updates:
+  - date: '2026-12-20'
+    fields:
+    - evidence
+    - mitigation.fix
+    - original.notes

@@ -1,0 +1,54 @@
+id: INF-3004
+legacy_ids: []
+slug: vllm_triton_scaled_mm_scale_stride_ignored
+aliases: []
+title: triton_scaled_mm 忽略 scale 步长错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm
+    component: triton_scaled_mm
+  behavior: scale_a/scale_b 指针按键单位步长索引，triton_scaled_mm 既不检查连续性也未传行 stride；scale 为 2D 列切片或 1D 步长视图时每行/列读到错误地址。
+effect:
+  objects:
+  - 数值结果
+  detail: SM90 H20：int8 与 fp8 下传 strides view（scales[:, :1] 或 scales[::k]）时 99.8% 元素错，8179/8192 不匹配、最大差 516.0；连续 scale 正常。
+  visibility: 静默错误
+mitigation:
+  detect: 用 2D 列切片与 1D 步长切片的 scale_a/scale_b 视图调用 triton_scaled_mm（int8/fp8），与连续 scale 版本逐元素对比并检查哪些行列读到错误地址。
+  fix: PR https://github.com/vllm-project/vllm/pull/75839 （open；传 scale stride 并用 tl.int64 偏移；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-19'
+remarks: 与 INF-0748（cutlass_scaled_mm 丢弃 leading stride）共享「scaled_mm 内核按紧凑/单位 stride 寻址、忽略张量实际 stride」机制；本条作用于 scale_a/scale_b。
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75839
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-0748
+pattern: PAT-INF-0063
+original:
+  mechanism: 'vllm-project/vllm PR #75839（open，2026-12-19 窗口内）：vllm/model_executor/layers/quantization/compressed_tensors/triton_scaled_mm.py 的 scaled_mm_kernel 用 scale_a_ptr + offsets_scale_am / scale_b_ptr + offsets_scale_bn 按键单位步长索引 scale_a、scale_b，但 triton_scaled_mm 既不检查 scale_a/scale_b 连续性，也没把它们的行 stride 传进 kernel（对 strided 1D 视图做 reshape(-1,1) 仍得到 stride(0)>1 的非连续视图）。因此传入 strided scale 视图（如 2D 列切片 scales[:, :1] 或 1D 步长切片 scales[::k]）时，每行/列从 index 0 之后读到错误内存地址，输出静默错误。修复把 scale_a.stride(0)、scale_b.stride(0) 作为 stride_scale_a、stride_scale_b 传入 kernel，并用 tl.int64 乘 stride 计算指针（连续/标量 scale 零开销）。验证（NVIDIA H20 SM90，main a6768a2ac6）：新增 test_scaled_mm_strided_scales 在 int8 与 fp8 下覆盖 2D 列切片与 1D 步长视图，修复前 4 failed，8179/8192 元素不匹配、最大绝对差 516.0。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/vllm-project/vllm/pull/75839 （open；含 SM90 复现）
+  behavior: 在 vLLM 上用量化 compressed-tensors 的 triton_scaled_mm 对 int8/FP8 权重做推理时，如果 scale_a 或 scale_b 不是连续张量（例如来自 2D 列切片或 1D 步长切片），算子不报错但几乎全部输出元素数值错误（单测 99.8% 不匹配、最大误差数百）；把 scale 复制成连续张量后结果正常，只有对拍连续/非连续两种 scale 才会暴露。
+  trigger_surface: vLLM main（a6768a2ac6）+ CUDA SM90（H20）；compressed-tensors triton_scaled_mm；scale_a/scale_b 为 2D 列切片或 1D 步长切片等非连续视图
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  updates:
+  - date: '2026-12-20'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

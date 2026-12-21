@@ -1,0 +1,51 @@
+id: TRN-0940
+legacy_ids: []
+slug: megatron_fused_indices_multihot_stride_oob
+aliases: []
+title: fused_indices_to_multihot 忽略 stride 越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: megatron-lm
+    component: fused_indices_converter
+  behavior: 前向把 indices/probs_indices 直接交给按 row*topk+col 连续寻址的 kernel，不读 stride 也不 contiguous；mask 用 !=-1 而非 >=0，负索引 < -1 通过校验并越界写。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: indices[:, :2] 被按紧凑布局读，示例行 1..3 全到专家 3；expand 视图越界读，compute-sanitizer 报 3 错并触发 unspecified launch failure；< -1 负索引通过并写坏 multihot_indices 等。
+  visibility: 静默错误
+mitigation:
+  detect: 用 [:, :topk] 切片与 expand 视图调 fused_indices_to_multihot，与 contiguous 参考对拍 multihot 路由图；负索引 -2/-10000000 检查是否被拒绝或报错；compute-sanitizer 跑 memcheck。
+  fix: 上游建议 kernel 显式读取 stride、行偏移改 int64、mask 改为 (indices>=0)&(indices<num_local_experts)、输出按输入 device 分配，并处理空形状/None 梯度；issue open，未见修复 PR。
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-14'
+remarks: 与推理库 INF-1981（CANN MoE 路由算子接受越界/负专家索引）同属“负索引未拒绝”类，但本条是 Megatron 训练侧 Triton 融合算子，且主因是 stride 忽略；不复制推理条目。
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10541
+  kind: github_issue
+relations: []
+original:
+  mechanism: NVIDIA/Megatron-LM main fd8330e 的 megatron/core/fusions/fused_indices_converter.py。IndicesToMultihot.forward() 把 indices/probs_indices 直接传进 _indices_to_multihot_kernel，kernel 用 row_idx*topk+topk_row 的连续布局寻址，既不读 tensor stride 也不做 contiguous；而 backward() 对 grad_probs_in_multihot 会调 contiguous()，形成前后向不一致。于是 indices[:, :2]（stride=(16,1)）会被当成 (2,1) 紧凑布局读，行 1..3 的路由图错误（示例中全部落到专家 3）；expand 视图 stride=(0,1) 会读过分配边界，compute-sanitizer 报 3 条错误并触发 unspecified launch failure。第二个缺陷是 mask=(indices_row != -1)&(indices_row < num_of_local_experts)，没有下界检查，任何 < -1 的负索引都会通过并写坏 multihot_indices/probs_in_multihot/position_map。还有 device="cuda" 硬编码导致非 cuda:0 设备跨卡访问、row_idx 为 int32 可溢出、空/零形状与 backward 返回值数量不匹配等问题。H200/PyTorch 2.8/Triton 3.3 复现见 issue。
+  source: https://github.com/NVIDIA/Megatron-LM/issues/10541
+  behavior: MoE 训练里把 indices 或 probs 以切片/转置/expand 视图传给 fused_indices_to_multihot 时，算子不会报错，但 multihot 路由图与概率会静默错位：本该去专家 0/1 的 token 被送到别的专家，前向激活与反向梯度都跟着错。expand 或越界负索引还能触发显存越界读写，表现为偶发 unspecified launch failure；在 cuda:1..7 上跑还会因硬编码 cuda:0 直接非法跨卡访问。
+  trigger_surface: Megatron-LM main + IndicesToMultihot/fused_indices_to_multihot + 非连续 indices/probs 视图（切片、expand、转置）或 <-1 的负索引；多卡非默认设备。
+  discovery: 2026-12-14 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-14'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

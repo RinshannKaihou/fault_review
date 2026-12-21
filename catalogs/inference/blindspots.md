@@ -94,3 +94,55 @@
 - [cann/ops-transformer #9905](https://gitcode.com/cann/ops-transformer/issues/9905)：SparseFlashAttention 普通 CPU 参考在 BF16 极值时用更高精度重算整行 QK，会覆盖同一行其他 KV 已算好的有限分数并改变 softmax 权重（Prefill 000171/000034）；TTK 用例种子未传给 pytest 备数用的 torch RNG，同进程/换进程同种子备数会变。属参考实现/备数缺陷而非算子已损坏；修复 !19335（master）/ !19784（9.3.0）。
 - [cann/ops-transformer #9936](https://gitcode.com/cann/ops-transformer/issues/9936)：QSFAV2 在 Ascend 960 对无可见 KV 的有效 Q 行跳过计算，设备保留初始值（attention 0、softmax_max -Inf、softmax_sum 0），原 CPU 参考在跳过前写入 sink 和 1，造成统计输出 false red（TND_TND 20 空 KV batch×48 头、Prefill 000000 前 96 行×128 头）；同套 TTK 种子未传给备数 RNG。修复 !19827；属参考/测试口径问题，不代表 960 算子统计存错值。
 - [tenstorrent/tt-metal #69761](https://github.com/tenstorrent/tt-metal/issues/69761)：`test_log_sigmoid` 在不同区间分别按各自宽松容差比较，把 `logsigmoid_kernel` 三段近似的 4e5 ULP / 3.6% 误差当作预期写进测试，导致测试通过长期掩盖 fp32/bf16 精度缺陷（已收 `INF-0101` 并补证据）；测试绿灯不能证明 log_sigmoid 达到 float32 精度。
+
+## IB.14 2026-12-16 批次的测试/参考/校验盲区
+
+- [cann/ops-nn #12963](https://gitcode.com/cann/ops-nn/issues/12963)：experimental/matmul 的 `verify_result.py` 直接用 `np.isclose` 比较单元素/残缺二进制文件，广播与 `np.fromfile` 忽略尾部不足一元素字节会让截断结果或多余 1 字节的文件判 PASS，`run.sh` 返回 0；样例测试通过不能证明输出长度完整。
+- [cann/ops-nn #12970](https://gitcode.com/cann/ops-nn/issues/12970)：`scripts/ci/ops_test_util.py` 默认宽松 CSV 解析，未闭合引号把后续 `FAIL` 行吞进上一字段，`check_precision`/`summarize` 仍返回 0，失败用例静默消失；精度 CSV 绿灯需先确认解析未丢行。
+- [cann/ops-nn #12919](https://gitcode.com/cann/ops-nn/issues/12919)：ScatterList 内核 UT 用 NumPy int8 标量相减/取绝对比较，0 与 128 相差 128 时溢出成负数，错误输出被误判一致；主机侧结果验收存在假绿。
+- [cann/ops-nn #12975](https://gitcode.com/cann/ops-nn/issues/12975)：QBMMIA Golden 以 `x2_scale.dtype` 是否含 e8m0 判断 MX，ACLNN 将 E8M0 升 FP32 后三维 MX scale 会被误判成 HiFloat8 单元素 scale；公共比对工具用 `1 - precision` 计算超差比例，1000 元素恰好 1 个超差且 ptol=0.001 时浮点减法可致误报。属 Golden/比较器口径问题。
+- [cann/ops-math #6260](https://gitcode.com/cann/ops-math/issues/6260)：`experimental/math/is_close` 的 `GetAttrs` 只用 `rtol < 0 || atol < 0` 校验非负，IEEE NaN 使比较恒 false，`rtol/atol=NaN` 时返回 GRAPH_SUCCESS 把非法容差传入核内；参数校验被绕过，不能据此判断 is_close 语义正确。
+
+## IB.15 2026-12-17 批次的监控/诊断工具盲区
+
+- [Ascend/msprobe #766](https://gitcode.com/Ascend/msprobe/issues/766)：eager statistics 默认只自动注册 `_C_ascend` 命名空间的自定义算子，vllm-ascend 的 `vllm_ascend::` / `vllm::` 算子（A5 attention/indexer 等）全部漏采；dump.json 中自定义算子只有 `_C_ascend` 5 类，不能据此判断这些算子未执行或计算正确。属采集覆盖缺口。
+- [Ascend/msprobe #768](https://gitcode.com/Ascend/msprobe/issues/768)：eager L1 statistics `list=[]` 对 uint16/uint64 张量执行 `torch.max` 触发 aclnnMax EZ1001（161002），Tensor API hook 无兜底，未捕获异常使 vllm worker 退出、服务 504；属监控采集自身的致命失败，不能当成模型计算错误。
+- [cann/ge #1124](https://gitcode.com/cann/ge/issues/1124)：多流偏差诊断只要初始化/预热记录带 Stream ID 就把整份文件视为有流号，稳态窗口无一条可用流号仍输出 `parallel_status: NO_STREAM_SPLIT` 而不是 `UNKNOWN_NO_STREAM_ID`；诊断结论不可信。
+- [cann/ge #1125](https://gitcode.com/cann/ge/issues/1125)：重复验证同一份报告时 advisor 复用固定采集目录中的旧 `op_summary.csv`，本轮未导出新 CSV 仍生成 mismatch_diagnoses，解释的是上一轮性能数据；诊断结果与本次验证无对应关系。
+
+## IB.16 2026-12-18 批次的监控/参考/评测盲区
+
+- [Ascend/msprobe #769](https://gitcode.com/Ascend/msprobe/issues/769)：配置热更新签名只看 `(st_mtime_ns, st_size)`，在 FAT/exFAT 或秒级 SMB/NFS/overlay 上等长改写且同一时间窗时签名不变，配置热更新被静默跳过且无日志；默认 config.json 缺失时裸 FileCheckException 无路径信息。
+- [Ascend/mssanitizer !561](https://gitcode.com/Ascend/mssanitizer/merge_requests/561)：310P（M200）上 COUNT 模式 repeat 解析窄化 32 位、M200 未读物理核编号致寄存器槽冲突，造成接近 1 TiB 访问范围/回绕尾地址与大量 32B 异常 record 的工具侧误报；不能据此判断算子真实越界。
+- [cann/ops-nn #13236](https://gitcode.com/cann/ops-nn/issues/13236)：atk 参考实现 `process_cube_math_type` 条件在全 fp32 输入时恒真，把 cubeMathType 重置为 0 并按普通 fp32 matmul 算基准，而 NPU 按用例透传 cubeMathType=1 走 HF32，0.56% 相对误差被判为 NPU 精度缺陷；属精度测试参考配置问题。
+- [vllm-ascend #27087](https://github.com/vllm-project/vllm-ascend/pull/27087)：投机解码接受率指标分母使用总轮次而非各位置 draft 数，不同长度的 draft 会让未触达位置影响汇总（如 2/2 与 2/8 错算）；该 PR 只改 benchmark/nightly 报表，推理路径不变。
+
+
+## IB.17 2026-12-19 批次的监控/参考/测试与构建盲区
+
+- [cann/ops-math #6368](https://gitcode.com/cann/ops-math/issues/6368) 与 [PR !9700](https://gitcode.com/cann/ops-math/merge_requests/9700)：`aclnn_silent_check_v2` 的 `CheckAttrParams` 对 `cThreshL1/cThreshL2/beta1` 用顺序浮点比较（`<=`/`<`/`>`），IEEE NaN 使比较恒 false：NaN 阈值/beta1 与 `+Inf/-Inf` 阈值被静默放行返回 `ACLNN_SUCCESS` 并下发 `l0op::SilentCheckV3`，静默检测可能失效或输出全 NaN。属监控/检测工具自身的参数校验盲区，不能据此判断模型计算正常。
+- [cann/ops-nn #13301](https://gitcode.com/cann/ops-nn/issues/13301) 与 [#13302](https://gitcode.com/cann/ops-nn/issues/13302)：TTK 默认 mix_tolerance/cross_check 触发 Promote 把 FP32 输入升 FP64 后，`add_rms_golden_v2` 等 golden 全程 FP64，绕过算子文档要求的 FP32 溢出/下溢边界语义（残差/分母 Inf→应输出 rstd=0/y=0 或 NaN，golden 给有限值；分母下溢→应输出 Inf，golden 给有限值），造成合法用例误判 FAIL；`rms_norm`/`inplace_add_rms_norm`/`add_rms_norm_cast` golden 还有 XpuRef 参数绑定缺陷。属参考实现口径问题，非算子错值。
+- [cann/ops-transformer !20223](https://gitcode.com/cann/ops-transformer/merge_requests/20223)：`flash_attention_score` 空输入 tiling 函数声明返回 bool 却在 `attention_out/softmax_sum` 判空或 null 时 `return ge::GRAPH_FAILED(0xFFFFFFFF)`，隐式转 true 被当成命中空输入分支、在未设置 tilingKey/tilingData/workspace 时返回 `GRAPH_SUCCESS`；arch35 csv 中 23 条原本缺输出 shape 的用例因此被误标 SUCCESS。属测试资产/校验路径假绿。
+- [Ascend/pytorch #7035](https://gitcode.com/Ascend/pytorch/issues/7035)：版本装饰器按整文件过滤，含未装饰用例的文件被整体跳过仍未执行，测试漏跑；CI 绿灯不能证明所有用例已跑。
+- [cann/runtime #2127](https://gitcode.com/cann/runtime/issues/2127)：compile.sh/ut.sh 优先切 gcc-16，但 lib_cache 选择只认 15./14.，gcc 16 静默链接 ubuntu20 旧缓存，构建产物来源不可信。
+- [cann/runtime #2120](https://gitcode.com/cann/runtime/issues/2120)：msprof op 输出目录权限校验失败时打印 ERROR 但进程退出码 0 且不生成 profile 数据，采集失败被脚本当成成功。
+- [cann/hcomm #1747](https://gitcode.com/cann/hcomm/issues/1747) / [!7931](https://gitcode.com/cann/hcomm/merge_requests/7931) 与 [#1755](https://gitcode.com/cann/hcomm/issues/1755) / [!7943](https://gitcode.com/cann/hcomm/merge_requests/7943)：build.sh `--cb_test_verify` 实际构建调用被注释只 grep 日志、ver_check.sh 在 version.info 缺失时返回 0，两处验证脚本 fail-open 假绿。
+- [vllm-ascend #27087](https://github.com/vllm-project/vllm-ascend/pull/27087) 沿用 R.20/IB.16（接受率分母口径）；[vllm-ascend !27215](https://github.com/vllm-project/vllm-ascend/pull/27215) 注意到 CPU 测试需通过计数 kernel 索引写入来检测行重叠，因同值覆盖会被数值对比隐藏——测试设计参考。
+
+## IB.18 2026-12-20 批次的监控/参考/测试与构建盲区
+
+- [cann/ops-nn #13310](https://gitcode.com/cann/ops-nn/issues/13310) 与 [PR !21094](https://gitcode.com/cann/ops-nn/merge_requests/21094)：GeGluGradV2 的 FP16 溢出回归中输出为 NaN 时 ULP 比对仍返回成功，测试判定把非有限输出当成通过；属纯训练反向算子的测试盲区。
+- [cann/ops-nn #13308](https://gitcode.com/cann/ops-nn/issues/13308)：FlatQuant 的 quantScale 单侧为 NaN 时 ULP 比对仍返回 100% 通过，NaN 参与比较被静默当成匹配。
+- [cann/ops-nn #13309](https://gitcode.com/cann/ops-nn/issues/13309)：部分算子 Kernel UT 驱动及样例未校验数据准备、文件 I/O 或比对退出码，异常时可能静默通过，CI 绿灯不能证明 kernel 结果被真正比较。
+- [cann/ops-nn #13332](https://gitcode.com/cann/ops-nn/issues/13332) 与 [#13315](https://gitcode.com/cann/ops-nn/issues/13315)-[#13325](https://gitcode.com/cann/ops-nn/issues/13325) / [PR !21097](https://gitcode.com/cann/ops-nn/merge_requests/21097) / [!21098](https://gitcode.com/cann/ops-nn/merge_requests/21098) / [!21099](https://gitcode.com/cann/ops-nn/merge_requests/21099) / [!21101](https://gitcode.com/cann/ops-nn/merge_requests/21101)：build.sh --pkg --static 缺库/残留目录仍成功发布不完整包，format_cpp.sh/check_experimental_example.sh/merge_ini_files/ops_run_repackage 路径或退出码处理 fail-open，构建/打包验证假绿。
+- [cann/ops-transformer #10128](https://gitcode.com/cann/ops-transformer/issues/10128) 与 [PR !20229](https://gitcode.com/cann/ops-transformer/merge_requests/20229) / [!20230](https://gitcode.com/cann/ops-transformer/merge_requests/20230)：LightningIndexerKLLoss 的 tiling UT 从未注册进 CMakeLists（死代码），启用后暴露空 shape host 除零与秩校验缺失；测试未接入构建使缺陷长期无看护。
+- [cann/hcomm #1757](https://gitcode.com/cann/hcomm/issues/1757) / [PR !7945](https://gitcode.com/cann/hcomm/merge_requests/7945)：ccuTaskException.cc 4 处 CCU 故障定界 TLV 查询未校验 outBuff.opRet 与返回长度，按 inBuff.dataLen 拷贝，设备失败时把全零/截断脏数据当真实寄存器值上报，误导通信异常定界。
+- [cann/hcomm #1762](https://gitcode.com/cann/hcomm/issues/1762)：cluster_link_diag migrate_config v1→v2 只读 deploy.host_to_user_pair，分组主机、password_env、su_password、deploy 级覆盖与多用户信息静默丢失，probe.scope 仍引用不存在的分组。
+- [cann/runtime #2132](https://gitcode.com/cann/runtime/issues/2132) / [PR !7982](https://gitcode.com/cann/runtime/merge_requests/7982)：prereq_check.bash 非静默模式 stdin 关闭时无限刷屏死循环，缺工具只打 WARNING 不确认直接放行，预检查 fail-open；[#2133](https://gitcode.com/cann/runtime/issues/2133) / [!7983](https://gitcode.com/cann/runtime/merge_requests/7983)：cmake/stub/h2c.py 忽略 include guard 配 #else 产出不可编译 stub、#elif 被静默丢弃、无配对 #else 直接崩溃；[#2128](https://gitcode.com/cann/runtime/issues/2128) / [!7980](https://gitcode.com/cann/runtime/merge_requests/7980)：aicpu_schedule 两处绑核 cpu_set_t 未 CPU_ZERO 就 CPU_SET，栈随机位混入亲和掩码。
+- [vllm-ascend #27284](https://github.com/vllm-project/vllm-ascend/issues/27284)：MRV2 与 MRV1 固定 seed 输出对比（top-5 集合/rank 一致、共享候选最大 logprob 差 2.13e-6），属版本/runner 对比报告，不构成故障判定。
+- [vllm #75962](https://github.com/vllm-project/vllm/pull/75962)：GLM SharedExpert 测试参考未按 UE8M0 scale floor 对齐，属测试参考口径。
+- [NVIDIA/TensorRT-LLM #24359](https://github.com/NVIDIA/TensorRT-LLM/issues/24359) / [#24361](https://github.com/NVIDIA/TensorRT-LLM/pull/24361)：MMMU Pro 评测解析 labeled answers 与进度评分隔离问题，属评测 harness 盲区，不是模型计算故障。
+- [flashinfer #11121](https://github.com/flashinfer-ai/flashinfer/pull/11121) / [#11122](https://github.com/flashinfer-ai/flashinfer/pull/11122)：确定性链式投机采样 trace 参考实现与 merge_state trace 参考实现的问题，生产 CUDA kernel/公共 API 未改，属参考/导出定义偏差。
+- [tt-metal #70682](https://github.com/tenstorrent/tt-metal/issues/70682)：LLK reuse-dest golden 缺少 Float32×Float32 DEST_TO_SRCA 在 LoFi 的乘法覆盖，属测试 golden 覆盖盲区。
+- [cann/ops-math #6385](https://gitcode.com/cann/ops-math/issues/6385)：cross 空张量 SIGFPE/TQue 深度不匹配/屏障缺失，当前仅源码审计与 Host 测试，未见板上静默错值实测，留观。
+- [cann/ops-nn #13343](https://gitcode.com/cann/ops-nn/issues/13343) / [PR !21134](https://gitcode.com/cann/ops-nn/merge_requests/21134)：MaxPoolWithArgmaxV3/MaxPool3DWithArgmaxV2 InferShape 忽略 DivRtn 失败，非法 strides 返回 4294967296 或负输出维度；属非法几何参数校验缺失（GIGO）与 Host InferShape 报错路径。

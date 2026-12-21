@@ -1,0 +1,55 @@
+id: INF-3040
+legacy_ids: []
+slug: vllm_ascend_shared_experts_w4a8_a8_int_fused_bypass
+aliases: []
+title: 共享专家 W4A8 误走 A8_INT_FUSED
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: vllm-ascend
+    component: AscendSharedExperts
+  behavior: 两线性层有 weight_scale 且激活支持就选 A8_INT_FUSED；W4A8 权重被交给 npu_quant_matmul，静态 W8A8 缺 weight_scale_fp32，带 bias W8A8 bias=None。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  - 输出内容
+  detail: ModelSlim W4A8 共享专家在 910B2 触发 aclnnQuantMatmulWeightNz 161002；静态 W8A8 抛 AttributeError；带 bias 动态 W8A8 静默丢 model bias 致输出错；PD-mix decode 被强制动态量化。
+  visibility: 静默错误
+mitigation:
+  detect: 对共享专家分别配置 ModelSlim W4A8、静态 W8A8、带 bias 动态 W8A8 与 PD-mix decode，调用 AscendSharedExperts forward，与 LINEAR_WRAPPER 参考比对输出与异常。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/27283 （open，显式 linear-scheme opt-in；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/27282
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27283
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #27282（open，2026-12-20，origin/main b628232487，vLLM 0.34.0）与 PR #27283：vllm_ascend/ops/fused_moe/shared_experts.py 的 AscendSharedExperts 在每个独立 shared-expert forward 调用 _select_mlp_path()，在保留已注册线性模块（LINEAR_WRAPPER）与手写融合 INT8 激活管线（A8_INT_FUSED）间选择。A8_INT_FUSED 假定 gate_up_proj/down_proj 满足 per-channel dynamic W8A8 INT8 契约：npu_dynamic_quant 量化激活、直接用 layer.weight/weight_scale 调 npu_quant_matmul(pertoken_scale=None, bias=None, output_dtype=int32)、_run_a8_int_mlp 用 weight_scale_fp32 跑 dequant_situ_quant/npu_dequant_swiglu_quant、down_proj 同样直接 npu_quant_matmul。但 _select_mlp_path 仅检查两线性层有 weight_scale 且 _supports_a8_int_fused_activation() 为真就同时把 QuantType.W8A8 与 W4A8 送入 A8_INT_FUSED；legacy INT 方案没有 quant_type 属性时回退到 routed experts 的 self.quant_type。后果：(1) ModelSlim per-channel W4A8（AscendW4A8DynamicLinearMethod，PR #20469 引入）把 weight 重打包为 3D torch.int32 (1,K,N//8)、weight_scale 为 int64（低 32 位 FP32 bits）、另有 1D float32 scale_bias，apply() 用单组 npu_grouped_matmul 并克隆量化输入；绕过 apply() 进 A8_INT_FUSED 后在 910B2 上触发 aclnnQuantMatmulWeightNz 161002（EZ1001）。(2) 静态 W8A8（AscendW8A8LinearMethod）不创建 weight_scale_fp32，_run_a8_int_mlp 抛 AttributeError。(3) 带非 None bias 的动态 W8A8 被硬编码 bias=None 静默丢 bias，输出损坏。(4) PD-mix decode（AscendW8A8PDMixLinearMethod is_kv_consumer=True）被强制动态 INT8 而非 decode 静态路径。PR 要求线性方案显式声明支持 A8_INT_FUSED 才绕过。'
+  source: 2026-12-20 每日扫描（NPU 共享批次 batch-20261220T230022920045-jgmh8u9o）。https://github.com/vllm-project/vllm-ascend/issues/27282 （open）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/27283 （open）
+  behavior: 在 vllm-ascend 上服务带共享专家的 MoE 模型时，若共享专家线性层是 ModelSlim W4A8、静态 W8A8、带 bias 的动态 W8A8 或 PD-mix decode 配置，AscendSharedExperts 会把它们错误地送进 A8_INT_FUSED 手写管线：W4A8 在 910B2 上启动/推理报 aclnnQuantMatmulWeightNz 161002，静态 W8A8 报 AttributeError，带 bias 的 W8A8 则不报错但静默丢掉 model bias、共享专家输出系统性偏差；服务配置越特殊越容易命中。
+  trigger_surface: vllm-ascend origin/main b628232487（vLLM 0.34.0）；AscendSharedExperts；ModelSlim W4A8 / 静态 W8A8 / 带 bias 动态 W8A8 / PD-mix decode；910B2 等
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      effect:
+        from: 模型权重
+        to: 数值结果

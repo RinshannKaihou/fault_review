@@ -1,0 +1,56 @@
+id: INF-2975
+legacy_ids: []
+slug: vllm_rotary_embedding_batch_stride_wrong_rows
+aliases: []
+title: rotary_embedding 忽略非可折叠 batch stride
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: vllm
+    component: rotary_embedding kernel
+  behavior: 2-D positions 时 wrapper 只传 stride(1)，kernel 用 token_idx*query_stride 忽略 stride(0)；非可折叠 batch stride 视图 batch>0 读写错行/越界。
+effect:
+  objects:
+  - 数值结果
+  detail: '从 [seq,batch,...] 转置等非连续视图做 RoPE 时 batch>0 的 Q/K 读写错行并可能越界，输出静默错误；1-D positions/连续张量正常；PR #75562 传 stride(0) 与 positions.size(1)。'
+  visibility: 静默错误
+mitigation:
+  detect: 构造 q/k 为 [seq,batch,...] 转置后的非可折叠 batch stride 视图并传 2-D positions，对比连续化后再算的结果与基础参考。
+  fix: PR https://github.com/vllm-project/vllm/pull/75562 （open，未核实合入/发布；把 query.stride(0)/key.stride(0) 与 positions.size(1) 传入 CUDA/CPU kernel）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/75562
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm rotary_embedding kernel 接受 2-D positions [batch_size, seq_len]，但 host wrapper 只传 stride(1)，CUDA kernel 用 token_idx*query_stride 算行偏移，未考虑 query.stride(0)/key.stride(0)。当 q/k 是 batch stride 不可折叠的非连续视图（例如从 [seq_len, batch_size, ...] 转置得到）时，batch>0 会寻址到错误行，甚至越界读写；输出静默错误。PR #75562（open，2026-12-18，fixes #75293）把 query.stride(0)/key.stride(0) 和 positions.size(1) 传入 CUDA/CPU（generic 与 GPT-J，FP32/FP16）实现，行偏移改为 batch_idx*batch_stride + seq_idx*seq_stride；1-D positions 的 batch stride 为 0、seq_len==num_tokens，行为不变。'
+  source: 'https://github.com/vllm-project/vllm/pull/75562 （open，2026-12-18，fixes #75293）'
+  behavior: 在 vLLM 中调用 rotary_embedding（如 RoPE kernel）并传入 2-D positions、q/k 为转置产生的非连续视图（batch stride 非零且不可折叠）时：kernel 编译运行不报错，但 batch>0 的行会被写到/读到错误位置，Q/K 旋转结果静默错误甚至越界；把张量 contiguous() 后再算或使用 1-D positions 则正常。
+  trigger_surface: vLLM rotary_embedding CUDA/CPU 算子；2-D positions [batch,seq]；q/k 为非可折叠 batch stride 的视图（如 [seq,batch,...] 转置）；NeoX/GPT-J、FP32/FP16
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 位置编码
+    uncertain:
+    - behavior

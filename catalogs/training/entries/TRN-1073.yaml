@@ -1,0 +1,59 @@
+id: TRN-1073
+legacy_ids: []
+slug: mindformers_indexshare_key_dropped_layout_mismatch
+aliases: []
+title: mindformers IndexShare 旧键静默丢弃与布局错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 模型定义
+    stack: mindformers
+    component: ConfigConverter
+  behavior: ConfigConverter 未映射键仅记 warning：旧键 dsa_index_share_size 被丢、freq=1，IndexShare 静默未开；offset 的 0/1-indexed 规则与 Megatron 不同。
+effect:
+  objects:
+  - 性能/资源
+  - 隐状态
+  - 训练轨迹
+  detail: 12 层 freq4 offset1：本实现 FFSSSFSSSFSS、Megatron FSSSFSSSFSSS；层数 4~78 × freq 2~8 × offset 0~5 共 175 组中 135 组逐层不同；旧键配置照常启动、共享实际未开启且无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 转换配置后打印实际 dsa_index_topk_freq 与每层 is_index_leader 布局，与 Megatron is_dsa_skip_topk_layer 逐层对比；对旧键名做显式报错或迁移校验。
+  fix: 待定（issue 于 2026-12-20 closed，正文称修改见关联 PR，未给出 PR 编号；旧键映射、1-indexed offset、键名统一、num_layers 整除限制、pipeline chunk 校验、负 offset 校验需一并核对，发布状态未核实）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: 训练库补齐条目；同一 issue 在推理库已有 INF-1628，本条按训练侧模型定义影响独立建档并建立 cross。
+evidence:
+- url: https://atomgit.com/mindspore/mindformers/issues/2594
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-1628
+original:
+  mechanism: 'mindspore/mindformers #2594（2026-09-16 创建，2026-12-20 closed，master @ 3780d3f57）：IndexShare（!8785 / !8803）的布局与配置参数存在六处问题，均可在 CPU 复现。1）ConfigConverter 对未映射键只记 warning：!8803 改名后仍写旧键 dsa_index_share_size 的配置能正常启动，但 dsa_index_topk_freq 保持默认 1，IndexShare 实际没开启也不报错；最小复现 DeepseekV3ConfigConverter.convert({... ''dsa_index_share_size'': 4}, is_mla_model=True) 后打印 cfg.dsa_index_topk_freq 得 1。2）dsa_index_skip_topk_offset 在 0-indexed 层号上直接套 max(i - offset, 0)，而 Megatron is_dsa_skip_topk_layer 是 1-indexed 且 offset 至少为 1；12 层 freq4 offset1 本实现 FFSSSFSSSFSS、Megatron FSSSFSSSFSSS，层数 4~78 × freq 2~8 × offset 0~5 共 175 组配置中 135 组逐层不同（全部 offset≠0）。3）键名与 Megatron 不一致：Megatron main 为 dsa_indexer_topk_freq / dsa_indexer_skip_topk_offset，本仓为 dsa_index_topk_freq / dsa_index_skip_topk_offset，GLM-5 HF config 的 index_topk_freq / index_skip_topk_offset / indexer_types 也无法加载。4）num_layers 不能整除 freq 时被拒绝（18 层 freq4 报错），Megatron 无此限制。5）pipeline chunk 校验比较 layers_per_chunk % 组大小而非检查分界是否落在 Full 层，12 层 freq4 offset2 pp2 合法布局被误拒、16 层同配置非法布局被放行。6）负 offset 未校验。验证环境 Ascend 910B / MindSpore 2.10 / CANN 9.0.0 / PyNative。'
+  source: https://atomgit.com/mindspore/mindformers/issues/2594
+  behavior: 把 Megatron 或 GLM-5 HF config 里的 IndexShare 字段原样搬来做 DSA 训练时，训练能正常启动、不报任何错，但共享根本没开（freq 还是 1），或者只有部分层按预期共享 indexer；显存与吞吐看起来像没开共享，模型结构和预期差一截。同一个 offset 值在本实现与 Megatron 给出不同的 Full/Shared 层序列，pp 切分时还会出现合法布局被拒、非法布局被放行；从旧键名迁移的配置会静默退回逐层完整 indexer。
+  trigger_surface: mindformers DSA 模型 + IndexShare 配置（dsa_index_share_size / dsa_index_topk_freq / dsa_index_skip_topk_offset），尤其从 Megatron 或 GLM-5 HF config 迁移；master @ 3780d3f57，MindSpore 2.10 / CANN 9.0.0
+  discovery: 2026-12-21 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 隐状态
+        to: 性能/资源

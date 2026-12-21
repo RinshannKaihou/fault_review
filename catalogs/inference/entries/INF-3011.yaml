@@ -1,0 +1,53 @@
+id: INF-3011
+legacy_ids: []
+slug: triton_kernels_swiglu_clip_nan_suppression
+aliases: []
+title: triton_kernels swiglu clip 抹掉 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: triton
+    component: triton_kernels swiglu
+  behavior: swiglu clip() 用 tl.clamp/tl.minimum 默认 propagate_nan=NONE；输入 NaN 时静默替换为有限 limit，与 swiglu_torch/torch.clamp 传播 NaN 不一致。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: BF16 输入 [nan,1,2,nan]、limit=7：swiglu 返回 [14.0,14.0625]，swiglu_torch 为 [nan,nan]；修复开 PropagateNan.ALL 后与 torch 一致。
+  visibility: 静默错误
+mitigation:
+  detect: 用含 NaN 的 BF16/FP16 输入调用 triton_kernels.swiglu（PrecisionConfig(limit=7)），与 swiglu_torch 对比 NaN 掩码，覆盖两个输入位置的 NaN 与有限值同排。
+  fix: 'PR https://github.com/triton-lang/triton/pull/13345 （open，Fixes #13344；改用 PropagateNan.ALL；未核实合入/发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton/issues/13344
+  kind: github_issue
+- url: https://github.com/triton-lang/triton/pull/13345
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'triton-lang/triton issue #13344（open，2026-12-19 窗口内）与 PR #13345（open）：python/triton_kernels/triton_kernels/swiglu_details/_swiglu.py 的 clip() 用 tl.clamp(x,-limit,limit) 与 tl.minimum(x,limit)，Triton 默认 propagate_nan=PropagateNan.NONE；当 limit 有限且输入含 NaN 时，tl.minimum/tl.clamp 把 NaN 替换成有限边界值，掩盖上游 NaN 激活，而 swiglu_torch 的 torch.clamp 会传播 NaN。最小复现（BF16、x=[nan,1,2,nan]、PrecisionConfig(limit=7.0)）：swiglu 返回 [[14.0,14.0625]]，swiglu_torch 返回 [[nan,nan]]。PR #13345 在两次裁剪都改用 tl.PropagateNan.ALL；新增回归在每对输入分别放 NaN 检查，RTX 5090/WSL2 上修复后返回 NaN，python/triton_kernels/tests/test_swiglu.py 3 tests 通过。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/triton-lang/triton/issues/13344 https://github.com/triton-lang/triton/pull/13345 （issue open；PR open）
+  behavior: 使用 triton_kernels.swiglu 并设置有限 clip limit（如 7.0）时，如果输入激活里有 NaN，kernel 不报错却把 NaN 静默裁剪成有限上限（如 14.0），下游看到的是看似正常的有限激活而不是 NaN；同一输入用 swiglu_torch/torch.clamp 会保留 NaN，只有对比两者 NaN 掩码或上游本应触发 NaN 告警时才能发现。
+  trigger_surface: triton-lang/triton triton_kernels swiglu；PrecisionConfig(limit 有限)；BF16/FP16/FP32 输入含 NaN
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

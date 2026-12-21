@@ -1,0 +1,65 @@
+id: TRN-0975
+legacy_ids: []
+slug: deepspeed_zero3_quantized_ckpt_roundtrip
+aliases: []
+title: ZeRO-3 量化冻结权重 ckpt 往返漂移
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: deepspeed
+    component: ZeRO-3 quantized ckpt
+  behavior: 开启 zero_quantized_nontrainable_weights 后，ZeRO-3 checkpoint 保存-重建-加载往返会改变量化冻结权重：5 次无训练步往返相对 L2 误差约 2.63%，加载后 shard 即漂移。
+effect:
+  objects:
+  - 模型权重
+  detail: CUDA 与 Ascend 均复现；重复 save/rebuild/load 五次无任何 optimizer step，量化冻结权重相对 L2 误差约 2.63%，在首次前向前已在各 rank 本地 shard 出现。
+  visibility: 静默错误
+mitigation:
+  detect: ZeRO-3 冻结权重量化训练中，在 save_checkpoint 前后与 load_checkpoint 后对比各 rank ds_tensor 与 ds_quant_scale snapshot；多轮往返检查相对 L2 是否累积。
+  fix: 待定（#9308 open；现有测试 3.05 quantization steps 容差过宽会掩盖；建议比较往返前后 shard 与 scale）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9308
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0609
+pattern: PAT-TRN-0100
+original:
+  mechanism: 'DeepSpeed issue #9308（open，2026-12-15；CUDA 与 Ascend 均复现）。zero_quantized_nontrainable_weights=True 时，ZeRO-3 对冻结权重做 int8 量化存储。issue 在 tests/unit/v1/zero/test_quantized_nontrainable.py 的 save/load 前后各取 model.w1/w2 的 ds_tensor 与 ds_quant_scale snapshot，连续 save_checkpoint -> 新建 engine -> load_checkpoint 五次，不做任何 optimizer step，量化冻结权重相对 L2 误差约 2.63%，且加载后每个 rank 本地 shard 在第一次 forward 前就已偏离。原测试只比较与初始 fp 权重的 3.05 quantization steps 容差，微小逐次漂移会漏过。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9308
+  behavior: 用 DeepSpeed ZeRO-3 并使用 zero_quantized_nontrainable_weights 量化存储冻结权重时，即使模型、精度和数据并行布局不变，做一次 native checkpoint 保存-重建-加载往返，冻结权重就会发生可见变化：重复五次且完全不做 optimizer step，各 rank 本地 shard 相对 L2 误差累积到约 2.63%，首次前向前即已漂移。训练不报错，loss 可能只是缓慢变差或精度对不上，容易被当成随机噪声；现有测试的 3.05 quantization steps 宽松容差会把这种逐次漂移放过。
+  trigger_surface: DeepSpeed ZeRO-3 + zero_quantized_nontrainable_weights=True + native checkpoint 多次 save/rebuild/load（CUDA/Ascend 均复现）。
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  updates:
+  - date: '2026-12-16'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 权重/检查点
+        to: 量化
+    uncertain:
+    - visibility
+    - behavior

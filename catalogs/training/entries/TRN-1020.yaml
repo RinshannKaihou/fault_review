@@ -1,0 +1,60 @@
+id: TRN-1020
+legacy_ids: []
+slug: opsnn_aclnn_indexfill_multidim_index_dropped
+aliases: []
+title: aclnnIndexFill 多维 index 只处理首维长度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: aclnnIndexFill 多维索引
+  behavior: aclnnIndexFill 只按 index.shape[0] 个元素遍历/填充多维 index，其余维度展开的下标被静默丢弃，输出只有部分位置/行被写。
+effect:
+  objects:
+  - 数值结果
+  detail: 910B2/CANN9.3.0.P253：self fp32[4,8]、dim=0、index int64[2,3]{0,1,2,3,0,1}、value=9，期望 4/4 行填 9，实际只填 2/4 行（16/32 元素错）；两段 rc=0、sync=0。
+  visibility: 静默错误
+mitigation:
+  detect: 给 aclnnIndexFill 传多维 index（如 [2,3]）与同样下标展平的一维 index 对拍，检查填充位置数；断言 index.numel() 个下标全生效。
+  fix: 待定（#13099 open，2026-12-17，单接口自动化 P1 发现；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13099
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13222
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-2935
+original:
+  mechanism: cann/ops-nn 的 aclnnIndexFill（IndexFill 算子）在 Ascend910B2/CANN 9.3.0.P253 上处理多维 index 时，只按第一维长度 index.shape[0] 取下标，index 其余维度里的下标被静默忽略。复现参数：self=fp32[4,8] ND、dim=0、index=int64[2,3] ND {0,1,2,3,0,1}、value=fp32(9)、out=fp32[4,8]；两段接口与同步均返回 0（workspace 16785920），但只有第 0、1 行（前 index.shape[0]=2 个下标）被填成 9.0，第 2、3 行保持原值 1.0，'filled_rows=2/4（expect 4/4）、all9_mismatch=16/32'，与“只处理 index 第一维长度个元素”的模型完全吻合；索引展开应覆盖全部 6 个下标、4 行全填 9。
+  source: https://gitcode.com/cann/ops-nn/issues/13099（open，2026-12-17，单接口自动化 P1）
+  behavior: 在 NPU 上调用 aclnnIndexFill（或用它实现的数据预处理/掩码填充）并传入多维 index 时，算子只处理 index 第一维长度那么多个下标，剩余下标对应的位置不会被填充，输出只有一部分行/元素被更新；接口返回成功无日志。结果是数据标注、mask 或 embedding 初始化缺失一部分位置且难以从返回码发现。
+  trigger_surface: Ascend910B2 + CANN 9.3.0.P253；aclnnIndexFill，index 为 rank>=2 的多维 INT64（如 [2,3]）且 dim 指向被填维；C++ 两段式调用。
+  discovery: 2026-12-18 每日扫描
+  source_kind: gitcode_issue
+  notes:
+  - '2026-12-19 同机制新实例：cann/ops-nn #13222（open，2026-12-18）InplaceIndexFill 原地版多维 index 仅按第 0 维长度填充、其余下标丢失致输出错误；同族另有 #13223 空 selfRef 跳过校验返回成功等 IndexFillTensor 边界用例，补证据不另建条。'
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+  updates:
+  - date: '2026-12-19'
+    fields:
+    - evidence
+    - original.notes

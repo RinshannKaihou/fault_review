@@ -1,0 +1,58 @@
+id: INF-2926
+legacy_ids: []
+slug: cann_tensor_scatter_update_duplicate_race
+aliases: []
+title: TensorScatterUpdate 重复索引并发写竞态且空更新未拷贝
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: tensor_scatter_update
+  behavior: updates_nums>65536 走 ParallelFor，多个 update 指向同一行时并发 memcpy 写同一地址，无去重/同步，结果不定并丢更新；空 updates 在 InitializeOutput 前早退保留旧值。
+effect:
+  objects:
+  - 数值结果
+  detail: Ascend950PR_957c+CANN9.3.0，x={70000}、indices全0、updates={70000}时连续3次y[0]=56939/51464/34674；x={4}、indices=(0,1)、updates=(0)时跳过x→y拷贝，y保持预置-1，均返回成功。
+  visibility: 不可复现
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未附修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-17'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13106
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-nn 的 index/tensor_scatter_update 使用 AICPU 实现（op_kernel_aicpu/tensor_scatter_update_aicpu.cpp）。1）updates_nums>kSplitSize(65536) 时走 ParallelFor 分支按 update_idx 分片并发，每个 worker 直接对 output_data+row_pos*inner_shape_nums 执行 memcpy_s（L98-100,197-224），不检测/去重指向同一 row_pos 的 indices；x={70000}、indices(70000,1) 全 0、updates={70000} 时返回 KERNEL_STATUS_OK，但连续 3 次 y[0] 分别为 56939/51464/34674，结果不确定并丢更新；README 未禁止重复索引。2）indices 形状 (0,1)、updates (0) 时函数在 IndicesCompute/InitializeOutput 之前早退（L371-373），跳过 x→y 拷贝，x={4} 时 y 保持预置 -1。官方 UT/ASAN 13/13 PASS，自定义边界用例检出；无 UB/workspace 越界。
+  source: https://gitcode.com/cann/ops-nn/issues/13106
+  behavior: 在 Ascend 950PR（CANN 9.3.0）上使用 tensor_scatter_update：当 indices 含大量重复目标且 updates 数量超过 65536（如 70000 个全指向行 0）时，算子返回成功，但同一输入多次运行输出不同（y[0] 在 34674~56939 间变化），部分更新丢失；当 indices/updates 为空而 x 非空时，输出保持预置的旧值/未初始化内容而不是 x 的拷贝。调用方看到成功返回却拿到不确定或被污染的结果。
+  trigger_surface: Ascend950PR_957c（dav_3510，56 AIV），CANN 9.3.0，tensor_scatter_update AICPU，重复索引/空更新
+  discovery: 2026-12-17 每日扫描
+  notes:
+  - '2026-12-18 回访：来源 issue #13106 closed（2026-12-18T01:42Z）；未见修复 PR。'
+migration:
+  method: scan
+  scanned: '2026-12-17'
+  audit:
+    round: daily-audit-2026-12-18
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+  updates:
+  - date: '2026-12-18'
+    fields:
+    - original.notes

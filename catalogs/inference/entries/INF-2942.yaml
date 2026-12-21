@@ -1,0 +1,55 @@
+id: INF-2942
+legacy_ids: []
+slug: op_plugin_mul_scalar_overlap_silent
+aliases: []
+title: mul_.Scalar 内部重叠未校验静默写两次
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: torch_npu
+    component: mul_.Scalar opapi
+  behavior: op-api mul_(Tensor,Scalar) 未调用 assert_no_internal_overlap，stride-0 expand 写目标逐项重复写而不报错。
+effect:
+  objects:
+  - 数值结果
+  detail: A2 910B2 + torch_npu 2.14.0/CANN 9.2.1：_foreach_mul_.Scalar([base, base.expand(2,7,19)],2.0) 返回成功，base[0,0] 变 4.0；CPU/CUDA 抛内部重叠错误。
+  visibility: 静默错误
+mitigation:
+  detect: 把 base 与其 expand 视图同时传入 _foreach_mul_.Scalar 或直接 base.expand(...).mul_(2.0)，对照 CPU 是否抛内部重叠错误并检查 base 值是否翻倍。
+  fix: PR https://gitcode.com/Ascend/op-plugin/merge_requests/6636 （merged，2026-12-18；发布未核实）在 op_api::mul_(Tensor&,const Scalar&) 增加 at::assert_no_internal_overlap
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/op-plugin/issues/920
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/op-plugin/merge_requests/6636
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: TRN-1059
+original:
+  mechanism: 'Ascend/op-plugin 问题 #920（A2 910B2，PyTorch 2.14.0+cpu、torch_npu 2.14.0，CANN 9.2.1）：_foreach_mul_.Scalar 传入 base 及其 expanded 视图时，foreach 快路径因 expanded 张量不满足 non_overlapping_and_dense 退回 slow path，逐项调用 t.mul_(scalar)。torch_npu op_api::mul_(Tensor&, const Scalar&)（MulKernelNpuOpApi.cpp）直接调用 DO_COMPATIBILITY(aclnnInplaceMuls) 与 EXEC_NPU_CMD(aclnnInplaceMuls)，未执行内部重叠检查；同文件 mul_.Tensor 重载会调用 check_memory，CPU/CUDA 的 mul_out 也经 TensorIterator compute_mem_overlaps 拒绝 stride-0 写目标。因此 base.expand(2,7,19).mul_(2.0) 在 NPU 返回成功且共享底层数据被乘两次，base[0,0]=1 变 4.0。修复 PR !6636 在 op_api::mul_ 标量重载补 at::assert_no_internal_overlap。'
+  source: https://gitcode.com/Ascend/op-plugin/issues/920 （closed，2026-12-18）；修复 PR https://gitcode.com/Ascend/op-plugin/merge_requests/6636 （merged，2026-12-18，发布未核实）
+  behavior: 在 Ascend 910B2 上对张量与它们的 expand 视图同时做原地标量乘法（如 _foreach_mul_.Scalar([base, base.expand(2,7,19)], 2.0)，或直接 base.expand(2,7,19).mul_(2.0)）：调用不报错、返回成功，但同一块内存被乘了两次，base 从 1.0 变成 4.0；同样的写法在 CPU/CUDA 会抛内部重叠错误。常规非重叠张量完全正常。
+  trigger_surface: Ascend 910B2 + CANN 9.2.1 + torch_npu 2.14.0；mul_.Scalar / _foreach_mul_.Scalar（含 ScalarList）写目标为 stride-0 expanded 视图；mul_.Tensor 重载不触发
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  updates:
+  - date: '2026-12-19'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

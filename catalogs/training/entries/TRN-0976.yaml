@@ -1,0 +1,58 @@
+id: TRN-0976
+legacy_ids: []
+slug: megatron_optimizer_offload_restore_cuda_graph
+aliases: []
+title: Megatron 优化器 offload 破坏 CUDA graph
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 重计算/卸载
+    stack: megatron-lm
+    component: OptimizerCudaGraphWrapper
+  behavior: offload_to_cpu/restore_from_cpu 重分配参数与优化器状态地址，OptimizerCudaGraphWrapper 捕获图仍重放旧地址，可致 CUDA Graph UAF 与权重静默污染。
+effect:
+  objects:
+  - 模型权重
+  - 优化器状态
+  detail: '启用 --optimizer-cuda-graph 与 --rl-offload-optimizer-during-inference 时，offload/restore 后捕获图仍指向旧地址，可能无报错污染权重或 UAF；PR #10484 未覆盖该路径。'
+  visibility: 静默错误
+mitigation:
+  detect: 开启 optimizer cuda graph + RL offload 后，对比 restore 前后张量 data_ptr 与关闭 graph 的权重轨迹，检查图指针是否重置。
+  fix: '待定（#10679 open；作者称 open PR #10484 不处理该路径，未核实修复）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/Megatron-LM/issues/10679
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'NVIDIA/Megatron-LM issue #10679（open，2026-12-15，main fd8330e；--optimizer-cuda-graph + --rl-offload-optimizer-during-inference）。MegatronOptimizer.offload_to_cpu()/restore_from_cpu()（optimizer.py:795-832，RL rollout 切换在 rl_utils.py 调用）遍历 param_groups 与 optimizer.state，把每个 tensor 的 .data 换成新分配的 CPU/GPU copy，地址全部变化。OptimizerCudaGraphWrapper 在 warmup 时已捕获 optimizer.step() 的 CUDA Graph，重放仍引用旧地址的 fp32_from_float16_groups/shard 与状态缓冲，导致 use-after-free 或写到已释放/被复用的显存。issue 还说明即使合入 open PR #10484（处理 precision-aware DDP view aliasing 与 live FP32 params），该 wrapper 也未 reset/handle，问题依旧。'
+  source: 'NVIDIA/Megatron-LM issue #10679（open，2026-12-15，含源码定位与影响分析）https://github.com/NVIDIA/Megatron-LM/issues/10679'
+  behavior: 在 RL 训练用 Megatron 的 optimizer CUDA graph，并在 rollout 阶段开启 --rl-offload-optimizer-during-inference 时，优化器 offload 到 CPU 再 restore 会把参数和优化器状态搬到新的显存地址，但之前捕获的 CUDA graph 仍按旧地址重放：训练不报错，权重或状态可能被静默写坏（issue 标题称 silent CUDA Graph UAF & weight poisoning），或出现难以定位的非法访存；关闭 optimizer cuda graph 或避免 RL offload 可规避。
+  trigger_surface: Megatron-LM --optimizer-cuda-graph + --rl-offload-optimizer-during-inference；RL rollout 切换调用 offload_to_cpu()/restore_from_cpu()；main fd8330e。
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 优化器状态
+        to: 模型权重
+    uncertain:
+    - subsystem

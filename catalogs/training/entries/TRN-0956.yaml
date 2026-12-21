@@ -1,0 +1,55 @@
+id: TRN-0956
+legacy_ids: []
+slug: torch_npu_rotary_mul_backward_shared_cos_sin_grad
+aliases: []
+title: RoPE 反向共享系数梯度错误
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: torch_npu
+    component: npu_rotary_mul_backward
+  behavior: 直接调用npu_rotary_mul_backward时，旧实现按cos/sin的requires_grad标志决定是否把原始输入传给反向内核，并按x的FP16分配两路系数梯度，而非cos/sin的FP32。
+effect:
+  objects:
+  - 梯度
+  detail: x fp16 (2,5,3,128)、cos/sin fp32 (1,5,1,128) 共享，dx 正确但 dc/ds 为 fp16 且与解析值不符；自动求导只请求输入梯度时才可省略系数梯度，显式调用必须返回完整三路梯度。
+  visibility: 静默错误
+mitigation:
+  detect: 直接调用 npu_rotary_mul_backward 与解析参考比较 dx/dc/ds 的 dtype 与值（两批三头共享 cos/sin）。
+  fix: 待定（issue open，2026-12-14；未见 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-15'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/6873
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: Ascend/pytorch 的 torch_npu.npu_rotary_mul_backward 在 Ascend910B2 / CANN 9.2.0 / torch_npu 2.15.0（源码构建 f81558a06701、op-plugin 99a3a6243207）下直接调用时，旧实现用 cos/sin 的 requires_grad 标志决定是否把原始输入传给反向内核，并按输入 x 的 FP16 dtype 分配两路系数梯度，而不是按 cos/sin 的 FP32 类型。最小复现：x=full((2,5,3,128),2.0,fp16)、cos=full((1,5,1,128),0.5,fp32)、sin=0.25（两批三头共享、均不 requires_grad），调用 npu_rotary_mul_backward(ones_like(x),x,cos,sin)。dx 与解析参考一致，但 dc/ds 返回 fp16 且数值不符（期望 dc=12、ds 前半 -12/后半 12）。定位提示：自动求导若明确只请求输入梯度才可省系数梯度；直接调用应返回三路完整梯度并保持各自输入类型。
+  source: 'Ascend/pytorch issue #6873（open，2026-12-14，含最小复现与解析期望值）https://gitcode.com/Ascend/pytorch/issues/6873'
+  behavior: 直接调用 torch_npu.npu_rotary_mul_backward（例如自定义注意力/融合算子反向、两批三头共享同一组 cos/sin）时，输入梯度 dx 正常，但 cos/sin 两路系数梯度被返回成 FP16 且数值错误（共享系数的累加值不对、dtype 也不符）；训练若显式调用该反向接口并需要共享系数梯度，会拿到静默错梯度，不报错。
+  trigger_surface: Ascend/pytorch torch_npu 2.15.0 源码构建 f81558a06701 + op-plugin 99a3a6243207；Ascend910B2 / CANN 9.2.0；直接调用 npu_rotary_mul_backward，x FP16、cos/sin FP32 且共享、未开 requires_grad。
+  discovery: 2026-12-15 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-15'
+  audit:
+    round: daily-audit-2026-12-16
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    uncertain:
+    - subsystem

@@ -1,0 +1,55 @@
+id: INF-3009
+legacy_ids: []
+slug: transformers_deepgemm_ue8m0_coercion
+aliases: []
+title: transformers DeepGEMM UE8M0 scale 错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: transformers
+    component: DeepGEMM 量化 scale
+  behavior: SM90 前就把 UE8M0 块 scale 沿 dim=-2 展开致 DeepGEMM 报错；SM100 用 expected_mn//sf.size(-2) 推 gran_mn，N%128!=0 时块边界错位。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  detail: SM90 块状 UE8M0 权重直接 RuntimeError sf.size(-2)==ceil_div（不在 fallback 捕获列表）；SM100 N=576 得 575 行，N=192 时第 96..127 行错用 block1 scale。
+  visibility: 静默错误
+mitigation:
+  detect: 对 N 为 128 倍数与非倍数的 UE8M0 权重在 SM90/SM100 调 _coerce_sf_for_kernel 与 deepgemm 线性层，检查 scale 形状/行对应关系与输出是否与参考一致。
+  fix: PR https://github.com/huggingface/transformers/pull/52265 （open；仅 SM100 展开并修正 gran_mn；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/pull/52265
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'huggingface/transformers PR #52265（open，2026-12-19 窗口内）：src/transformers/integrations/deepgemm.py 的 _coerce_sf_for_kernel 处理块量化 torch.float8_e8m0fnu 权重 scale 时有两个缺陷。① 它在检查 if is_sm100 之前就把 (ceil(N/128), ceil(K/128)) 的 UE8M0 scale 沿 dim=-2 展开；SM90（Hopper）的 DeepGEMM 期望未展开的 float32 块 scale（layout.hpp sm90_sfb_check），导致 deepgemm_fp8_fp4_linear 抛 RuntimeError: sf.size(-2) == ceil_div(mn, gran_mn)，而 finegrained_fp8.py 的 fp8_linear 只捕获 ImportError/NotImplementedError/ValueError，不会回退 Triton。② 在 SM100 展开为逐行时 gran_mn = expected_mn // sf.size(-2) 在 N%128!=0 时算错块大小：N=576（sf.size(-2)=5）得 gran_mn=115、返回 575 行而非 576；N=192（2 个块）得 gran_mn=96，返回 (192,1) 且第 96..127 行静默使用 block 1 的 scale 而不是 block 0。修复将 UE8M0 的 dim=-2 展开限制在 is_sm100 分支，SM90 直接 upcast 块状 scale 为连续 float32，并修正 gran_mn 计算与测试。'
+  source: 2026-12-19 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-12）。https://github.com/huggingface/transformers/pull/52265 （open；SM90 gov fault / SM100 静默错块）
+  behavior: 在 transformers 中加载块量化 UE8M0 权重的 DeepGEMM 模型：SM90 上直接报尺寸错误且不回退；SM100 上当 N 不是 128 的倍数（如 576、192）时模型能跑但权重 scale 分块错位，部分输出行用了相邻 block 的 scale，输出数值静默偏移；N 对齐 128 的常规形状看不出问题。
+  trigger_surface: transformers integrations/deepgemm.py；SM90 块状 float8_e8m0fnu scale；SM100 N%128!=0（如 N=192/576）
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 模型权重
+        to: 数值结果

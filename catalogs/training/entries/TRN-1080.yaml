@@ -1,0 +1,56 @@
+id: TRN-1080
+legacy_ids: []
+slug: opsmath_non_finite_check_autosync_off_hazards
+aliases: []
+title: NonFiniteCheck 手动同步缺屏障
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: NonFiniteCheck kernel
+  behavior: CMake 对 dav_3510/9201/9202 关 AUTO_SYNC：FP32/FP16/BF16 缺 S→V 同步，BF16 缺 PIPE_V 屏障；block0 初始化 foundFlagGM 后缺 MTE3 同步。
+effect:
+  objects:
+  - 数值结果
+  - 训练信号
+  detail: 910B3 上以 --cce-auto-sync=off 编译跑 racecheck，FP32/FP16/BF16 均复现 S→V WAR、BF16 V→V RAW 及 block0 初始化同步缺陷；无端到端错值实测。
+  visibility: 静默错误
+mitigation:
+  detect: 用同一最小驱动在 Ascend 910B3 跑 racecheck 复现三类告警；补齐 HardEvent::S_V、PipeBarrier<PIPE_V> 与 MTE3 等待后再跑并做 synccheck。
+  fix: 待定（issue 给出 L211/L222 补 S_V、BF16 Cast→ReduceMax 补 PIPE_V、block0 Init 补 MTE3_V/MTE3_S 的修复方向；未见修复 PR/MR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-21'
+remarks: 与 ops-nn ForeachNonFiniteCheckAndUnscale 同属 NonFiniteCheck 族在 AUTO_SYNC=false 下手动同步缺失（不同仓库：ops-math vs ops-nn）。
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6382
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-1074
+pattern: PAT-TRN-0106
+original:
+  mechanism: 'cann/ops-math #6382（open，2026-12-20，master 6f62196）：math/non_finite_check/CMakeLists.txt 对 dav_3510 / dav_9201 / dav_9202 显式配置 AUTO_SYNC false。在 Ascend 910B3 上用 bisheng --cce-auto-sync=off --cce-enable-sanitizer -gline-tables-only 编译并跑 mssanitizer --tool=racecheck，non_finite_check_n_d.h 存在三处同步缺陷：1）L211 T2 maxValue=workLocal.GetValue(0)（PIPE_S 读 tempValBuf）后直接 L218 ReduceMin<T2>(workLocal,...)（PIPE_V 覆写同一 tempValBuf），L222 minValue=workLocal.GetValue(0) 后下一 tile L207 ReduceMax<T2>(workLocal,...) 复用同一 TBuf，均缺 HardEvent::S_V；2）BF16 路径 L193 Cast(copyInLTFloat, copyInLT) 经 TQue<VECIN> 传给 L207 ReduceMax，VECIN 只插 MTE2→V 不插 PipeBarrier<PIPE_V>，形成 V→V RAW；3）blockIdx==0 初始化 foundFlagGM 时 L111 DataCopyPad(foundFlagGM, dupLT, ...) 后直接 L113 SyncAll() 与 L207 ReduceMax 复用 tempValBuf，缺 MTE3_V/MTE3_S 等待。'
+  source: https://gitcode.com/cann/ops-math/issues/6382
+  behavior: NPU 训练调用 math/non_finite_check（NonFiniteCheck）做非有限值检查时，核以手动同步模式编译，标量读取与向量归约之间、BF16 Cast 与 ReduceMax 之间以及 block0 初始化 foundFlagGM 与后续 SyncAll 之间都缺少同步。训练进程不报错，racecheck 可稳定抓到 S→V WAR、V→V RAW 与初始化竞态；竞态命中时 found flag 可能写错或读到旧值，让训练的非有限检测/控制流做出错误判断，issue 未给端到端数值实测。
+  trigger_surface: cann/ops-math master 6f62196 的 math/non_finite_check；Ascend 910B3（dav-2201），dav_3510/9201/9202 配置 AUTO_SYNC=false，FP32/FP16/BF16
+  discovery: 2026-12-21 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  updates:
+  - date: '2026-12-21'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

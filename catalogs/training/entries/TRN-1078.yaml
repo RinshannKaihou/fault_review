@@ -1,0 +1,51 @@
+id: TRN-1078
+legacy_ids: []
+slug: opsnn_kl_div_loss_grad_tque_depth_barriers
+aliases: []
+title: kl_div_loss_grad 队列深度错配与缺屏障
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: kl_div_loss_grad kernel
+  behavior: inQueGrad/inQueTarget/outQueY 模板深度 1 而 InitBuffer 按 2 初始化；Compute 与四类策略缺 PIPE_V 屏障，偏移用 uint32 截断。
+effect:
+  objects:
+  - 梯度
+  - 数值结果
+  detail: Ascend 910B/CANN 9.x 源码审计：多 tile/双缓冲、FP32/FP16/BF16 四策略或元素数超 UINT32_MAX 时，调用可正常返回不报错，反向梯度可能出现 RAW 竞争/偏移错位导致的静默梯度错误；未给板上实测偏差。
+  visibility: 静默错误
+mitigation:
+  detect: 将 TQue 深度与 InitBuffer 对齐后跑 4 个 reduction 策略的多 tile golden 对照，并覆盖大元素数 >UINT32_MAX 的偏移；mssanitizer racecheck 检查 PIPE_V 冒险。
+  fix: 待定（issue 给出队列深度改 2、补 PipeBarrier<PIPE_V>()、globalBufferIndex 与 offset 改 uint64_t 并加 multi-tile golden UT；未见修复 PR/MR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13345
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn #13345（open，2026-12-20，master 8ead13e）：experimental/loss/kl_div_loss_grad/op_kernel/kl_div_loss_grad.h。1）L50/L55/L59 的 inQueGrad、inQueTarget、outQueY 声明为 TQue<...,1>，而 L136-137 Init() 用 pipe->InitBuffer(...,2,tileDataNum*sizeof(T)) 按 2 深度初始化，与 host tiling 的双缓冲 ubTileNum（12/8/6/4）不匹配，违反 TQue 深度契约。2）L105-115 与 L156-205 的 Compute()（Cast→policy.compute→Cast）及四个 compute policy（Mul→Muls、Exp→Mul→Muls、Muls→Muls、Exp→Muls→Muls）连续依赖向量指令之间均没有 AscendC::PipeBarrier<PIPE_V>()，在 Ascend NPU 向量流水上形成 RAW hazard。3）L34/L39/L87/L128：Process() 用 uint64_t offset 迭代，但 CopyIn/CopyOut 接收 uint32_t offset，Init() 的 globalBufferIndex 也是 uint32_t，超过 UINT32_MAX 的元素偏移被静默截断。issue 给出修复方向但无真机复现数值。'
+  source: https://gitcode.com/cann/ops-nn/issues/13345
+  behavior: NPU 训练或验证调用 experimental/loss/kl_div_loss_grad 时，kernel 的双缓冲队列声明深度为 1 却按 2 初始化，且向量计算链与四种 reduction 策略之间没有 PIPE_V 屏障，还可能在大张量下把 64 位偏移截断成 32 位。训练进程正常返回、不报错，但反向梯度在多 tile、FP16/BF16 或超 4GiB 偏移输入下可能出现 RAW 竞争/偏移错位导致的静默梯度错误；issue 为源码审计，未给板上实测偏差。
+  trigger_surface: cann/ops-nn master 8ead13e 的 experimental/loss/kl_div_loss_grad；Ascend 910B / CANN 9.x，多 tile/双缓冲、FP32/FP16/BF16 与四种 reduction、或元素数超 UINT32_MAX
+  discovery: 2026-12-21 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

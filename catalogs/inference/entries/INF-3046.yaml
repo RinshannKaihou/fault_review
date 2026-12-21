@@ -1,0 +1,54 @@
+id: INF-3046
+legacy_ids: []
+slug: sglang_engram_history_stale_decode_wrong_hash
+aliases: []
+title: 混合步转 extend 读取陈旧 Engram 历史
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 调度/服务
+    stack: sglang
+    component: ScheduleBatch
+  behavior: DP attention+breakable prefill CUDA graph，调度器备好Engram输入后prepare_mlp_sync_batch可能晚转解码为one-token extend，EngramHasher按行读旧表
+effect:
+  objects:
+  - 输入编码
+  - 隐状态
+  - 输出内容
+  detail: SGLang 4×H200 服务 DeepSeek-V4.1 Flash TP=EP=DP=4 时，混合步 12/6/6/0 不均匀批次会使某 rank 6 个 decode 请求读到两行旧 history，读越界或写回错误前驱，影响下一步 decode 输出且无报错。
+  visibility: 静默错误
+mitigation:
+  detect: DP attention + breakable prefill CUDA graph 下构造不均匀混合 prefill/decode 批次（12/6/6/0），检查 ScheduleBatch.engram_history 行数与 EngramHasher 读取/写回的前驱 token，对比正确 request-slot 查找。
+  fix: PR https://github.com/sgl-project/sglang/pull/59946 （open，prepare_for_decode 清空 engram_history；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/59946
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sglang PR #59946（open，2026-12-20）：在 DP attention + breakable prefill CUDA graph 下，一个 rank 可能正在 decode 而另一个 rank 仍在 prefill；混合步中 ForwardBatch.prepare_mlp_sync_batch() 可能在调度器已准备 Engram 输入之后，把每个本地 decode 请求转成一个 one-token extend。ScheduleBatch.engram_history 按某次 extend 的行顺序存 predecessor tokens；普通 decode 按 request slot 查 live history，所以 stale 表通常不会被使用，但晚转 extend 后 EngramHasher 又按行读取该表。报告者用 4×H200 服务 DeepSeek-V4.1 Flash、TP=EP=DP=4、普通 decode、无 LoRA/投机，预热各 rank 前缀后发 12/6/6/0 不均匀批次：一个 rank 有 6 个 decode 请求却仍持有更早 prefill 留下的两行 history 表。批次增长时会读越界；即使 batch size 相同，请求重排或历史前进也会产生错误 hash，并把错误 predecessor 写回 live slot，影响下一步 decode。PR 在 ScheduleBatch.prepare_for_decode() 与其他 prefill-only 字段一起清空 self.engram_history，使晚转 one-token extend 走已有 request-slot 查找，持久 history 保留。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/sgl-project/sglang/pull/59946 （open）
+  behavior: 在 SGLang 上用 DP attention + breakable prefill CUDA graph 服务 DeepSeek-V4.1 Flash 等模型，混合 prefill/decode 步里出现不均匀批次（如各 rank 12/6/6/0 请求）时，某些 decode 请求会读到前一次 prefill 留下的 stale Engram history：行数不足时读越界，行数够时 hash 和前驱写回错误，导致下一步 decode 的输入编码/输出静默错误；服务不报错，只有对比各 rank 输出或检查 history 表才能发现。
+  trigger_surface: SGLang；DP attention；breakable prefill CUDA graph；ForwardBatch.prepare_mlp_sync_batch 晚转 one-token extend；不均匀混合 prefill/decode 批次（如 4×H200 DeepSeek-V4.1 Flash TP=EP=DP=4）
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-21
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

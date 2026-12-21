@@ -1,0 +1,51 @@
+id: INF-2962
+legacy_ids: []
+slug: ops_transformer_kv_rms_norm_rope_cache_pa_broadcast_nonfinite
+aliases: []
+title: KvRmsNormRopeCache PA cos/sin 广播读坏缓存
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: KvRmsNormRopeCache PA 分发
+  behavior: CheckCosSinValid 置 cosSinNeedBrc_=1 后 host 5001/3001 分发未检查；PA kernel 连续搬入 cos/sin 未处理 S=1 广播，读到缓冲外数据。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: Ascend 910B：非量化 PA cos/sin=[B,1,1,Dk]、isOutputKv=true 时 k_cache/k_rope 各 448/512 非有限（isOutputKv=false 0/512）；B=161 时 30912/41216 非有限；有限基线 48 次正常。
+  visibility: 数值异常
+mitigation:
+  detect: 在 cos/sin 设备缓冲后填充 0x7C（FP16 NaN）守卫，按文档允许的 [B,1,1,Dk] 广播 shape 调 aclnnKvRmsNormRopeCache，统计 k_cache/k_rope 非有限元素。
+  fix: 待定（issue open，源码建议在 5001/3001 路径处理 cosSinNeedBrc_ 或拒绝广播）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-18'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10110
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer posembedding/kv_rms_norm_rope_cache 的 aclnnKvRmsNormRopeCache 在 Ascend 910B（Atlas A2）上：op_host/kv_rms_norm_rope_cache_base_tiling.cpp:143-169 的 CheckCosSinValid 在 cosSeq==1!=seqLen 时置位 cosSinNeedBrc_=1（:160-161），但 host 分发路径 A（tilingKey=5001，op_host/kv_rms_norm_rope_cache_ds_tiling.cpp:422-426 仅判 outputKv && cacheMode==PA 即发 5001）与路径 B（tilingKey=3001）都未检查该标记；对应 op_kernel/kv_rms_norm_rope_cache_b16_pa.h 按 freqGlobalMemoryOffset 连续搬入 cos/sin，未处理 S=1 广播。直接在 cos/sin 缓冲后填 0x7C（FP16 NaN）守卫的受控实验：cos/sin=[1,1,1,64]、isOutputKv=true、cacheMode=PA 时 k_cache 有效区 448/512（87.5%）、k_rope 448/512 非有限，而 isOutputKv=false 对照 0/512、cos/sin=[1,1,8,64] 对照两路 0/1024；B=161 组 30912/41216（75.00%）非有限。普通有限输入基线 48 次直接调用无非有限值。
+  source: https://gitcode.com/cann/ops-transformer/issues/10110 （open，2026-12-18）
+  behavior: 在 Ascend 910B（A2）上用非量化 PA 模式调用 aclnnKvRmsNormRopeCache，当 cos/sin 按文档允许的 [B,1,1,Dk] 沿序列维 S=1 广播（尤其 isOutputKv=true）时：接口返回成功，但 k_cache 有效区大面积出现 NaN/Inf（守卫实验中 448/512 与 30912/41216），可选的 k_rope 输出也非有限，随后注意力直接读坏 KV；把 cos/sin 展开成 [B,1,S,Dk] 或用普通有限输入基线则正常。
+  trigger_surface: Ascend 910B/A2（Atlas A2）；CANN 版本未记；aclnnKvRmsNormRopeCache；非量化 PA 模式；cos/sin 的 S 维为 1（广播 shape [B,1,1,Dk]）
+  discovery: 2026-12-18 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-18'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

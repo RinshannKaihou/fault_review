@@ -1,0 +1,48 @@
+id: INF-2892
+legacy_ids: []
+slug: transformers_minimax_cache_get_seq_length_zero
+aliases: []
+title: MiniMaxCache 恒返 0 致续写 logits 错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: transformers
+    component: MiniMaxCache
+  behavior: 真实 MiniMax 层型层0为 linear、末层 full；MiniMaxCache 未覆写 get_seq_length，layer0 空时恒返 0，past_seen_tokens 重置、mask 尺寸错。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: 真实层型下 get_seq_length 永 0：SDPA 中 position/mask 错，tiny logits 差 1.38e-2；eager 报 tensor 12 vs 4；batch_repeat_interleave/select 也 IndexError。
+  visibility: 静默错误
+mitigation:
+  detect: 用 MiniMax-Text-01 的真实层型（layer0 linear_attention、末层 full_attention）构造 tiny 模型，测 cache.get_seq_length()、chunked prefill 的 logits 与整段前向，以及 batch_repeat_interleave/batch_select_indices；同时测 SDPA 与 eager。
+  fix: 待定（#52146 closed，2026-12-16；修复 PR/发布未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/issues/52146
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'huggingface/transformers issue 52146（closed，2026-12-16；transformers 5.27.1，torch 2.15.0+cpu）：生产 checkpoint MiniMaxAI/MiniMax-Text-01 的 attn_type_list 以 7 个 linear_attention 后接 1 个 full_attention 重复（层0为 linear_attention，末层为 full_attention），但 MiniMaxConfig() 默认交替 full/linear，CI 用默认模型掩盖两个 MiniMaxCache（modeling_minimax.py:73-112）缺陷。(1) MiniMaxCache 继承 DynamicCache.get_seq_length(layer_idx=0) 未覆写；层0为 linear_attention 时 self.layers[0] 为空，cache.get_seq_length() 在预填充后恒返 0；modeling_minimax.py:663 的 past_seen_tokens 被重置为 0，position_ids 从 0 开始并构造错误尺寸 causal mask；SDPA 下 tiny 权重 logits 差 1.38e-2，eager 下报 RuntimeError: The size of tensor a (12) must match the size of tensor b (4)。(2) batch_repeat_interleave 和 batch_select_indices 在 modeling_minimax.py:100,107 循环 `if self.linear_cache[layer_idx] != []`，当末层为 full_attention 时崩溃 IndexError。'
+  source: GitHub huggingface/transformers issue https://github.com/huggingface/transformers/issues/52146 （closed，2026-12-16，含真实层型与复现数据）
+  behavior: 在用 transformers 跑 MiniMax-Text-01 这类首层是 linear_attention、末层是 full_attention 的混合模型时，MiniMaxCache 的 get_seq_length() 永远返回 0，导致预填充后位置编号和因果掩码按长度 0 重新构造：SDPA 下续写 logits 与一次性前向静默偏差（tiny 权重已 1.38e-2），eager 下直接报张量尺寸 12 与 4 不匹配；批量重复/选择缓存索引还会 IndexError。
+  trigger_surface: transformers 5.27.1 MiniMax-Text-01/MiniMaxCache 真实层型（首层 linear_attention、末层 full_attention）+ KV cache 续写或 chunked prefill；默认交替层型不触发
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

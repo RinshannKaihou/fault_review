@@ -1,0 +1,61 @@
+id: TRN-0997
+legacy_ids: []
+slug: verl_bf16_nonfused_logprobs
+aliases: []
+title: verl 非融合 bf16 logprob 停在 bf16
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: verl
+    component: logprobs_from_logits_v2
+  behavior: flash-attn CE与Ascend kernel均未启用而走logprobs_from_logits_v2时，temperature=1的bf16分支仍直接对bf16行调用F.log_softmax并返回bf16 logprob。
+effect:
+  objects:
+  - 输出分布
+  - 训练信号
+  detail: Qwen2.5-0.5B 4 prompt×160 token：640 token 全部偏离 fp32，mean |d| 1.68e-3、max 3.55e-2；batch_invariant=True 走 chunk fp32 则 0 差异。
+  visibility: 静默错误
+mitigation:
+  detect: 设 VERL_DISABLE_FLASH_ATTN_CE=1，比较 logprobs_from_logits 输出 dtype 与 fp32 log_softmax 参考；对比 batch_invariant=True。
+  fix: 待定（#9278 open，2026-12-15；建议 bf16 时给 F.log_softmax 传 dtype=torch.float32）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/9278
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0451
+pattern: PAT-TRN-0054
+original:
+  mechanism: 'verl issue #9278（open，2026-12-15，main 91b5caeb；CPU 复现 + H100 对照）。actor 用 FSDP 且 full_determinism=True 时 enable_full_determinism 默认设置 VERL_DISABLE_FLASH_ATTN_CE=1；当 flash-attn CE 与 Ascend kernel 都未启用时，logprobs_from_logits 走 logprobs_from_logits_v2（torch_functional.py），其 bf16 分支在 temperature=1 仍对 bf16 行直接调用 F.log_softmax 并返回 bf16 log-probs。实测 Qwen2.5-0.5B-Instruct 4 个 GSM8K prompt 各 160 token：640 个 token 全部与 fp32 参考有差，mean |d| 1.68e-3、max 3.55e-2；batch_invariant=True 的 chunked fp32 路径 0 差异。issue 说明这与 #8376/#8377 的 confident-label 舍入是不同点，建议 bf16 时给 F.log_softmax 传 dtype=torch.float32。'
+  source: https://github.com/verl-project/verl/issues/9278
+  behavior: 在 verl RL 训练中开 full_determinism（或手动 VERL_DISABLE_FLASH_ATTN_CE=1）且 temperature=1 时，actor 侧重算的 logprob 不会升到 fp32，而是直接在 bf16 上做 log_softmax 并返回 bf16：Qwen2.5-0.5B 实测 640 个 token 全部与 fp32 参考有偏差，平均 1.68e-3、最大 3.55e-2 nat。旧策略与当前策略都受影响但偏差不一致，IS ratio 和 KL 会带静默噪声；设 batch_invariant=True 可恢复 fp32 一致。
+  trigger_surface: verl FSDP actor + full_determinism=True（或 VERL_DISABLE_FLASH_ATTN_CE=1）+ temperature=1 且未启用 flash-attn CE/Ascend CE；verl main 91b5caeb。
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  updates:
+  - date: '2026-12-16'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

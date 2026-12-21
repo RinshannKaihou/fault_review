@@ -1,0 +1,50 @@
+id: INF-2990
+legacy_ids: []
+slug: vllm_ascend_triton_rms_kernel_fp16_variance_overflow
+aliases: []
+title: vllm-ascend Triton RMSNorm FP16 方差溢出输出归零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: triton_rms_kernel
+  behavior: triton_rms_kernel 以输入 dtype 计算 tl.sum(x*x,axis=-1)，未上转 FP32；FP16 下 DIM=4096、x=5 时平方和 102400>65504 溢出 +inf，rsqrt→0。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: FP16 DIM=4096 x=5.0：buggy_sum=+inf、输出整行 0.0（期望 ~1.0）；BF16 下 7-bit 尾数同维归约积累误差大；issue 为 IEEE-754 源分析，未在 NPU 运行。
+  visibility: 静默错误
+mitigation:
+  detect: 用 fp16/bf16 DIM=4096、|x|≥4.1 的隐藏态跑 triton_rms_kernel 与 FP32 参考逐行对比，检查输出是否为 0 及方差是否溢出。
+  fix: 'PR https://github.com/vllm-project/vllm-ascend/pull/27165 （open，Fixes #27163；上转 FP32 并补 masked load 0；未核实合入/发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/27163
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27165
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #27163（open，2026-12-19 窗口内）与 PR #27165（open）：vllm_ascend/ops/triton/rms_norm.py 的 triton_rms_kernel 以输入 dtype（fp16/bf16，_rms_row_block_size 显式支持）加载 x，并直接计算 variance = tl.sum(x*x, axis=-1)/DIM，未上转 tl.float32。对标准 LLM fp16 hidden state（如 DIM=4096、典型激活幅度 |x|>=4.1，取 x=5.0）：x*x=25，4096 项和为 102400>FP16 max 65504，溢出 +inf；variance=+inf，tl.rsqrt(+inf+eps)=0，output=x*0=0，整行静默归零（期望约 1.0）。BF16 下 7-bit 尾数直接累加 4096 项同样有严重精度损失。报告给出最小复现（4×4096 fp16 全 5.0，triton_rms_kernel 调用后 out 全 0），并注明验证方式为源分析与 IEEE-754 算术核对（NVIDIA V100/CUDA 12.6），未在 Ascend NPU 运行。PR #27165 把 masked tl.load 的 other 设为 0.0，并将方差与 rsqrt 计算上转 FP32 后写回 x.dtype。'
+  source: 2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://github.com/vllm-project/vllm-ascend/issues/27163 https://github.com/vllm-project/vllm-ascend/pull/27165 （open；issue 为源分析，NPU 未运行）
+  behavior: 在 vllm-ascend 上用 Triton RMSNorm 内核处理普通 FP16 隐藏态（如 DIM=4096、激活值 5 左右）时，算子不报错也没有 NaN，但整行归一化输出全部变成 0.0（正常应为 ~1.0）；BF16 隐藏态则表现为累积精度偏差。只有把方差求和与参考 FP32 对比或观察到输出全零才能发现，小维度、小激活时看不出问题。
+  trigger_surface: vllm-ascend main（8f24d2459e）；triton_rms_kernel FP16/BF16；DIM=4096 等大隐藏维、激活幅度 |x|>=4.1（FP16 平方和超 65504）
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-20
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

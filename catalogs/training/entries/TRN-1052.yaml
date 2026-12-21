@@ -1,0 +1,48 @@
+id: TRN-1052
+legacy_ids: []
+slug: hccl_broadcast_omnipipe_tail_slice_forward
+aliases: []
+title: HCCL OmniPipe Broadcast 非等长尾片漏转超发
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: cann
+    component: OmniPipe Scatter 切片转发
+  behavior: 三级 OmniPipe Broadcast 的 Scatter 阶段用 X 轴首步偏移生成收发地址却按 Y 轴偏移裁剪长度；X 轴尾片转发上界只按 root XY 段末尾限幅，未取实际片长
+effect:
+  objects:
+  - 数值结果
+  detail: 4×4×256（4096 rank）非等长尾片：Y 轴少转 768 B、X 轴多规划 4096 B 超片尾，后续 AllGather 可扩散错数据；等长片正常，离线切片断言复现
+  visibility: 静默错误
+mitigation:
+  detect: 离线生成非等长尾片 OmniPipe Broadcast 切片计划，断言 X/Y 转发区间首尾相接、不超片尾且覆盖 Z 轴读取范围；ST 新增 BroadcastOmniPipe.ScatterForwardsExactlyTheLastPieceBeforeZ
+  fix: 修复 PR https://gitcode.com/cann/hccl/merge_requests/4994（open，2026-12-18）：按 X 轴实际起点统一计算长度与地址，X 轴转发取 XY 段末尾与本轮实际片长的较小值；本地切片断言通过，未跑完整 CANN 构建/仓内 ST/设备精度测试
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/hccl/merge_requests/4994
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/hccl merge request !4994（open，2026-12-18，关联 Issue NA）：三级 OmniPipe Broadcast 执行器 ins_v2_broadcast_omnipipe_executor.cc:761 先 Scatter 再 AllGather；OmniPipeSplitScatterData 把总元素数除以 rank 数向上取整分配，最后非空片可能短于普通片。根平面中转 rank 在跨 Z 转发前必须沿 X/Y 收齐本轮数据。公开切片函数 omnipipe_scatter_data_slice_calc.cc:1311 的 CalcScatterYInnerSameAxisPieces 用 X 轴首步偏移生成收发地址、却用 Y 轴偏移裁剪长度；:639 的 CalcScatterXInnerSameAxisPieceOffset 按 X 轴原始起点裁剪长度后，转发上界只按 root 的 XY 段末尾限幅、未取本轮实际片长。复现（离线切片，4×4×256=4096 rank，rank=x+4y+16z）：root=0、FP32、单轮 Broadcast 输入 128MiB−14KiB 时，前 4095 片各 32768B，rank 4095 末片 18432B；Y 转发 rank3→15 修复前只转 7936B（少 768B，缺输入 [134194688,134195456)），X 第二次转发多规划 4096B；输入 256MiB−4KiB 时 X 轴超片尾 4096B。问题可溯源到 !2873（4cb1c5e49）；!4374 把 rank 上限 2048 提到 262144 使 4096 rank 进入该路径，9.3.0 回合 !4506 保留问题。修复复用 CalcAndPushPiece 并收窄上界；独立 Scatter 执行器每轮片长相同，检查未发现同类缺口。验证用 C++17 独立依赖桩编译基线 0e4b2654 与补丁并断言区间，另加 ST 用例，未跑完整构建或设备端精度测试。
+  source: https://gitcode.com/cann/hccl/merge_requests/4994
+  behavior: 在 4096 rank 规模的三级 OmniPipe Broadcast 中，如果各 rank 分片不是等长尾片，Scatter 阶段会少转发 768 B 或多转发超出片尾的 4096 B：末端 rank 收到的最后一片数据缺一段，随后的 AllGather 可能把错误数据扩散给其他 rank，广播结果静默错误；分片等长或常规规模不会触发，切片断言可在不启动 4096 设备的情况下复现区间缺口。
+  trigger_surface: cann/hccl OmniPipe 三级 Broadcast（非 PCIe 混合 Mesh+CLOS、4096/2048 rank）；总元素数使末片短于普通片；!2873 引入、!4374 提高 rank 上限后可达，9.3.0 回合保留
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-19
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

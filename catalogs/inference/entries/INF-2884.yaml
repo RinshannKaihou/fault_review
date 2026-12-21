@@ -1,0 +1,53 @@
+id: INF-2884
+legacy_ids: []
+slug: vllm_ascend_gdn_mask_upload_buffer_race
+aliases: []
+title: GDN 投机 mask 异步 H2D 复用缓冲竞态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 运行时/执行
+    stack: vllm-ascend
+    component: GDN metadata mask upload
+  behavior: 通用 GDN metadata 构建把 bool 请求 mask 异步 H2D；后续 build 可在上一次拷贝完成前重写同一 host 缓冲，传回的 mask 与 CPU 参考不一致。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: A2 实测：连续传输合法请求分片有时得到与 CPU 参考不同的 mask；PR 用 4 个全容量 host 缓冲+完成事件防覆盖（mixed/padded 掩码），全投机批直接走 device view；未见端到端 token 误差。
+  visibility: 静默错误
+mitigation:
+  detect: 在 A2 上连续构造混合/带 padding 的 GDN 投机解码 metadata，每次异步上传 bool 请求 mask 后立刻回读与 CPU 参考比较；用 all-speculative 快路径和同步对照排除。
+  fix: PR https://github.com/vllm-project/vllm-ascend/pull/26448 （open，2026-12-16；4 个 host 缓冲环+copy stream 完成事件，mixed/padded 路径，未发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-16'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/26448
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR 26448（open，2026-12-16）：通用 GDN metadata 构建把布尔请求 mask 以 non_blocking 方式异步 H2D 上传；后续一次 build 可能在前一次拷贝完成前就在同一 host 存储里重算 mask，导致上传到 device 的 mask 与 CPU 参考不一致。PR 描述在 A2 上连续传输合法请求分片时，有时返回与 CPU 参考不同的 mask。修改：mixed 或 padded mask 路径懒分配 4 个全容量 host 缓冲，每次上传切片到当前请求数并在 copy stream 记录完成事件，绕回使用前等待该槽位空闲；全投机批直接填 device view 不初始化池；兼容 stream capture。PR 说明 4 个实验版本均未复现历史 GatherV3 index 失败，吞吐变化不显著；无端到端输出误差幅度。该修改与 #25863（序列索引数组与 fused layout）互补，本 PR 只改通用 mask 拷贝。'
+  source: GitHub vllm-project/vllm-ascend PR https://github.com/vllm-project/vllm-ascend/pull/26448 （open，2026-12-16，含竞态说明与 A2 A/B 测试）
+  behavior: 在 Ascend A2 上用 vllm-ascend 跑 GDN/投机解码且 metadata 走通用的混合或带 padding mask 路径时，mask 以异步 H2D 上传却在 host 端复用同一块缓冲；连续批次里后一次构建可能覆写前一次还没拷完的 mask，结果某次 attention 读到的请求掩码与 CPU 参考不同，服务不报错、只在部分批次悄悄改变关注范围。
+  trigger_surface: vllm-ascend + GDN 投机解码 + 通用 mixed/padded bool 请求 mask 的异步 H2D 上传 + 连续批次复用 host 缓冲（A2 实测）；全投机批不走该池
+  discovery: 2026-12-16 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-16'
+  audit:
+    round: daily-audit-2026-12-17
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail
