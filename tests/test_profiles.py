@@ -189,6 +189,83 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "audience"):
             generations.active("team")
 
+    def test_refused_add_or_update_does_not_install_any_candidate(self):
+        a, b = self.pack("alpha"), self.pack("lab")
+        y = self.tmp / "new.yaml"
+        store.write_yaml(y, example("OPS-0001", "updated"))
+        sources.review("alpha", "OPS-0001", "approve", edited=y)
+        revised = sources.release("alpha")
+        other = self.tmp / "changed_owner"
+        shutil.copytree(revised["path"], other)
+        manifest = other / "catalog.json"
+        store.write_json(manifest, dict(store.load_json(manifest), owner="different"))
+        with patch.dict(os.environ, {"FAULT_RAG_HOME": str(self.tmp / "consumer")}):
+            profiles.init("team", lexical=True, allow=["alpha"])
+            profiles.init("occupied", lexical=True)
+            profiles.change("add", "occupied", paths=[a["path"]])
+            before = store.inventory(store.home() / "store")
+            attempts = [
+                ("allowed", ("add", "team"), {"paths": [revised["path"], b["path"]]}),
+                ("conflict", ("add", "team"), {"paths": [a["path"], revised["path"]]}),
+                ("output lock", ("add", "team", "occupied"), {"paths": [revised["path"]]}),
+                ("expected", ("update", "occupied"), {"paths": [revised["path"]], "expected": b["pin"]}),
+                ("owner", ("update", "occupied"), {"paths": [other], "expected": a["pin"]}),
+            ]
+            for reason, args, kwargs in attempts:
+                with self.subTest(reason=reason):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        profiles.change(*args, **kwargs)
+                    self.assertEqual(store.inventory(store.home() / "store"), before)
+            self.assertEqual(profiles.read_lock(profiles.lock_path("team"))["packs"], {})
+            profiles.change("update", "occupied", expected=a["pin"], paths=[revised["path"]])
+            self.assertTrue(packs.pack_root("alpha", revised["pin"]).exists())
+
+    def test_import_checks_the_whole_bundle_before_persisting_inputs(self):
+        a, b = self.pack("alpha", requires=["lab"]), self.pack("lab")
+        profiles.change("add", "base", "team", paths=[a["path"], b["path"]])
+        bundle = self.tmp / "transfer"
+        transfer.export_profile("team", bundle)
+        lock = store.load_json(bundle / "profile.lock.json")
+        with patch.dict(os.environ, {"FAULT_RAG_HOME": str(self.tmp / "receiver")}):
+            for reason in ("digest", "engine", "missing required", "owner", "allowed", "output lock"):
+                with self.subTest(reason=reason):
+                    incoming = self.tmp / reason
+                    shutil.copytree(bundle, incoming)
+                    engine_path = incoming / "engine.json"
+                    cfg = store.home() / "config.toml"
+                    cfg.unlink(missing_ok=True)
+                    if reason in ("engine", "digest"):
+                        store.write_json(engine_path, dict(store.load_json(engine_path), code="other"))
+                        if reason == "engine":
+                            store.write_json(incoming / "profile.lock.json",
+                                             dict(lock, engine=store.file_digest(engine_path)))
+                    elif reason == "missing required":
+                        shutil.rmtree(incoming / "packs/lab")
+                        store.write_json(incoming / "profile.lock.json",
+                                         dict(lock, packs={"alpha": a["pin"]}))
+                    elif reason == "owner":
+                        store.write_bytes(cfg, b'[owners]\nalpha="different"\n')
+                    elif reason == "allowed":
+                        store.write_bytes(cfg, b'allow=["lab"]\n')
+                    else:
+                        store.write_json(profiles.lock_path("received"), dict(lock, packs={}))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        transfer.import_profile(incoming, "received")
+                    self.assertFalse((store.home() / "store").exists())
+
+    def test_missing_reranker_fails_before_source_probes(self):
+        case = {"case_id": "a", "query": "worker", "mode": "hybrid", "filters": {},
+                "relevant": [{"repo": "lab", "id": "OPS-0001"}], "tags": ["a"], "rationale": "test"}
+        pack = self.pack("lab", message="worker", cases=[case])
+        res = self.build("team", [pack])
+        from eval import run_eval
+        with patch("fault_rag.rerank.available", return_value=False), \
+                patch.object(run_eval, "evaluate_cases") as run:
+            with self.assertRaisesRegex(ValueError, "pinned reranker"):
+                generations._run_checks(Path(res["path"]), {"lab": (Path(pack["path"]), {})},
+                                        {"lexical": False}, False)
+            run.assert_not_called()
+
     def test_update_conflict_and_integrity(self):
         a = self.pack("alpha")
         self.build("team", [a])
@@ -267,6 +344,35 @@ class Profiles(unittest.TestCase):
             self.assertEqual([(r["repo"], r["link_kind"]) for r in search.related("alpha/OPS-0001")],
                              [("lab", "mentions")])
             self.assertEqual(search.related("lab/OPS-0001"), [])
+
+    def test_paths_do_not_qualify_narrative_mentions(self):
+        a = self.pack("alpha", message="See https://example.com/org/lab/OPS-0001 and "
+                      "https://example.com/issues/INF-0001 and /tmp/lab/OPS-0001")
+        self.build("team", [a, self.pack("lab")])
+        with index.using_index(generations.active("team")):
+            self.assertEqual([(e["repo"], e["id"]) for e in search.related("alpha/OPS-0001")],
+                             [("inference", "INF-0001")])
+
+    def test_slashes_in_names_and_filtered_qualified_pattern(self):
+        root = self.tmp / "adopt" / "alpha"
+        store.write_bytes(root / "rejected.md", b"## report bf16/fp16 conversion\n\nrejected\n")
+        self.build("team", [self.pack("alpha", pattern=True)])
+        with index.using_index(generations.active("team")) as idx:
+            entry = next(e for e in idx.entries if e["neg"])
+            for q in (entry["name"], "bf16/fp16", "alpha/" + entry["id"]):
+                self.assertEqual([r["id"] for r in search.lookup(q)], [entry["id"]])
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertFalse(search.search("example", pattern="alpha/PAT-OPS-0001",
+                                               confidence="verified", mode="bm25"))
+            self.assertEqual(err.getvalue(), "")
+
+    def test_explicit_lock_under_aliased_parent_keeps_activation_guard(self):
+        self.build("team", [self.pack("alpha")])
+        newer = profiles.change("add", "team", paths=[self.pack("lab")["path"]])
+        alias = self.tmp / "alias"
+        alias.symlink_to(store.home(), target_is_directory=True)
+        generations.build(alias / "profiles/team/profile.lock.json", progress=False)
+        self.assertTrue((store.home() / "state/team/candidates" / (newer["generation"] + ".json")).exists())
 
     def test_merge_resolution_and_inactive_diagnostics_are_pinned(self):
         a = self.pack("alpha")
@@ -370,29 +476,99 @@ class Profiles(unittest.TestCase):
         rows = [{"embed_text": t} for t in ("shared", "second", "shared")]
         def compute(policy="p", model="m"):
             return index._profile_vectors(rows, cache / policy, {"model": model}, False)
-        with patch.object(index.embed_mod, "embed", side_effect=embed):
+        with patch.object(index.embed_mod, "embed", side_effect=embed), \
+                patch.object(index.embed_mod, "DIM", 2):
             mat, computed = compute()
             self.assertEqual((computed, mat.shape), (2, (3, 2)))
             self.assertEqual(compute()[1], 0)
+            cached = next((cache / "p").rglob("*.npy"))
+            np.save(cached, np.array([0, 1, 0], dtype=np.float32))
+            self.assertEqual(compute()[1], 1)
+            self.assertEqual(np.load(cached).shape, (2,))
             self.assertEqual(compute("q")[1], 2)
             self.assertEqual(compute(model="revision")[1], 2)
             rows.append({"embed_text": "new"})
             self.assertEqual(compute()[1], 1)
+            cached.unlink()
+            cached.symlink_to(next((cache / "q").rglob("*.npy")))
+            with self.assertRaisesRegex(ValueError, "linked"):
+                compute()
 
     def test_runtime_selection_keeps_model_and_cache_identity(self):
-        from fault_rag import embed, onnx_backend
+        from fault_rag import embed, model_pins, onnx_backend
         torch_dir = self.tmp / "bge-m3"
         onnx_dir = self.tmp / "bge-m3-onnx"
         store.write_bytes(torch_dir / "pytorch_model.bin", b"synthetic")
         store.write_bytes(onnx_dir / "onnx/model.onnx", b"synthetic-fp32")
+        manifest = {"BAAI/bge-m3": {"files": {"pytorch_model.bin": store.digest(b"synthetic")}},
+                    "onnx-community/bge-m3-ONNX": {"files": {"onnx/model.onnx": store.digest(b"synthetic-fp32")}}}
         with patch.object(embed, "MODEL_DIR", str(torch_dir)), \
-                patch.object(onnx_backend, "DENSE_DIR", str(onnx_dir)):
+                patch.object(onnx_backend, "DENSE_DIR", str(onnx_dir)), \
+                patch.object(model_pins, "load_json", return_value=manifest):
             os.environ["FAULT_RAG_BACKEND"] = "torch"
             pins = profiles.model_files(dense_only=True)
             os.environ["FAULT_RAG_BACKEND"] = "onnx"
             self.assertEqual(profiles.model_files(dense_only=True), pins)
             (onnx_dir / "onnx/model.onnx").write_bytes(b"changed")
             self.assertNotEqual(profiles.model_files(dense_only=True), pins)
+            os.environ["FAULT_RAG_BACKEND"] = "torch"
+            self.assertEqual(profiles.model_files(dense_only=True), pins)
+
+    def test_neural_transfer_and_local_receipts(self):
+        from fault_rag import embed, model_pins, onnx_backend, rerank
+
+        assets = store.load_json(model_pins.MANIFEST)
+        locations = {}
+        def install(runtime):
+            for family in model_pins.FAMILIES:
+                directory = self.tmp / (family + ("-onnx" if runtime == "onnx" else ""))
+                repo = ("onnx-community/" + family + "-ONNX" if runtime == "onnx" else "BAAI/" + family)
+                for rel, pin in assets[repo]["files"].items():
+                    # Stand in for the large files, exercising the actual published manifest.
+                    store.write_bytes(directory / rel, b"fixture")
+                    locations[directory / rel] = pin
+
+        def fixture_hash(path):
+            return locations[path] if path.read_bytes() == b"fixture" else store.file_digest(path)
+
+        install("torch")
+        td, tr, od, oro = [self.tmp / (family + suffix) for suffix in ("", "-onnx")
+                            for family in model_pins.FAMILIES]
+        with patch.object(embed, "MODEL_DIR", str(td)), patch.object(rerank, "MODEL_DIR", str(tr)), \
+                patch.object(onnx_backend, "DENSE_DIR", str(od)), \
+                patch.object(onnx_backend, "RERANK_DIR", str(oro)), \
+                patch.object(model_pins, "file_digest", side_effect=fixture_hash) as hashed, \
+                patch.object(embed, "embed", return_value=np.eye(2, dtype=np.float32)), \
+                patch.object(index, "_public_seed", return_value=None), \
+                patch.object(generations, "_run_checks", return_value={}):
+            os.environ["FAULT_RAG_BACKEND"] = "torch"
+            sent = profiles.init("sender")
+            directory = self.tmp / "bundle"
+            transfer.export_profile("sender", directory)
+            install("onnx")
+            self.assertEqual(profiles.init("both")["generation"], sent["generation"])
+            td.rename(self.tmp / "offline-dense")
+            tr.rename(self.tmp / "offline-rerank")
+            os.environ.update(FAULT_RAG_BACKEND="onnx", FAULT_RAG_HOME=str(self.tmp / "receiver"))
+            received = transfer.import_profile(directory, "team", sent["generation"])
+            self.assertEqual(received["lock"], sent["lock"])
+            n_assets = sum(len(m["files"]) for owner, m in assets.items() if owner.startswith("onnx-"))
+            hashed.reset_mock()
+            generations.build("team", progress=False)
+            self.assertEqual(hashed.call_count, n_assets)
+            generations.activate("team")
+            self.assertEqual(hashed.call_count, n_assets * 2)
+            hashed.reset_mock()
+            for _ in range(2):
+                self.assertEqual(generations.active("team").mat.shape, (2, 2))
+            hashed.assert_not_called()
+            changed = od / "onnx/model.onnx_data"
+            store.write_bytes(changed, b"fixture")
+            self.assertEqual(generations.active("team").mat.shape, (2, 2))
+            hashed.assert_called_once_with(changed)
+            store.write_bytes(changed, b"changed")
+            with self.assertRaisesRegex(ValueError, "installed models"):
+                _ = generations.active("team").mat
 
     def test_public_index_never_uses_legacy_mounts_or_private_vector_rows(self):
         directory = self.tmp / "public"
@@ -409,6 +585,10 @@ class Profiles(unittest.TestCase):
             self.assertEqual(index._profile_vectors(rows, self.tmp / "seed", model, False)[1], 0)
             index.build(progress=False, lexical=True)
             self.assertIsNotNone(index._public_seed())
+            rows[0]["links"] = [{"repo": "lab", "id": "OPS-0001", "kind": "cross"}]
+            store.write_lines(Path(index.ENTRIES_JSONL), rows)
+            self.assertIsNone(index._public_seed())
+            rows[0]["links"] = []
             rows[0]["repo"] = "fake"
             store.write_lines(Path(index.ENTRIES_JSONL), rows)
             self.assertIsNone(index._public_seed())
@@ -418,6 +598,15 @@ class Profiles(unittest.TestCase):
             with open(index.EMB_NPY, "ab") as f:
                 f.write(b"damaged")
             self.assertIsNone(index._public_seed())
+            # A partial legacy rebuild cannot establish the model of its cached rows.
+            rows = index.Index().entries
+            rows[0]["embed_hash"] = "legacy"
+            store.write_lines(Path(index.ENTRIES_JSONL), rows)
+            with patch.object(profiles, "model_files") as hashed:
+                built = index.build(progress=False)
+                self.assertEqual(built["n_reembedded"], 1)
+                self.assertNotIn("vector_seed", built)
+                hashed.assert_not_called()
 
 
 if __name__ == "__main__":

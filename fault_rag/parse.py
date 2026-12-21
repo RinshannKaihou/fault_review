@@ -650,10 +650,13 @@ def build_links(entries):
                 if pat is current_pat:
                     key = target_key(e["repo"], hit)
                     if e["repo"] not in BUILTIN_REPOS:
-                        qualifier = re.search(r"(?<![\w.-])([a-z][a-z0-9_-]{0,62})/$",
+                        qualifier = re.search(r"(?<![\w.:/\\-])([a-z][a-z0-9_-]{0,62})/$",
                                               text[:m.start(1)])
                         if qualifier:
                             key = (qualifier.group(1), hit)
+                        elif text[m.start(1)-1:m.start(1)] == "/" and key[0] == e["repo"]:
+                            # Paths can cite public IDs, but a path segment is not a private owner.
+                            continue
                     t = by_key.get(key)
                     if t is not None:
                         add_edge(e, "mentions", t)

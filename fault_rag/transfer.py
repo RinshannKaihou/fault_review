@@ -4,9 +4,9 @@ import os
 import shutil
 import tempfile
 
-from . import packs, profiles
-from .store import (descriptor, files, home, install_tree, load_json, name,
-                    outside_checkout, private_dir, put_descriptor, require, resolve_arg,
+from . import profiles
+from .store import (canonical, descriptor, digest, files, home, load_json, name,
+                    outside_checkout, private_dir, require, resolve_arg,
                     tree_pin, write_json)
 
 
@@ -45,17 +45,13 @@ def import_profile(source, profile, expected=None):
                 (len(parts) > 2 and parts[0] == "packs"), "unexpected transfer file")
     lock = profiles.read_lock(root / "profile.lock.json")
     require(expected is None or profiles.key(lock) == expected, "unexpected transfer generation")
+    bundle = {"base": root / "catalogs"}
     for kind in ("engine", "policy"):
         obj = load_json(root / f"{kind}.json")
-        plural = "engines" if kind == "engine" else "policies"
-        require(put_descriptor(plural, obj) == lock[kind], f"wrong {kind} digest")
-    profiles.policy_for(lock, check_owners=False)
+        require(digest(canonical(obj)) == lock[kind], f"wrong {kind} digest")
+        bundle[kind] = obj
     supplied = {p.name for p in (root / "packs").iterdir()} if (root / "packs").exists() else set()
     require(supplied == set(lock["packs"]), "transfer pack list differs from lock")
-    install_tree(root / "catalogs", home() / "store/bases", pin=lock["base"], nested="catalogs")
-    for repo, pin in lock["packs"].items():
-        path = root / "packs" / repo
-        packs.read_pack(path, repo)
-        install_tree(path, packs.pack_root(repo, pin).parent, pin=pin)
-    profiles.inputs(lock)
-    return profiles.save(lock, profiles.lock_path(profile))
+    candidates = profiles.checked_sources(lock, bundle["base"], root / "packs")
+    profiles.validate_engine(bundle["engine"])
+    return profiles.save(lock, profiles.lock_path(profile), candidates=candidates, bundle=bundle)

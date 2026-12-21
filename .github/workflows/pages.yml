@@ -3,6 +3,8 @@
 name: pages
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths:
@@ -10,18 +12,21 @@ on:
       - "topology/**"
       - "docs/lifecycle-graph/**"
       - "web/**"
+      - "fault-rag"
       - "fault_rag/**"
+      - "normalize/**"
+      - "scripts/download_model.py"
+      - "scripts/rag_auto_sync.py"
+      - "tests/**"
       - "eval/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.event.pull_request.number || 'publish' }}
   cancel-in-progress: false
 
 jobs:
@@ -33,6 +38,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -45,12 +52,14 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --no-audit --no-fund
+        if: github.event_name != 'pull_request'
         working-directory: web
         env:
           ONNXRUNTIME_NODE_INSTALL: skip    # onnxruntime-node is unused; skip its CUDA download
 
       # transformers.js caches the pinned model here (after npm ci, which recreates node_modules)
       - uses: actions/cache@v4
+        if: github.event_name != 'pull_request'
         with:
           path: web/node_modules/@huggingface/transformers/.cache
           key: e5-small-${{ hashFiles('web/src/model.json') }}
@@ -63,12 +72,18 @@ jobs:
         run: |
           python -m unittest discover -s tests -p test_overlay.py
           python -m unittest discover -s tests -p test_profiles.py
+          python -m unittest discover -s tests -p test_rag_auto_sync.py -k test_mixed_index -k test_full_build
           node --test tests/*.test.mjs
 
+      - name: Build the public keyword site without models for pull requests
+        if: github.event_name == 'pull_request'
+        run: python web/build_site.py --no-vectors
+
       - name: Build site (keyword index, entry pages, wasm corpus vectors)
+        if: github.event_name != 'pull_request'
         run: python web/build_site.py
 
-      - name: Web quality gate (bench aggregate, indy per case, both tiers)
+      - name: Check all built search tiers (bench aggregate, indy per case)
         run: python web/eval/check_web.py --report web/gate-report.json
 
       - uses: actions/upload-artifact@v4
@@ -79,11 +94,17 @@ jobs:
           if-no-files-found: ignore
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: web/dist
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     environment:
       name: github-pages

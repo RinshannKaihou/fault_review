@@ -478,7 +478,7 @@ function story(g){
   const dir=s.dir==='back'?'back':'fwd';
   const hits=visible.hits.get(g)||[];
   const extraction={
-    id:g.id, nodes:g.nodes.map(n=>[n.module,n.label]),
+    id:g.local_id || g.id, nodes:g.nodes.map(n=>[n.module,n.label]),
     edges:g.edges.map(e=>[e.from,e.to,e.type,...e.refs.flatMap(r=>[r.field,r.quote])]), limit:g.limit
   };
   const basicView=g.state!=='ready'||s.layer==='basic';

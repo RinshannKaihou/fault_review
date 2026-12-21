@@ -28,3 +28,13 @@ test("identical filters and tied ranks stay source-specific", () => {
   assert.deepEqual(index.filter({ pattern: "ops/PAT-OPS-0001" }), [1]);
   assert.throws(() => index.filter({ pattern: "PAT-OPS-0001" }), /Ambiguous/);
 });
+
+test("slashes in names, aliases and substrings stay searchable without fuzzy ID fallback", () => {
+  const rows = new Index([{ ...docs[0], name: "report bf16/fp16 conversion",
+    aliases: ["Data/IO", "other/OPS-0001"] }], { postings: {} });
+  assert.deepEqual(rows.exactLookup("report bf16/fp16 conversion"), [0]);
+  assert.deepEqual(rows.exactLookup("Data/IO"), [0]);
+  assert.deepEqual(rows.exactLookup("bf16/fp16"), []);
+  assert.deepEqual(rows.lookup("bf16/fp16"), [0]);
+  assert.deepEqual(rows.lookup("other/OPS-0001"), []);
+});

@@ -76,6 +76,8 @@ def _run_checks(root, releases, engine, progress):
         require(all((l["repo"], l["id"]) in keys for l in e["links"]),
                 f"unresolved link in {e['id']}")
     if not engine["lexical"]:
+        from . import rerank
+        require(rerank.available(), "a full profile requires the pinned reranker")
         require(len(idx.mat) == len(keys), "vector alignment failure")
     results = {}
 
@@ -110,8 +112,6 @@ def _run_checks(root, releases, engine, progress):
                     record(f"{repo}/{scope}", report, [f"{case} outside top 10" for case in failures])
         # The checked-in cases are hybrid-only. Never compare a lexical build with neural baselines.
         if not engine["lexical"]:
-            from . import rerank
-            require(rerank.available(), "a full profile requires the pinned reranker")
             for suite, cases, baseline in (("bench", "cases.jsonl", "baseline.json"),
                                            ("indy", "indy_cases.jsonl", "baseline_indy.json")):
                 data = ROOT / "eval"
@@ -142,7 +142,7 @@ def _materialize(root, lock, engine, base, releases, progress):
         from web.build_site import build_private
         build_private(root / "web", rows, base, releases)
     # Validate again to catch a changed file or revoked grant during a long build.
-    profiles.inputs(lock)
+    profiles.inputs(lock, reuse_models=True)
     write_json(root / "verified.json", {"generation": profiles.key(lock), "files": inventory(root)})
     return {**meta, "dormant": len(issues), "checks": list(checks)}
 
@@ -160,7 +160,7 @@ def build(value, check=False, progress=True):
         if reused:
             _checked_generation(key, complete=True)
             if check:
-                engine, _, releases = profiles.inputs(lock)
+                engine, _, releases = profiles.inputs(lock, reuse_models=True)
                 _run_checks(root, releases, engine, progress)
             meta = load_json(root / "index/meta.json")
             meta.update(n_reembedded=0)

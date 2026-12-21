@@ -182,8 +182,8 @@ def _aligned_matrix_present(entries):
         h = e.get("embed_hash")
         return h if h is not None else parse_mod.embedding_hash(e["embed_text"])
 
-    return all(o["repo"] in parse_mod.BUILTIN_REPOS and _hash(o) == n["embed_hash"]
-               for o, n in zip(old_rows, entries))
+    return _public_rows(old_rows) and all(_hash(o) == n["embed_hash"]
+                                         for o, n in zip(old_rows, entries))
 
 
 def _vector_receipt(entries, model):
@@ -195,14 +195,16 @@ def _vector_receipt(entries, model):
 def _public_seed():
     """A legacy or partial public build can still be queried, but cannot seed a profile."""
     from .store import canonical, digest, load_json
+    from .model_pins import canonical_models
     try:
         receipt = load_json(Path(META_JSON))["vector_seed"]
         with open(ENTRIES_JSONL, encoding="utf-8") as f:
             rows = [json.loads(line) for line in f]
-        if any(e["repo"] not in parse_mod.BUILTIN_REPOS for e in rows):
+        if not _public_rows(rows):
             return None
         texts = [e["embed_text"] for e in rows]
-        if not receipt["model"] or digest(canonical(texts)) != receipt["inputs"]:
+        if (not isinstance(receipt["model"], dict) or not receipt["model"] or
+                digest(canonical(texts)) != receipt["inputs"]):
             return None
         # Read once. Public sync may atomically replace the file during a private build.
         data = Path(EMB_NPY).read_bytes()
@@ -211,10 +213,16 @@ def _public_seed():
         mat = np.load(BytesIO(data), allow_pickle=False)
         if mat.ndim != 2 or len(mat) != len(rows) or not np.isfinite(mat).all():
             return None
-        return receipt, dict(zip(texts, mat))
+        return {**receipt, "model": canonical_models(receipt["model"])}, dict(zip(texts, mat))
     except (OSError, KeyError, ValueError, TypeError, EOFError):
         # This is only an optimization. A broken optional seed cannot block a locked build.
         return None
+
+
+def _public_rows(entries):
+    return all(e["repo"] in parse_mod.BUILTIN_REPOS and
+               all(link["repo"] in parse_mod.BUILTIN_REPOS for link in e.get("links", []))
+               for e in entries)
 
 
 def _atomic_write(path, writer_fn, *, binary=False):
@@ -299,7 +307,7 @@ def build(full=False, progress=True, lexical=False):
     if not full and os.path.exists(EMB_NPY) and os.path.exists(ENTRIES_JSONL):
         with open(ENTRIES_JSONL, encoding="utf-8") as f:
             old_entries = [json.loads(line) for line in f]
-        if any(e["repo"] not in parse_mod.BUILTIN_REPOS for e in old_entries):
+        if not _public_rows(old_entries):
             old_entries = []
         old_mat = np.load(EMB_NPY) if old_entries else []
         previous = _public_seed() if old_entries else None
@@ -323,14 +331,14 @@ def build(full=False, progress=True, lexical=False):
 
     need = [i for i, e in enumerate(entries) if e["embed_hash"] not in by_hash]
     seed_model = previous[0]["model"] if previous else None
-    if need:
+    if need and (len(need) == len(entries) or seed_model):
         from .profiles import model_files
         installed = model_files(dense_only=True)
         if len(need) == len(entries) or installed == seed_model:
             seed_model = installed
         else:
             seed_model = None
-    mat = np.zeros((len(entries), dim or 1024), dtype=np.float32)
+    mat = np.zeros((len(entries), dim or embed_mod.DIM), dtype=np.float32)
     for i, e in enumerate(entries):
         if e["embed_hash"] in by_hash:
             mat[i] = by_hash[e["embed_hash"]]
@@ -413,9 +421,7 @@ class Index:
                   encoding="utf-8") as f:
             self.entries = [json.loads(line) for line in f]
         if directory is None:
-            if any(e["repo"] not in parse_mod.BUILTIN_REPOS or
-                   any(link["repo"] not in parse_mod.BUILTIN_REPOS for link in e.get("links", []))
-                   for e in self.entries):
+            if not _public_rows(self.entries):
                 raise SystemExit("fault-rag: legacy index contains mounted catalogs. "
                                  "Adopt them into a profile and run a public reindex.")
         else:
@@ -442,12 +448,11 @@ class Index:
         if self._mat is None:
             if getattr(self, "model_pin", None):
                 from .store import descriptor, file_digest, require
-                from .profiles import model_files
+                from . import model_pins
 
                 spec = descriptor("engines", self.model_pin)
                 require(not spec["lexical"], "lexical profile. Use --mode bm25 or refresh --neural")
-                require(model_files() == spec["models"],
-                        "installed models differ from this profile")
+                model_pins.verify(spec["models"])
                 require(self.vector_digest and file_digest(self.vector_path) == self.vector_digest,
                         "damaged profile vectors")
             if not os.path.exists(self.vector_path):
@@ -513,10 +518,13 @@ def _profile_vectors(entries, cache, model, progress):
         if text in vectors:
             continue
         saved = path(text)
+        if saved.is_symlink():
+            raise ValueError("linked private vector cache file")
         if saved.is_file():
             try:
                 v = np.load(saved, allow_pickle=False)
-                if v.ndim == 1 and v.dtype == np.float32 and np.isclose(np.linalg.norm(v), 1, atol=1e-4):
+                if (isinstance(v, np.ndarray) and v.shape == (embed_mod.DIM,)
+                        and v.dtype == np.float32 and np.isclose(np.linalg.norm(v), 1, atol=1e-4)):
                     vectors[text] = v
                     continue
             except (ValueError, OSError, EOFError):

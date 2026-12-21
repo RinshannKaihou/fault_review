@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import re
 
-from .store import canonical, digest, file_digest, files, load_json, load_lines, require
+from .store import canonical, digest, file_digest, files, load_json, load_lines, require, visible_input
 
 DOCUMENTS = {".md", ".txt", ".pdf"}
 
@@ -40,7 +40,7 @@ def table(path):
 
 def extract(root, recipe):
     """One keyed table or a directory of documents. Resolve attachments only inside the snapshot."""
-    assets = {rel: path for rel, path in files(root) if not rel.startswith(".")}
+    assets = {rel: path for rel, path in files(root) if visible_input(rel)}
     adapter = recipe.get("adapter", "csv")
     suffixes = {"csv": ".csv", "csv-with-attachments/v1": ".csv", "jsonl": ".jsonl",
                 "json": ".json", "documents": None}

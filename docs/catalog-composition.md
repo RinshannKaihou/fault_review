@@ -106,6 +106,7 @@ fault_review/                               public Git checkout
     web/                                    optional private keyword site and graph
     verified.json                           generation and artifact digests
   cache/<policy>/<model>/                   reusable private vectors by input digest
+  cache/model-verification/                 local file checks for the selected runtime
   reports/failed/<key>.json                 latest failed retrieval gate for a lock
 ```
 
@@ -176,6 +177,8 @@ printf '%s\n' "$OPS_PACK"
 
 The command saves the released directory in `OPS_PACK`. Continue with [Extend an installation](#extend-an-installation) to make the record searchable. Run `./fault-rag source release ops` without the pipe to see the full JSON response with `repo`, `pin` and `path`. Repeating the release with the same approved inputs returns the same pin.
 
+Both `source check` and `source release` validate local relation targets, reviewed assertions and evaluation labels. A graph for the current entry must bind its quoted evidence even when the profile has no web site. A stale graph produces a warning and the site falls back to the basic view. Cross-source labels and links are resolved against the selected releases at build time.
+
 | Review action | Effect |
 | --- | --- |
 | `approve` | Validate and freeze the reviewed draft. Supply `--file edited.yaml` to use a separate edit. |
@@ -237,7 +240,7 @@ Use a single released directory to share Y. To transfer an existing X-A-B combin
 ./fault-rag profile activate --name pilot
 ```
 
-Obtain the export's generation key through a trusted channel for `--expected`. The directory is plaintext. An import verifies inputs and writes a desired lock. Each recipient builds and activates locally.
+Obtain the export's generation key through a trusted channel for `--expected`. The directory is plaintext. Import verifies input digests, dependencies, engine compatibility, local policy and the destination lock before installing bundle contents. Each recipient builds and activates locally.
 
 ### Update, remove, refresh and roll back
 
@@ -259,7 +262,9 @@ Obtain the export's generation key through a trusted channel for `--expected`. T
 
 An update checks the expected old pack pin and owner. Refresh replaces the base and engine pins with the current checkout and installed assets. It keeps the pack pins. Use `--lexical`, `--neural`, `--web` or `--no-web` to change build options on refresh. Rollback changes the live pointer and preserves the desired lock. Keep the corresponding code and model versions available for rollback. Use `profile show` to compare `active` and `desired`.
 
-When both supported fp32 model formats are installed, switching `FAULT_RAG_BACKEND` between them preserves the profile and vector cache keys. Installing or replacing model files changes the pinned inventory. Refresh and rebuild after an asset or engine change. A retrieval gate failure leaves a private report in `reports/failed/`. Inspect the affected rankings before changing the data or configuration.
+The [model manifest](../fault_rag/model_pins.json) pairs the tested fp32 revisions of [BGE-M3](https://huggingface.co/BAAI/bge-m3) and [the reranker](https://huggingface.co/BAAI/bge-reranker-v2-m3) with their [ONNX embedding](https://huggingface.co/onnx-community/bge-m3-ONNX) and [ONNX reranking](https://huggingface.co/onnx-community/bge-reranker-v2-m3-ONNX) exports. The downloader selects these revisions. Either format can reproduce the same profile and vector cache keys on a machine with just that runtime. An unrecognized model or tokenizer keeps its own exact file hashes. Installing another runtime alongside the selected one leaves the current pin unchanged.
+
+Neural builds and activation verify the selected model files by SHA-256. Queries reuse a local record of verified hashes and recheck files whose device, inode, size or timestamps changed. This record lives outside exported bundles. Refresh and rebuild after changing the engine or switching to a different model revision. A retrieval gate failure leaves a private report in `reports/failed/`. Inspect the affected rankings before changing the data or configuration.
 
 ## Composition rules
 
@@ -284,7 +289,7 @@ The lock is compact, sorted UTF-8 JSON. This abbreviated example shows a profile
 
 ## Identity and relationships
 
-The key is **(repo, id)**. Reserve `inference` and `training` for the public catalogs. Source names start with a lowercase ASCII letter and can contain lowercase ASCII letters, digits, underscores and hyphens, up to 63 characters. Keep the source name stable. Two sources may both contain `OPS-0001`. Bare lookup returns both, while an ambiguous traversal needs `related lab/OPS-0001`. Use `--pattern lab/PAT-OPS-0001` for a shared pattern number. Preserve the source, local ID, slug, confidence and file in citations.
+The key is **(repo, id)**. Reserve `inference` and `training` for the public catalogs. The negative ID prefixes `NEG-INF-`, `NEG-REJECTED-` and `NEG-BLINDSPOTS-` also belong to those catalogs. Source names start with a lowercase ASCII letter and can contain lowercase ASCII letters, digits, underscores and hyphens, up to 63 characters. Keep the source name stable. Two sources may both contain `OPS-0001`. Bare lookup returns both, while an ambiguous traversal needs `related lab/OPS-0001`. Use `--pattern lab/PAT-OPS-0001` for a shared pattern number. Preserve the source, local ID, slug, confidence and file in citations.
 
 Use qualified targets for cross-source links. The two public ID prefixes retain their historical meaning. Other bare IDs resolve locally. A local reference must resolve. Add a list such as `requires: [lab]` to a recipe for mandatory dependencies. An optional absent endpoint leaves a dormant diagnostic and stays out of projected relations. A new combination can activate it without rewriting the source. `var` and `cross` links are navigable in both directions. Narrative mentions are directional. A link or shared family alone does not establish a verified common mechanism.
 

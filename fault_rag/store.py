@@ -62,7 +62,11 @@ def config():
     try:
         import tomllib
     except ImportError:
-        import tomli as tomllib
+        try:
+            import tomli as tomllib
+        except ModuleNotFoundError as exc:
+            raise ValueError("reading config.toml on Python 3.10 requires tomli. "
+                             "Install with python -m pip install tomli") from exc
     with path.open("rb") as f:
         return tomllib.load(f)
 
@@ -105,7 +109,11 @@ def file_digest(path):
 def _unique(pairs):
     out = {}
     for k, v in pairs:
-        require(k not in out, f"duplicate key {k!r}")
+        try:
+            duplicate = k in out
+        except TypeError as exc:
+            raise ValueError("invalid mapping key, expected a scalar") from exc
+        require(not duplicate, f"duplicate key {k!r}")
         out[k] = v
     return out
 
@@ -161,6 +169,11 @@ def read_yaml(path):
 
 def write_yaml(path, value):
     write_bytes(path, yaml.safe_dump(value, sort_keys=False, allow_unicode=True).encode())
+
+
+def visible_input(rel):
+    """Authoring exports can contain editor metadata at any depth."""
+    return all(not part.startswith(".") for part in Path(rel).parts)
 
 
 def files(root):

@@ -12,7 +12,7 @@ const EN_STOPWORDS = new Set([
   "the", "a", "an", "of", "to", "in", "on", "for", "with", "by", "from", "as", "at",
   "into", "over", "while", "every", "that", "this", "is", "are", "be", "or", "and", "when", "after", "makes",
 ]);
-const ID_SHAPED = /^(?:[a-z][a-z0-9_-]*\/)?(?:[A-Z][A-Z0-9]*-\d+|NEG-[A-Z0-9-]+)$/;
+const ID_SHAPED = /^(?:[a-z][a-z0-9_-]{0,62}\/)?(?:[A-Z][A-Z0-9]*-\d+|NEG-[A-Z0-9-]+)$/;
 // Old Markdown ids (inference 1.44 / K9.3, training HW.01 / RL-RO.01), retired 2026-10-26.
 const LEGACY_ID_SHAPED = /^(?:\d+|[A-Z][A-Z0-9-]*)\.\d+$/;
 
@@ -220,7 +220,7 @@ export class Index {
   // Exact id, name / alias, then name substring for non-ID queries. Returns row numbers. Old
   // Markdown ids are not resolved (the UI explains, see LEGACY_ID_SHAPED).
   lookup(q) {
-    if (q.includes("/")) return this.exactLookup(q);
+    if (q.includes("/") && ID_SHAPED.test(q)) return this.exactLookup(q);
     if (this.byId.has(q)) return this.byId.get(q);
     // an unknown catalog ID must not partially match another
     if (ID_SHAPED.test(q) || LEGACY_ID_SHAPED.test(q)) return [];
@@ -237,7 +237,7 @@ export class Index {
   // Only the exact tiers of lookup (id, name/alias): the page shows these as an
   // "ID match" above the search results, where a name-substring hit would be noise.
   exactLookup(q) {
-    if (q.includes("/")) {
+    if (q.includes("/") && ID_SHAPED.test(q)) {
       const row = this.byKey.get(q.replace("/", "\u0000"));
       return row === undefined ? [] : [row];
     }

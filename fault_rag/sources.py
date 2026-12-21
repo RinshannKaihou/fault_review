@@ -9,7 +9,7 @@ import tempfile
 from . import adapters, packs
 from .store import (ENTRY_ID, NEG_ID, canonical, digest, exclusive, file_digest, files, home,
                     install_tree, load_lines, name, private_dir, read_yaml, require,
-                    resolve_arg, tree_pin, write_json, write_lines, write_yaml)
+                    resolve_arg, tree_pin, visible_input, write_json, write_lines, write_yaml)
 
 
 def workspace(value):
@@ -93,7 +93,7 @@ def adopt(repo, directory, owner=None):
         recipe = _recipe({"source": repo, "adapter": "adopt", "owner": owner or repo})
         _initialize(stage, recipe)
         for rel, path in files(src):
-            if path.name.startswith("."):
+            if not visible_input(rel):
                 continue
             if rel.startswith("drafts/"):
                 _copy(path, stage / rel)
@@ -150,7 +150,7 @@ def _freeze_snapshot(root, src):
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             _copy(src, Path(tmp) / src.name)
             return install_tree(Path(tmp), snapshots)
-    return install_tree(src, snapshots, include=lambda r: not r.startswith("."))
+    return install_tree(src, snapshots, include=visible_input)
 
 
 def prepare(recipe_path, snapshot):

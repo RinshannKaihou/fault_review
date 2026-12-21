@@ -5,10 +5,12 @@ import sys
 from . import embed as embed_mod
 from . import rerank as rerank_mod
 from .index import get_index, tokenize
+from .store import NAME
 
 RRF_K = 60
 # Old Markdown ids (inference 1.44 / K9.3, training HW.01 / RL-RO.01), retired 2026-10-26.
 LEGACY_ID_RE = re.compile(r"(?:\d+|[A-Z][A-Z0-9-]*)\.\d+")
+ID_SHAPED = re.compile(r"[A-Z][A-Z0-9]*-\d+|NEG-[A-Z0-9-]+")
 
 
 def _entry_type(e):
@@ -101,7 +103,8 @@ def search(query, topk=8, mode="hybrid", repo=None, category=None,
                   "(e.g. KV缓存) or neg_rejected / neg_blindspot / neg_appendix; `stats` lists them "
                   "under by_category. Old categories (cat1 / KV9 / HW ...) were retired 2026-10-26.",
                   file=sys.stderr)
-        if pattern and not any((e.get("pattern") or "") == pattern for e in idx.entries):
+        if pattern and not any(_passes(e, pattern=pattern, include_pointers=True)
+                               for e in idx.entries):
             print(f"fault-rag: no indexed entry belongs to pattern {pattern!r} "
                   "(use a pattern ID or repo/pattern).", file=sys.stderr)
         return []
@@ -165,7 +168,7 @@ def lookup(q):
     idx = get_index()
     rows = []
     owner, sep, local = q.partition("/")
-    if sep:
+    if sep and NAME.fullmatch(owner) and ID_SHAPED.fullmatch(local):
         rows = [i for i in idx.by_id.get(local, []) if idx.entries[i]["repo"] == owner]
         if not rows:
             _report_inactive(idx, local, owner)
@@ -177,7 +180,7 @@ def lookup(q):
               f"resolved. Find its INF-/TRN- id in catalogs/{repo}/id_registry.tsv, or with "
               f"`tools/catalog_tool.py find {q}` in the upstream catalog repo (also covers merged ids).",
               file=sys.stderr)
-    elif re.fullmatch(r"[A-Z][A-Z0-9]*-\d+|NEG-[A-Z0-9-]+", q):
+    elif ID_SHAPED.fullmatch(q):
         _report_inactive(idx, q)
     elif q in idx.by_name:
         rows = idx.by_name[q]

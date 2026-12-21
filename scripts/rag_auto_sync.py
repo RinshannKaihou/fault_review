@@ -49,6 +49,7 @@ DEFAULT_RAG_ROOT = SCRIPT_DIR.parent
 DEFAULT_UPSTREAM_ROOT = Path("/workspace")
 DEFAULT_FEEDBACK_DIR = Path("/root/.hermes/profiles/third/cache/rag_feedback")
 REPOS = ("inference", "training")
+INDEX_SEED = ("entries.jsonl", "embeddings.npy", "meta.json")
 UPSTREAM_NAMES = {"inference": "inference_error_review", "training": "training_error_review"}
 
 
@@ -581,11 +582,14 @@ def prepare_worktree_links(rag_root: Path, wt_dir: Path) -> None:
         return
     try:
         with seed.open(encoding="utf-8") as f:
-            if any(json.loads(line).get("repo") not in REPOS for line in f):
-                return
-    except (AttributeError, ValueError):
+            for line in f:
+                row = json.loads(line)
+                if (row.get("repo") not in REPOS or
+                        any(link.get("repo") not in REPOS for link in row.get("links", []))):
+                    return
+    except (AttributeError, TypeError, ValueError):
         return
-    for fname in ("entries.jsonl", "embeddings.npy"):
+    for fname in INDEX_SEED:
         src_f = rag_root / "data" / fname
         dst_f = wt_data / fname
         if src_f.is_file() and not dst_f.exists():
@@ -1428,7 +1432,6 @@ def _run_sync_locked(
         stamp_path = rag_root / "data" / ".sync-index.json"
         idle = not has_catalog_changes and not args.force
         rebuild = False
-        seed_names = ("entries.jsonl", "embeddings.npy")
         seed_dir = tmp_parent / "verified_index"
         if not args.lexical_only and not (idle and args.dry_run):
             # Validate the seed against HEAD before any full build, including --force.
@@ -1441,7 +1444,7 @@ def _run_sync_locked(
             if not idle and not rebuild:
                 # Freeze the actual copies outside the worktree before any gate writes.
                 seed_dir.mkdir()
-                for name in seed_names:
+                for name in INDEX_SEED:
                     path = wt_dir / "data" / name
                     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != stamp["files"][name]:
                         rebuild = True
@@ -1451,7 +1454,7 @@ def _run_sync_locked(
 
         def run_gates():
             if not args.lexical_only:
-                for name in seed_names:
+                for name in INDEX_SEED:
                     path = wt_dir / "data" / name
                     path.unlink(missing_ok=True)
                     if not rebuild:

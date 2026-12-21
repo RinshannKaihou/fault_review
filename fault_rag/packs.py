@@ -100,10 +100,59 @@ def validate_entry(y, filename, vocab):
     return report.warnings
 
 
+def _validate_cases(path, repo, visible):
+    """Use the public case schema, deferring only foreign membership to composition."""
+    if not path.exists():
+        return
+    from eval import run_eval
+
+    keys = {(repo, eid) for eid in visible}
+    try:
+        cases = load_lines(path)
+        for case in cases:
+            require(isinstance(case, dict) and isinstance(case.get("relevant"), list),
+                    "expected a case with relevant entries")
+            for ref in case["relevant"]:
+                require(isinstance(ref, dict), "expected a qualified relevant entry")
+                owner, eid = target(repo, ref)
+                if owner != repo:
+                    keys.add((owner, eid))
+        run_eval.validate_cases(cases, keys)
+        for case in cases:
+            for key, value in case["filters"].items():
+                expected = bool if key in ("include_neg", "include_pointers") else str
+                require(isinstance(value, expected), f"invalid filter {key}")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"eval/cases.jsonl: {exc}") from exc
+
+
+def _validate_graph(path, repo, entries, warnings):
+    from topology import lifecycle
+
+    eid = path.stem
+    require(eid in entries and entries[eid]["status"] == "active" and
+            entries[eid]["kind"] == "故障", f"orphan graph {eid}")
+    reviewed = load_json(path)
+    require(isinstance(reviewed, dict) and reviewed.get("id") == eid and
+            isinstance(reviewed.get("graph"), dict) and reviewed["graph"].get("id") == eid
+            and isinstance(reviewed.get("model"), str) and reviewed["model"].strip()
+            and isinstance(reviewed.get("sha256"), str) and
+            re.fullmatch("[a-f0-9]{64}", reviewed["sha256"]), f"invalid graph metadata {eid}")
+    entry = path.parent.parent / "entries" / (eid + ".yaml")
+    if reviewed["sha256"] != hexkey(file_digest(entry)):
+        # An obsolete graph is never rendered or bound to the new evidence.
+        warnings.append(f"{eid}: stale graph, using the basic view")
+        return
+    try:
+        lifecycle.bind(reviewed["graph"], entries[eid], lifecycle.ontology(), (repo, entry.name))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{eid}: invalid graph: {exc}") from exc
+
+
 def validate_payload(root, repo):
     """Validate only source-local identities. External resolution happens at build."""
     vocab = validate.load_vocab()
-    entries, patterns, negatives, warnings, legacy = {}, set(), set(), [], Counter()
+    entries, patterns, negatives, warnings, legacy = {}, set(), {}, [], Counter()
     for rel, path in files(root):
         if rel == "catalog.json":
             continue
@@ -119,15 +168,21 @@ def validate_payload(root, repo):
             patterns.add(path.stem)
         elif rel.startswith("negatives/"):
             require(path.read_text(encoding="utf-8").strip(), f"empty negative: {rel}")
-            require(not path.stem.startswith(("INF-", "TRN-", "PAT-")), "reserved negative ID")
             require(path.stem not in negatives, f"duplicate negative {path.stem}")
-            negatives.add(path.stem)
+            negatives[path.stem] = path
         elif rel in ("rejected.md", "blindspots.md"):
             chunks = parse.parse_negative_doc(str(path), repo, path.stem.rstrip("s"))
-            require(not negatives.intersection(c["id"] for c in chunks), "duplicate negative")
-            negatives.update(c["id"] for c in chunks)
-    require(not (entries.keys() & negatives), "ID reused across negative and entry")
+            for chunk in chunks:
+                require(chunk["id"] not in negatives, "duplicate negative")
+                negatives[chunk["id"]] = path
+    for eid in negatives:
+        require(not eid.startswith("PAT-") and parse.target_key(repo, eid)[0] == repo,
+                f"reserved negative ID {eid}")
+    require(not (entries.keys() & negatives.keys()), "ID reused across negative and entry")
     require(not any(n > 1 for n in legacy.values()), "duplicate local legacy ID")
+    visible = {eid: root / "entries" / (eid + ".yaml") for eid, y in entries.items()
+               if y["status"] == "active"}
+    visible.update(negatives)
     redirects = {}
     for eid, y in entries.items():
         if y.get("pattern"):
@@ -144,6 +199,8 @@ def validate_payload(root, repo):
             r, dest = target(repo, rel["target"])
             if r == repo:
                 require(dest in entries or dest in negatives, f"{eid}: missing target {dest}")
+                if y["status"] == "active" and dest in entries:
+                    require(entries[dest]["status"] != "retired", f"{eid}: inactive target {dest}")
     for eid in redirects:
         seen = set()
         while eid in redirects:
@@ -152,13 +209,8 @@ def validate_payload(root, repo):
             eid = redirects[eid]
         require(entries[eid]["status"] == "active", f"merge ends at inactive target {eid}")
     for path in (root / "graphs").glob("*.json"):
-        require(path.stem in entries and entries[path.stem]["status"] == "active",
-                f"orphan graph {path.stem}")
-        reviewed = load_json(path)
-        require(isinstance(reviewed, dict) and reviewed.get("id") == path.stem and
-                isinstance(reviewed.get("graph"), dict) and reviewed["graph"].get("id") == path.stem
-                and reviewed.get("model") and re.fullmatch("[a-f0-9]{64}", str(reviewed.get("sha256"))),
-                f"invalid graph metadata {path.stem}")
+        _validate_graph(path, repo, entries, warnings)
+    _validate_cases(root / "eval/cases.jsonl", repo, visible)
     lineage = load_lines(root / "lineage.jsonl")
     seen = set()
     for record in lineage:
@@ -176,12 +228,18 @@ def validate_payload(root, repo):
             hexkey(span["digest"])
     assertions = load_lines(root / "relations.jsonl")
     for rel in assertions:
-        require(isinstance(rel, dict) and rel.get("kind") in ("cross", "var") and rel.get("evidence"),
+        require(isinstance(rel, dict) and rel.get("kind") in ("cross", "var") and
+                isinstance(rel.get("evidence"), str) and rel["evidence"].strip(),
                 "reviewed edges require evidence and a relation kind")
         for side in ("source", "target"):
             require(isinstance(rel.get(side), dict), "edges require qualified endpoints")
-            target(repo, rel[side])
-            hexkey(rel[side + "_digest"])
+            owner, eid = target(repo, rel[side])
+            pin = rel.get(side + "_digest")
+            require(isinstance(pin, str), f"missing {side}_digest")
+            hexkey(pin)
+            if owner == repo:
+                require(eid in visible, f"unknown or inactive local {side} {eid}")
+                require(file_digest(visible[eid]) == pin, f"stale {side}_digest for {eid}")
     require(entries or negatives or assertions, "empty pack")
     return {"entries": len(entries), "negative": len(negatives), "assertions": len(assertions),
             "warnings": warnings}
@@ -220,10 +278,16 @@ def pack_root(repo, pin):
     return home() / "store" / "packs" / name(repo, source=True) / hexkey(pin)
 
 
-def import_pack(path):
-    """An explicit directory is the trust decision. Install a checked local copy."""
+def inspect_pack(path, expected=None, expected_pin=None):
+    """Read and validate a candidate before any copy into the store."""
     pin = tree_pin(path)
-    manifest = read_pack(path)
+    require(expected_pin is None or pin == expected_pin, f"{expected}: pack digest mismatch")
+    return pin, read_pack(path, expected)
+
+
+def import_pack(path):
+    """Install a checked local copy for a source release."""
+    pin, manifest = inspect_pack(path)
     repo = manifest["repo"]
     dest = pack_root(repo, pin)
     install_tree(path, dest.parent, pin=pin)
