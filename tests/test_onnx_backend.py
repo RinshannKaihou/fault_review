@@ -321,7 +321,8 @@ class EntrypointFallbackTests(unittest.TestCase):
         wrapper = os.path.join(E.ROOT, "fault-rag")
         if not os.path.exists(I.ENTRIES_JSONL):
             self.skipTest("index not built")
-        proc = subprocess.run([wrapper, "stats"], capture_output=True, text=True, check=True)
+        proc = subprocess.run([wrapper, "--profile", "public", "stats"],
+                              capture_output=True, text=True, check=True)
         payload = json.loads(proc.stdout)
         self.assertGreater(payload["total"], 0)
 

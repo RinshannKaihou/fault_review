@@ -1,17 +1,32 @@
 # AGENTS — fault-rag 使用约定
 
 本仓库是**故障编目检索工具**（RAG），供任意 interactive agent CLI 通过 Bash 调用。
-不是在维护编目本身——编目真源在 `/workspace/inference_error_review` 与
-`/workspace/training_error_review`，本仓库对它们**严格只读**。检索与引用读的是
+用户要求**接入新来源**时，先读 [README 的首次接入示例](README.md#组合私有编目)和[下方操作约定](#私有组合)。新来源放在仓库外。
+
+公开编目真源在 `/workspace/inference_error_review` 与
+`/workspace/training_error_review`，本仓库对它们**严格只读**。公开检索与引用读的是
 `catalogs/` 下的 vendored 快照：两个编目的结构化条目 `catalogs/<repo>/entries/*.yaml`（每日 `03:30 UTC` 在每日审计完成后由 `scripts/rag_auto_sync.py sync` 在隔离 `git worktree` 中经四道质量门禁自动同步已转正的 `active` 条目，新建 `pending_audit` 与单条门禁冲突项自动隔离暂缓；快照对应的上游提交见 `catalogs/SOURCES.txt`）。
 
 ## 入口
 
 ```bash
-/workspace/RAG/fault_review/fault-rag <cmd>     # 从任意 cwd 调用
+./fault-rag --help                  # 从克隆的仓库根目录调用
+./fault-rag source --help           # 准备、审核和发布一个来源
+./fault-rag profile --help          # 组合、构建、激活和回滚
 ```
 
-stdout 一律是 JSON。出错信息在 stderr。
+在其他目录可使用启动器的绝对路径。业务命令的 stdout 是 JSON，帮助文本由 `--help` 输出，错误信息在 stderr。
+
+## 私有组合
+
+1. **先识别输入。** 原始表格或文档用 [`source init` 和 `source prepare`](docs/catalog-composition.md#from-a-raw-export)。已审核的 `entries/*.yaml` 用 [`source adopt`](docs/catalog-composition.md#from-an-existing-curated-directory)。已有含 `catalog.json` 的发布包时，直接进入第 3 步。
+2. **审核后发布。** 从 `source status <来源>` 读取 `pending[].id`、`draft` 和 `blocked`。逐条核对原文、证据、置信度和敏感信息，通过审核的记录用 `source review <来源> <编号> --action approve` 批准。运行 `source check <来源>` 和 `source release <来源>`，将返回的 `path` 作为 `--pack` 的目录。保留 `pin` 便于后续更新。
+3. **选择组合。** 从公开版开始可执行 `./fault-rag profile init --name team --lexical`，无需下载模型或先执行公开 `reindex`。已有组合先用 `profile show` 核对 `active` 与 `desired`。`profile add --from` 从 `desired` 锁派生，使用 [`--out` 保留旧组合](README.md#扩展现有组合)。同来源换版本用 `profile update --expected` 指定该来源的旧 `pin`。
+4. **构建成功后再激活。** 依次执行 `profile build --lock <组合> --check`、`profile activate --name <组合>`。确认 `profile show` 的 `active` 与 `desired` 一致，检查 `stats.by_repo`、一条已审核编号的 `lookup` 和带 `--repo <来源>` 的检索。若构建失败，保留当前版本并报告错误。
+
+公开查询可显式使用 `fault-rag --profile public stats`。用户指定私有组合时，查询、精确查找和关联遍历均使用同一个 `--profile <name>`（放在子命令前）。用 `profile show <name>` 核对已激活版本。仅词法构建需显式指定 `search ... --mode bm25`。跨来源编号可能重名，请使用 `lookup <repo>/<id>` 和 `related <repo>/<id>`，按结果原样保留 repo、ID、名称、置信度和 file。
+
+私有工作区、发布目录、锁和索引保存在仓库外的 `$FAULT_RAG_HOME`（默认 `~/.fault-rag`）。`reindex`、同步脚本和 Pages 只构建公开快照。私有组合通过 `profile build` 和 `profile activate` 更新。不要将私有条目、评测结果或站点加入公开提交。见[组合架构与操作说明](docs/catalog-composition.md)。
 
 ## 推理后端
 
@@ -43,7 +58,7 @@ int8 量化档不得引入：重排分数在 12/12 池换序。纯词法使用�
   `--no-rerank` 跳过重排（约 1–6 秒），只在需要快速粗查时用。`rerank_rank`（0 起）是重排名次，
   `null` 表示没经过重排（`--no-rerank`、
   `--mode bm25|dense`，或精排模型缺失——缺失时 stderr 会提示，输出的 `reranked` 为 false）。
-- 过滤：`--repo inference|training`、`--category <原因子系统，如 KV缓存；或负结果类型 neg_rejected 等，可选值见 stats>`、
+- 过滤：`--repo inference|training`（私有组合也可指定已选来源名）、`--category <原因子系统，如 KV缓存；或负结果类型 neg_rejected 等，可选值见 stats>`、
   `--pattern PAT-INF-0035`（只看该故障模式这一族）、
   `--confidence verified|documented|speculative`、
   `--no-neg`（排除负结果块）、`--include-pointers`（显式包含指针行）、
@@ -86,7 +101,7 @@ int8 量化档不得引入：重排分数在 12/12 池换序。纯词法使用�
 ## 本仓库不做什么
 
 - 不写进两个编目仓库（连 `data/` 也不放那边）；`catalogs/` 只是它们的只读快照，不在此手工编辑。
-- 不缓存查询结果当知识——条目以 reindex 后的 `data/entries.jsonl` 为准。
+- 不缓存查询结果当知识。公开索引读取 `data/entries.jsonl`，私有组合读取 `profile show` 返回的 `index` 目录下的 `entries.jsonl`。
 - 不把 `speculative` 条目当检测结论；检索到负结果要如实转告。
 
 ## 发布前检索质量门禁

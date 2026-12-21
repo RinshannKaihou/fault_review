@@ -26,6 +26,7 @@ import argparse
 import datetime
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -51,6 +52,14 @@ VENDOR = {
     "ort-wasm-simd-threaded.wasm": "onnxruntime-web/dist/ort-wasm-simd-threaded.wasm",
 }
 
+# Explicitly enumerate copied assets so a local export in src/ cannot enter Pages.
+ASSETS = (
+    "app.js", "index.html", "lifecycle.css", "lifecycle.js", "model.json", "search.js",
+    "semantic.js", "style.css", "fonts/OFL.txt", "fonts/barlow-semi-condensed-600.woff2",
+    "licenses/Apache-2.0.txt", "licenses/README.txt", "licenses/huggingface-jinja-MIT.txt",
+    "licenses/onnxruntime-MIT.txt", "licenses/onnxruntime-ThirdPartyNotices.txt",
+)
+
 
 def tokenize(text):
     """Compound-aware Latin/code tokens plus overlapping CJK bigrams (a lone CJK char stands for itself).
@@ -66,6 +75,8 @@ def tokenize(text):
 
 
 def rel(path):
+    if not os.path.isabs(path):
+        return path
     return os.path.relpath(path, ROOT).replace(os.sep, "/")
 
 
@@ -77,7 +88,7 @@ def entry_yaml(e):
 
     if not e["file"].endswith(".yaml"):
         return None
-    y = yaml.safe_load(e["raw"]) or {}
+    y = yaml.load(e["raw"], Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
     y.pop("migration", None)
     y.pop("legacy_ids", None)
     for key in ("category", "section"):
@@ -136,9 +147,9 @@ def bm25_payload(entries):
             "avgdl": bm.avgdl, "dl": bm.dl, "postings": postings}
 
 
-def read_sources():
+def read_sources(base=None):
     out = []
-    with open(os.path.join(ROOT, "catalogs", "SOURCES.txt"), encoding="utf-8") as f:
+    with open(os.path.join(base or os.path.join(ROOT, "catalogs"), "SOURCES.txt"), encoding="utf-8") as f:
         for line in f:
             if line.startswith("#") or not line.strip():
                 continue
@@ -174,12 +185,45 @@ def counted(values):
 
 
 def write_json(path, obj, pretty=False):
+    def yaml_date(value):
+        if isinstance(value, datetime.date):
+            return value.isoformat()
+        raise TypeError(f"cannot serialize {type(value).__name__}")
+
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
-        if pretty:
-            json.dump(obj, f, ensure_ascii=False, indent=1)
-        else:
-            json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+        json.dump(obj, f, ensure_ascii=False, default=yaml_date, allow_nan=False,
+                  **({"indent": 1} if pretty else {"separators": (",", ":")}))
+
+
+def check_public_output(out, meta, docs, entries):
+    """Validate the files that will actually ship against a fresh public projection."""
+    from fault_rag.store import files, load_json, require
+
+    root = Path(out)
+    require(not meta.get("private") and len(docs) == len(entries), "unexpected site corpus")
+    expected = set(ASSETS) | {".nojekyll", "lifecycle.html", "data/meta.json",
+                              "data/docs.json", "data/bm25.json"}
+    mark_name_collisions(entries)
+    for doc, e in zip(docs, entries, strict=True):
+        require(e["repo"] in parse_mod.BUILTIN_REPOS and
+                all(link["repo"] in parse_mod.BUILTIN_REPOS for link in e["links"]),
+                "unexpected source in public projection")
+        y = entry_yaml(e)
+        row = {k: v for k, v in doc.items() if k not in ("lifecycle", "lifecycle_state")}
+        require(row == doc_row(e, y), "unexpected public search row")
+        detail = f"data/entry/{e['repo']}/{e['id']}.json"
+        expected.add(detail)
+        require(load_json(root / detail) == entry_detail(e, y), "unexpected public detail")
+    if meta.get("semantic"):
+        expected.add("data/vectors.f32")
+        expected.update("vendor/" + filename for filename in VENDOR)
+        spec = meta["semantic"]
+        require(spec["n"] == len(entries) and (root / "data/vectors.f32").stat().st_size ==
+                4 * spec["dim"] * len(entries), "public vectors have unexpected dimensions")
+    require({rel for rel, _ in files(root)} == expected, "unexpected or missing site files")
+    require(load_json(root / "data/bm25.json") == bm25_payload(entries),
+            "unexpected terms in public keyword index")
 
 
 def main(argv=None):
@@ -188,34 +232,58 @@ def main(argv=None):
     ap.add_argument("--no-vectors", action="store_true",
                     help="skip the semantic tier (no node / model needed)")
     args = ap.parse_args(argv)
+    entries = parse_mod.parse_all(include_extra=False)
+    if any(e["repo"] not in parse_mod.BUILTIN_REPOS or
+           any(l["repo"] not in parse_mod.BUILTIN_REPOS for l in e["links"])
+           for e in entries):
+        raise SystemExit("refusing to publish non-public rows or links")
+    _build(entries, os.path.abspath(args.out), args.no_vectors)
 
+
+def build_private(out, entries, base, releases):
+    """A private site is packaged only under an unpublished generation."""
+    from fault_rag.store import home, require
+    require(out.resolve().is_relative_to(home() / "generations") and not out.exists(),
+            "private site requires a fresh generation output")
+    _build(entries, str(out), True, base=base, releases=releases)
+
+
+def _build(entries, out, no_vectors, *, base=None, releases=None):
+    private = releases is not None
     with open(os.path.join(HERE, "src", "model.json"), encoding="utf-8") as f:
         model = json.load(f)
 
-    entries = parse_mod.parse_all()
     mark_name_collisions(entries)
 
-    out = os.path.abspath(args.out)
     if os.path.isdir(out):
         previous_build = (os.path.exists(os.path.join(out, "data", "meta.json"))
                           or os.path.exists(os.path.join(out, "data", "docs.json")))
         if os.listdir(out) and not previous_build:
             raise SystemExit(f"refusing to replace {out}: not empty and not a previous site build")
         shutil.rmtree(out)
-    shutil.copytree(os.path.join(HERE, "src"), out)
+    for relpath in ASSETS:
+        dest = Path(out) / relpath
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(HERE) / "src" / relpath, dest)
     open(os.path.join(out, ".nojekyll"), "w").close()
     data = os.path.join(out, "data")
 
     ys = [entry_yaml(e) for e in entries]
     docs_rows = [doc_row(e, y) for e, y in zip(entries, ys)]
-    lifecycle_meta = lifecycle.build_site(out, docs_rows)
+    if private:
+        for e, y in zip(entries, ys):
+            if y is not None:
+                y["relations"] = e.get("relations", [])
+        lifecycle_meta = lifecycle.build_private_site(out, docs_rows, entries, base, releases)
+    else:
+        lifecycle_meta = lifecycle.build_site(out, docs_rows)
     write_json(os.path.join(data, "docs.json"), docs_rows)
     write_json(os.path.join(data, "bm25.json"), bm25_payload(entries))
     for e, y in zip(entries, ys):
         write_json(os.path.join(data, "entry", e["repo"], e["id"] + ".json"), entry_detail(e, y))
 
     semantic = None
-    if not args.no_vectors:
+    if not no_vectors:
         nm = os.path.join(HERE, "node_modules")
         missing = [src for src in VENDOR.values() if not os.path.exists(os.path.join(nm, src))]
         if missing:
@@ -236,9 +304,10 @@ def main(argv=None):
     commit = os.environ.get("GITHUB_SHA") or git("rev-parse", "HEAD")
     meta = {
         "built_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "site_commit": commit,
-        "repo_url": repo_url(),
-        "sources": read_sources(),
+        "site_commit": None if private else commit,
+        "repo_url": None if private else repo_url(),
+        "private": private,
+        "sources": read_sources(base),
         "counts": {
             "total": len(entries),
             "by_repo": dict(counted(e["repo"] for e in entries)),
@@ -247,7 +316,7 @@ def main(argv=None):
         },
         "filters": {
             "category": {r: counted(e["category"] for e in entries if e["repo"] == r and not e["neg"])
-                         for r in ("inference", "training")},
+                         for r in list(dict.fromkeys(["inference", "training", *(e["repo"] for e in entries)]))},
             "confidence": [c for c, _ in counted(e.get("confidence") for e in entries)],
         },
         "tokenizer": TOKENIZER,
@@ -256,6 +325,8 @@ def main(argv=None):
     }
     write_json(os.path.join(data, "meta.json"), meta, pretty=True)
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
+    if private:
+        return
     print(f"site built: {out} ({len(entries)} entries, {size / 2**20:.1f} MB, "
           f"semantic={'on' if semantic else 'off'})")
 

@@ -7,6 +7,8 @@
 #   scripts/sync_catalogs.sh                  # full sync: CLI reindex + CLI gate + Web gate
 #   scripts/sync_catalogs.sh --lexical-only   # model-free sync: lexical CLI index + Web BM25 gate
 set -euo pipefail
+export FAULT_RAG_PROFILE=public FAULT_RAG_NO_EXTRA=1
+unset FAULT_RAG_EXTRA_CATALOGS FAULT_RAG_HOME
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 

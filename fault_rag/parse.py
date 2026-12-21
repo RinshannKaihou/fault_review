@@ -36,10 +36,14 @@ import hashlib
 import json
 import os
 import re
+import sys
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 CATALOGS = os.path.join(ROOT, "catalogs")
+LOCAL_CATALOGS = os.path.join(ROOT, "local_catalogs")
+BUILTIN_REPOS = frozenset({"inference", "training"})
 
 INFERENCE_MASTER = os.path.join(CATALOGS, "inference", "FAULT_MASTER_REFERENCE.zh.md")
 INFERENCE_REJECTED = os.path.join(CATALOGS, "inference", "rejected.md")
@@ -275,7 +279,13 @@ def parse_negative_doc(path, repo, kind):
         lines = f.readlines()
 
     base = os.path.basename(path).replace(".md", "").upper().replace("_", "-")
-    id_prefix = f"NEG-INF-{base}" if repo == "inference" else f"NEG-{base}"
+    if repo == "inference":
+        id_prefix = f"NEG-INF-{base}"
+    elif repo == "training":
+        id_prefix = f"NEG-{base}"
+    else:
+        repo_tag = re.sub(r"[^A-Za-z0-9]+", "-", repo).strip("-").upper() or "EXTRA"
+        id_prefix = f"NEG-{repo_tag}-{base}"
     chunks = []
     cur_title, cur_start, cur_lines = None, 1, []
 
@@ -397,33 +407,96 @@ def load_pattern_meta(path):
     return out
 
 
-def load_inactive_entries():
-    """Return {id: {repo, id, status, merged_into, title, remarks}} for merged/retired entries so
-    exact `lookup` can explain why an ID is absent instead of silently returning []."""
-    import yaml
+def _has_catalog_content(path):
+    return (
+        os.path.isdir(os.path.join(path, "entries"))
+        or os.path.exists(os.path.join(path, "rejected.md"))
+        or os.path.exists(os.path.join(path, "blindspots.md"))
+    )
 
-    out = {}
-    for path, repo in ((INFERENCE_ENTRIES, "inference"), (TRAINING_ENTRIES, "training")):
-        if not os.path.isdir(path):
-            continue
-        for name in sorted(os.listdir(path)):
-            if not name.endswith(".yaml"):
+
+def inventory_mounts():
+    """List every legacy candidate for adoption, including conflicts and missing mounts."""
+    found = []
+    raw_env = os.environ.get("FAULT_RAG_EXTRA_CATALOGS", "").strip()
+    if raw_env:
+        for spec in raw_env.split(os.pathsep):
+            spec = spec.strip()
+            if not spec:
                 continue
-            with open(os.path.join(path, name), encoding="utf-8") as fh:
-                y = yaml.safe_load(fh) or {}
-            if y.get("status") in SKIP_STATUSES and y.get("id"):
-                out[y["id"]] = {
-                    "repo": repo,
-                    "id": y["id"],
-                    "status": y.get("status"),
-                    "merged_into": y.get("merged_into"),
-                    "title": y.get("title"),
-                    "remarks": y.get("remarks"),
-                }
+            if "=" in spec:
+                repo, raw_path = spec.split("=", 1)
+                repo = repo.strip()
+                raw_path = raw_path.strip()
+            else:
+                raw_path = spec
+                repo = os.path.basename(os.path.normpath(os.path.expanduser(raw_path)))
+            if not repo or not raw_path:
+                continue
+            path = os.path.expanduser(raw_path)
+            if not os.path.isabs(path):
+                path = os.path.join(ROOT, path)
+            path = os.path.normpath(path)
+            found.append((repo, path))
+
+    if os.path.isdir(LOCAL_CATALOGS):
+        for name in sorted(os.listdir(LOCAL_CATALOGS)):
+            if name.startswith((".", "_")):
+                continue
+            cand = os.path.join(LOCAL_CATALOGS, name)
+            if os.path.isdir(cand) and _has_catalog_content(cand):
+                found.append((name, cand))
+
+    return [{"repo": repo, "path": path, "missing": not _has_catalog_content(path),
+             "conflict": repo in BUILTIN_REPOS or sum(r == repo for r, _ in found) > 1}
+            for repo, path in found]
+
+
+def discover_extra_catalogs():
+    """Compatibility reader for explicit migration checks. Never used by a public build."""
+    if os.environ.get("FAULT_RAG_NO_EXTRA", "").lower() in ("1", "true", "yes"):
+        return []
+    found = []
+    for item in inventory_mounts():
+        repo, path = item["repo"], item["path"]
+        if repo in BUILTIN_REPOS:
+            raise ValueError(f"extra catalog repo {repo!r} conflicts with builtin catalog")
+        if item["conflict"]:
+            raise ValueError(f"conflicting legacy mounts for {repo}")
+        if item["missing"]:
+            print(f"fault-rag: extra catalog does not exist: {repo}={path}", file=sys.stderr)
+        else:
+            found.append((repo, path))
+    return found
+
+
+def _yaml(text):
+    import yaml
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
+def _inactive(repo, y):
+    return {"repo": repo, **{k: y.get(k) for k in
+            ("id", "status", "merged_into", "title", "remarks")}}
+
+
+def load_inactive_entries(include_extra=False):
+    """Legacy public diagnostics. Profiles keep their own immutable inactive records."""
+    dirs = [(repo, os.path.join(CATALOGS, repo)) for repo in sorted(BUILTIN_REPOS)]
+    if include_extra:
+        dirs.extend(discover_extra_catalogs())
+    out = {}
+    for repo, root in dirs:
+        for path in sorted((Path(root) / "entries").glob("*.yaml")):
+            y = _yaml(path.read_bytes())
+            if y.get("status") in SKIP_STATUSES:
+                if y["id"] in out:
+                    raise ValueError("ambiguous inactive ID in legacy imports")
+                out[y["id"]] = _inactive(repo, y)
     return out
 
 
-def parse_yaml_entries(path, repo, patterns=None):
+def parse_yaml_entries(path, repo, patterns=None, inactive=None):
     """One entry per catalog/entries/<ID>.yaml, in the schema the index and search already use."""
     import yaml
 
@@ -435,8 +508,10 @@ def parse_yaml_entries(path, repo, patterns=None):
         fp = os.path.join(path, name)
         with open(fp, encoding="utf-8") as fh:
             text = fh.read()
-        y = yaml.safe_load(text)
+        y = _yaml(text)
         if y.get("status") in SKIP_STATUSES:
+            if inactive is not None:
+                inactive.append(_inactive(repo, y))
             continue
         cause, effect = y.get("cause") or {}, y.get("effect") or {}
         objs = cause.get("objects") if isinstance(cause.get("objects"), list) else []
@@ -491,6 +566,20 @@ def parse_yaml_entries(path, repo, patterns=None):
     return entries
 
 
+def target_key(repo, target):
+    """Bare references stay local, except for the two historical public namespaces."""
+    if isinstance(target, dict):
+        return target["repo"], target["id"]
+    if "/" in target:
+        r, eid = target.split("/", 1)
+        return r, eid
+    if target.startswith(("INF-", "NEG-INF-")):
+        return "inference", target
+    if target.startswith(("TRN-", "NEG-REJECTED-", "NEG-BLINDSPOTS-")):
+        return "training", target
+    return repo, target
+
+
 def build_links(entries):
     """Wire cross-references between entries.
 
@@ -500,8 +589,12 @@ def build_links(entries):
     old Markdown id (「与 6.192（…）」); those mentions are resolved within the same repo and guarded
     against decimal/version false positives (e.g. 1.4%, x=-4.5, Nemotron-3.5).
     """
-    by_id, by_legacy_repo = {}, {}
+    by_id, by_legacy_repo, by_key = {}, {}, {}
     for e in entries:
+        key = e["repo"], e["id"]
+        if key in by_key:
+            raise ValueError(f"duplicate entry: {key}")
+        by_key[key] = e
         by_id.setdefault(e["id"], []).append(e)
         for old in e.get("_legacy_ids", []):
             by_legacy_repo.setdefault(e["repo"], {}).setdefault(old, []).append(e)
@@ -534,7 +627,9 @@ def build_links(entries):
     for e in entries:
         for rel in e.get("relations", []):
             kind = "var" if rel.get("kind") == "var" else "cross"
-            for t in by_id.get(rel.get("target"), []):
+            target = rel.get("target")
+            t = by_key.get(target_key(e["repo"], target)) if target else None
+            if t is not None:
                 add_edge(e, kind, t)
                 add_edge(t, kind, e)
         text = e["raw"] if e["neg"] else "\n".join(str(v) for v in e["fields"].values())
@@ -552,8 +647,22 @@ def build_links(entries):
                     start = m.start(1)
                     if start >= 2 and text[start - 1] == "-" and text[start - 2].isalnum():
                         continue
-                for t in table.get(hit, []):
-                    add_edge(e, "mentions", t)
+                if pat is current_pat:
+                    key = target_key(e["repo"], hit)
+                    if e["repo"] not in BUILTIN_REPOS:
+                        qualifier = re.search(r"(?<![\w.:/\\-])([a-z][a-z0-9_-]{0,62})/$",
+                                              text[:m.start(1)])
+                        if qualifier:
+                            key = (qualifier.group(1), hit)
+                        elif text[m.start(1)-1:m.start(1)] == "/" and key[0] == e["repo"]:
+                            # Paths can cite public IDs, but a path segment is not a private owner.
+                            continue
+                    t = by_key.get(key)
+                    if t is not None:
+                        add_edge(e, "mentions", t)
+                else:
+                    for t in table.get(hit, []):
+                        add_edge(e, "mentions", t)
 
     for e in entries:
         links = link_maps[id(e)]
@@ -605,19 +714,51 @@ def embed_text(e):
     return "\n".join(p for p in parts if p)[:4000]
 
 
-def parse_all():
-    inf_pats = load_pattern_meta(INFERENCE_PATTERNS)
-    trn_pats = load_pattern_meta(TRAINING_PATTERNS)
-    entries = []
-    entries += parse_yaml_entries(INFERENCE_ENTRIES, "inference", patterns=inf_pats)
-    entries += parse_yaml_entries(TRAINING_ENTRIES, "training", patterns=trn_pats)
-    entries += parse_negative_doc(TRAINING_REJECTED, "training", "rejected")
-    entries += parse_negative_doc(TRAINING_BLINDSPOTS, "training", "blindspot")
-    if os.path.exists(INFERENCE_REJECTED):
-        entries += parse_negative_doc(INFERENCE_REJECTED, "inference", "rejected")
-    if os.path.exists(INFERENCE_BLINDSPOTS):
-        entries += parse_negative_doc(INFERENCE_BLINDSPOTS, "inference", "blindspot")
-    entries += parse_appendix(INFERENCE_MASTER, "inference")
+def catalog_rows(root, repo, inactive=None):
+    rows = []
+    root = Path(root)
+    if (root / "entries").is_dir():
+        rows += parse_yaml_entries(str(root / "entries"), repo,
+                                   load_pattern_meta(root / "patterns"), inactive)
+    for file, kind in (("rejected.md", "rejected"), ("blindspots.md", "blindspot")):
+        if (root / file).is_file():
+            rows += parse_negative_doc(str(root / file), repo, kind)
+    for path in sorted((root / "negatives").glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        title = text.strip().splitlines()[0].lstrip("# ").strip()
+        rows.append({"repo": repo, "id": path.stem, "name": f"rejected:{title}"[:120],
+                     "category": "neg_rejected", "neg": True, "entry_type": "negative",
+                     "fields": {"content": text}, "raw": text, "file": str(path),
+                     "line": 1, "line_end": len(text.splitlines()), "confidence": None,
+                     "stage": None, "coverage": None, "pattern": None})
+    return rows
+
+
+def public_rows(root, inactive=None):
+    """Preserve the historical public order, including the negative documents."""
+    root = Path(root)
+    inf, trn = root / "inference", root / "training"
+    rows = parse_yaml_entries(str(inf / "entries"), "inference",
+                              load_pattern_meta(inf / "patterns"), inactive)
+    rows += parse_yaml_entries(str(trn / "entries"), "training",
+                               load_pattern_meta(trn / "patterns"), inactive)
+    for repo, directory in (("training", trn), ("inference", inf)):
+        for file, kind in (("rejected.md", "rejected"), ("blindspots.md", "blindspot")):
+            if repo == "training" or (directory / file).exists():
+                rows += parse_negative_doc(str(directory / file), repo, kind)
+    rows += parse_appendix(str(inf / "FAULT_MASTER_REFERENCE.zh.md"), "inference")
+    return rows
+
+
+def parse_all(include_extra=False):
+    entries = public_rows(CATALOGS)
+    if include_extra:
+        for repo, cat_dir in sorted(discover_extra_catalogs()):
+            entries += catalog_rows(cat_dir, repo)
+    return finalize(entries)
+
+
+def finalize(entries):
     entries = build_links(entries)
     for e in entries:
         e.pop("_legacy_ids", None)

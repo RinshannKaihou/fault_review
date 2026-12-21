@@ -17,6 +17,7 @@ ROOT = os.path.dirname(HERE)
 MODEL_DIR = os.path.join(ROOT, "models", "bge-m3")
 
 MAX_LEN = 1024
+DIM = 1024
 _model = None
 _tokenizer = None
 

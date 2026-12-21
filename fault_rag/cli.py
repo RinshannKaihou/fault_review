@@ -23,11 +23,14 @@ def main(argv=None):
         description="Hybrid BM25+bge-m3 retrieval over the inference/training "
                     "fault catalogs. All output is JSON.",
     )
+    p.add_argument("--profile", help="active private profile name, or public for the public index")
     sub = p.add_subparsers(dest="cmd", required=True)
+    from . import profile_cli
+    profile_cli.register(sub)
 
     s = sub.add_parser("search", help="hybrid retrieval over catalog entries")
     s.add_argument("query")
-    s.add_argument("--repo", choices=["inference", "training"])
+    s.add_argument("--repo", help="source name (inference, training or a selected private pack)")
     s.add_argument("--category", help="cause subsystem (e.g. KV缓存, see `stats`) or neg_rejected / neg_blindspot / neg_appendix")
     s.add_argument("--pattern", help="fault pattern id (PAT-0042): only entries in that family")
     s.add_argument("--confidence", choices=["verified", "documented", "speculative"])
@@ -42,7 +45,7 @@ def main(argv=None):
     s.add_argument("--no-rerank", action="store_true",
                    help="skip the cross-encoder stage (hybrid order only; several seconds faster)")
 
-    l = sub.add_parser("lookup", help="exact id (INF-0044 / TRN-0001), snake_name or alias")
+    l = sub.add_parser("lookup", help="exact ID, repo/ID, snake_name or alias")
     l.add_argument("query")
 
     r = sub.add_parser("related", help="walk cross-reference links of an entry")
@@ -60,13 +63,37 @@ def main(argv=None):
 
     args = p.parse_args(argv)
 
-    if args.cmd == "reindex":
-        from . import index as index_mod
+    import yaml
+    from . import index, store
+    try:
+        if args.cmd in ("source", "profile"):
+            if args.profile:
+                p.error("use --profile with query commands only")
+            old_mask = os.umask(0o077)
+            try:
+                _print(profile_cli.run(args))
+            finally:
+                os.umask(old_mask)
+            return 0
+        if args.cmd == "reindex":
+            if args.profile and args.profile != "public":
+                p.error("use profile build --lock NAME for a private profile")
+            _print(index.build(full=args.full, lexical=args.lexical))
+            return 0
+        profile = args.profile or os.environ.get("FAULT_RAG_PROFILE")
+        if not profile and os.getenv("FAULT_RAG_NO_EXTRA", "").lower() not in ("1", "true", "yes"):
+            profile = store.config().get("default_profile")
+        if profile and profile != "public":
+            from .generations import active
+            with index.using_index(active(profile)):
+                return _query(args)
+        return _query(args)
+    except (ValueError, KeyError, OSError, yaml.YAMLError) as exc:
+        print(f"fault-rag: {exc}", file=sys.stderr)
+        return 1
 
-        meta = index_mod.build(full=args.full, lexical=args.lexical)
-        _print(meta)
-        return 0
 
+def _query(args):
     from . import search as search_mod
 
     if args.cmd == "search":

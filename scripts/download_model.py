@@ -13,6 +13,7 @@ by name (see README 精简安装); `all` is for machines that want to switch bac
 int8/quantized exports are deliberately not offered: reranker int8 flipped score
 order in 12/12 measured pools (eval/ACCEPTANCE.md, 2026-11-03).
 """
+import json
 import os
 import sys
 
@@ -44,11 +45,13 @@ def fetch(name):
     else:
         kwargs = {"ignore_patterns": ["*.onnx", "*.msgpack", "onnx/*", "*.h5", "*.tflite"]}
     if name == "web-e5-small":
-        import json
         model_cfg = json.load(open(os.path.join(ROOT, "web", "src", "model.json"), encoding="utf-8"))
         kwargs["revision"] = model_cfg["revision"]
         target_dir = os.path.join(ROOT, "models", "web", "Xenova", "multilingual-e5-small")
     else:
+        # Pin both fp32 formats to the releases covered by the equivalence manifest.
+        with open(os.path.join(ROOT, "fault_rag", "model_pins.json"), encoding="utf-8") as f:
+            kwargs["revision"] = json.load(f)[repo]["revision"]
         target_dir = os.path.join(ROOT, "models", name)
     path = snapshot_download(repo, local_dir=target_dir, **kwargs)
     size = sum(

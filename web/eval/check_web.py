@@ -29,7 +29,7 @@ sys.path.insert(0, WEB)
 
 from eval.run_eval import (check_report, evaluate_cases, load_cases, load_fix_list,  # noqa: E402
                            rank_churn, validate_cases)
-from build_site import tokenize                     # noqa: E402
+from build_site import tokenize, check_public_output  # noqa: E402
 
 SUITES = (   # name, cases file, per-case gate, gating
     ("bench", "cases.jsonl", False, True),
@@ -71,6 +71,8 @@ def main(argv=None):
         meta = json.load(f)
     with open(os.path.join(data, "docs.json"), encoding="utf-8") as f:
         docs = json.load(f)
+    if meta.get("private") or any(d["repo"] not in {"training", "inference"} for d in docs):
+        raise SystemExit("refusing a private corpus in the public web gate")
     tiers = args.tier or (["bm25", "hybrid"] if meta.get("semantic") else ["bm25"])
 
     corpus_keys = {(d["repo"], d["id"]) for d in docs}
@@ -83,7 +85,9 @@ def main(argv=None):
     from fault_rag.index import bm25_text
     from fault_rag.parse import parse_all
     texts = [c["query"] for _, cases, _, _ in suites for c in cases]
-    texts += [bm25_text(e) for e in parse_all()]
+    public = parse_all(include_extra=False)
+    check_public_output(args.dist, meta, docs, public)
+    texts += [bm25_text(e) for e in public]
 
     fix_list = set(load_fix_list(args.fix_list)) if os.path.exists(args.fix_list) else set()
     failures, reports = [], {}

@@ -213,6 +213,20 @@ class RagAutoSyncTests(unittest.TestCase):
                 RAS._run_sync_locked(args, root, root, root, root)
             self.assertEqual(seen, ['pinned', 'pinned'])
 
+    def test_mixed_index_never_seeds_public_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            data.mkdir()
+            (data / "embeddings.npy").write_bytes(b"mixed")
+            (data / "entries.jsonl").write_text('{"repo":"inference"}\n{"repo":"lab"}\n')
+            RAS.prepare_worktree_links(root, root / "work")
+            self.assertEqual(list((root / "work/data").iterdir()), [])
+            (data / "entries.jsonl").write_text('{"repo":"training","links":[{"repo":"lab"}]}\n')
+            (data / "meta.json").write_text('{"vector_seed":{}}')
+            RAS.prepare_worktree_links(root, root / "work")
+            self.assertEqual(list((root / "work/data").iterdir()), [])
+
     def test_full_build_reuses_only_verified_index(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -227,15 +241,18 @@ class RagAutoSyncTests(unittest.TestCase):
             (root/'catalog/entries').mkdir(parents=True)
             data = root/'data'
             data.mkdir()
-            for name in ('entries.jsonl', 'bm25.pkl', 'embeddings.npy', 'meta.json'):
-                (data/name).write_text('original')
+            original = {'entries.jsonl': '{"repo":"inference","id":"INF-9000"}\n',
+                        'bm25.pkl': 'original', 'embeddings.npy': 'original',
+                        'meta.json': '{"vector_seed":{"model":{"dense":"digest"}}}'}
+            for name, content in original.items():
+                (data/name).write_text(content)
             RAS.atomic_write_json(data/'.sync-index.json', RAS.index_stamp(root, root))
 
             class GateReached(Exception):
                 pass
 
             for force in (False, True):
-                for case in ('valid', 'damaged', 'entries.jsonl', 'embeddings.npy'):
+                for case in ('valid', 'damaged', 'entries.jsonl', 'embeddings.npy', 'meta.json'):
                     with self.subTest(force=force, case=case):
                         (data/'embeddings.npy').write_text('damaged' if case == 'damaged' else 'original')
                         copy2 = shutil.copy2
@@ -244,7 +261,7 @@ class RagAutoSyncTests(unittest.TestCase):
                             if src == data/case:
                                 src.write_text('concurrent')
                                 copy2(src, dst)
-                                src.write_text('original')
+                                src.write_text(original[case])
                                 return dst
                             return copy2(src, dst)
 
@@ -258,15 +275,16 @@ class RagAutoSyncTests(unittest.TestCase):
                         attempts = []
 
                         def gate(wt, lexical_only=False):
-                            for name in ('embeddings.npy', 'entries.jsonl'):
+                            for name in ('embeddings.npy', 'entries.jsonl', 'meta.json'):
                                 path = wt/'data'/name
                                 if case == 'valid':
-                                    self.assertEqual(path.read_text(), 'original', name)
+                                    self.assertEqual(path.read_text(), original[name], name)
                                 else:
                                     self.assertFalse(path.exists(), name)
                             if len(attempts) == 2:
                                 raise GateReached
                             (wt/'data/embeddings.npy').write_text('failed build')
+                            (wt/'data/meta.json').write_text('failed build')
                             attempts.append(wt)
                             return {'passed': False}
 

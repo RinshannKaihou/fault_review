@@ -1,5 +1,7 @@
 # fault-rag
 
+**接入自己的故障库 / Add your own source** · [从 CSV 到首次检索，无需模型](#组合私有编目) · [Agent guide in English](docs/catalog-composition.md#prepare-one-source) · [已有发布包](docs/catalog-composition.md#extend-an-installation)
+
 **在线网页版（GitHub Pages）**：<https://rinshannkaihou.github.io/fault_review/>（浏览器端检索与浏览 · [生命周期图谱](https://rinshannkaihou.github.io/fault_review/#view=map) · 说明见 [web/README.md](web/README.md)）
 
 <picture>
@@ -19,6 +21,8 @@
 检索结果**只供参考**，用于提出假设、寻找相似先例；下结论或引用前须打开条目 YAML 核对 `original` 原文（见[引用纪律](#引用纪律)与 [AGENTS.md](AGENTS.md)）。当前快照对应的上游提交与实时条目分布见 [`catalogs/SOURCES.txt`](catalogs/SOURCES.txt) 和 `./fault-rag stats`。
 
 ## 快速开始
+
+仅需接入新来源或做关键词检索时，可直接跳到[组合私有编目](#组合私有编目)。下面的完整安装用于混合检索。
 
 ```bash
 git clone https://github.com/RinshannKaihou/fault_review.git
@@ -46,6 +50,84 @@ python scripts/download_model.py bge-m3-onnx bge-reranker-v2-m3-onnx
 
 未安装 torch 时自动选 ONNX，也可用 `FAULT_RAG_BACKEND=onnx|torch` 显式指定。若只需词法检索（`--mode bm25`、`lookup`、`related`、`stats`），无需下载模型：安装 `numpy`、`jieba`、`pyyaml` 后运行 `./fault-rag reindex --lexical` 即可（后续补好模型再跑普通 `reindex` 即可补齐向量）。
 
+## 组合私有编目
+
+从公开快照 X 出发，每个来源独立整理、审核并发布为一个包（pack）。检索组合（profile）用锁文件固定 X 和每个包的版本。同一组版本按任意顺序加入，结果相同。整个过程无需修改 `catalogs/`、创建 Git 分支或下载模型。
+
+| 手头的资料 | 从哪里开始 |
+|---|---|
+| CSV、JSON、JSONL、Markdown、TXT、PDF | 从下方第 1 步开始，按[输入格式与字段映射](docs/catalog-composition.md#from-a-raw-export)选择适配器 |
+| 已审核的 `entries/*.yaml` 目录 | [用 `source adopt` 保留原编号](docs/catalog-composition.md#from-an-existing-curated-directory)，然后执行第 3 步的检查和发布 |
+| 已发布的包，根目录含 `catalog.json` | 安装第 1 步的依赖，把 `PACK` 设为这个目录的绝对路径，跳到第 4 步 |
+| 已有 X-A，想加入新来源 Y | 准备好 Y 的包后，直接看[扩展现有组合](#扩展现有组合) |
+
+### 从原始文件到首次检索
+
+在 macOS 或 Linux 上使用 Python 3.10+，从新克隆的仓库根目录开始，在同一个 Bash 会话内依次执行。每步出错先停止。示例用虚构的 `ops` 来源和 `team` 组合。实际使用时请换成自己的名称。
+
+**1. 安装词法检索依赖。** 已有环境可跳过。私有索引可直接从仓库快照构建，无需先跑公开 `reindex`。导入 PDF 时另装 `python -m pip install pypdf`。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "numpy>=1.24" "jieba>=0.42" "PyYAML>=6" "tomli>=2"
+```
+
+**2. 准备草稿。** 示例使用临时私有目录。处理真实资料时，将下面前三行替换为 `export FAULT_RAG_HOME="$HOME/.fault-rag"` 和 `INPUT="/absolute/path/to/issues.csv"`，或沿用已有的仓库外私有目录。默认表头为稳定唯一的 `id` 和症状描述 `symptom`。
+
+```bash
+export FAULT_RAG_HOME="$(mktemp -d)"
+INPUT="$FAULT_RAG_HOME/issues.csv"
+printf 'id,symptom\ncase-73,Worker stalls after restart\n' > "$INPUT"
+
+./fault-rag source init ops --adapter csv --prefix OPS
+RECIPE="$FAULT_RAG_HOME/sources/ops/recipe.yaml"
+# Edit the recipe here if your column names differ.
+./fault-rag source prepare --recipe "$RECIPE" --snapshot "$INPUT"
+./fault-rag source status ops
+```
+
+**3. 审核并发布。** 打开 `pending[].draft` 指向的 YAML，核对原文、证据和置信度，处理 `blocked`。下面的编号仅对应示例。真实资料用 `status` 返回的编号，逐条审核后再批准。未审核的新增草稿不会进入发布包。`release` 只在本地生成包，下面直接从 JSON 读取其路径。
+
+```bash
+./fault-rag source review ops OPS-0001 --action approve
+./fault-rag source check ops
+PACK="$(./fault-rag source release ops | python -c 'import json,sys; print(json.load(sys.stdin)["path"])')"
+```
+
+**4. 建立组合并查询。** 首次创建 `team` 时才执行 `init`。构建成功后再激活。使用已有发布包时，替换查询中的来源名、编号和关键词。
+
+```bash
+./fault-rag profile init --name team --lexical
+./fault-rag profile add --from team --pack "$PACK"
+./fault-rag profile build --lock team --check
+./fault-rag profile activate --name team
+./fault-rag profile show team
+./fault-rag --profile team stats
+./fault-rag --profile team lookup ops/OPS-0001
+./fault-rag --profile team search "worker stalls" --repo ops --mode bm25
+```
+
+示例成功时，`show` 的 `active` 和 `desired` 相同，`stats` 的 `by_repo.ops` 为 `1`，查询命中 `ops/OPS-0001`。临时示例只在当前 `FAULT_RAG_HOME` 下可见。用 `unset FAULT_RAG_HOME` 恢复默认目录，或重新指定原有私有目录。
+
+### 扩展现有组合
+
+已有 `team`（X-A）时，沿用其 `FAULT_RAG_HOME`，跳过示例的临时目录和测试数据。为 Y 选择新的来源名，在第 2 步设置真实的 `INPUT`，第 3 步得到 Y 的 `PACK`。若已拿到 Y 的包，直接把 `PACK` 设为其目录。
+
+下面从 `team` 的 `desired` 锁派生 `pilot`（X-A-Y），保留原组合 `team`。若要原地扩展，省略 `--out pilot` 并将后续命令中的 `pilot` 换成 `team`。
+
+```bash
+./fault-rag profile show team
+./fault-rag profile add --from team --pack "$PACK" --out pilot
+./fault-rag profile build --lock pilot --check
+./fault-rag profile activate --name pilot
+./fault-rag --profile pilot stats
+```
+
+同一来源有新版本时，在原工作区重新准备和审核，再用 [`profile update` 更新已锁定的版本](docs/catalog-composition.md#update-remove-refresh-and-roll-back)。不同来源可能复用编号，请使用 `repo/id` 查询和引用。
+
+`fault-rag` 是命令行入口，`fault_rag/` 是 Python 实现。原始资料、审核记录、发布包、组合锁和索引都保存在仓库外的私有目录，默认 `~/.fault-rag/`。仅向有权读取全部所选来源的人提供组合。公开 `reindex`、同步脚本与 GitHub Pages 只构建公开快照。详见[目录结构](docs/catalog-composition.md#file-layout)和[跨机器迁移](docs/catalog-composition.md#move-a-combination-to-another-private-home)。
+
 ## 查询
 
 `fault-rag` 会自动切换到仓库根目录，可从任意工作目录调用，查询命令 stdout 一律为 JSON：
@@ -61,7 +143,7 @@ python scripts/download_model.py bge-m3-onnx bge-reranker-v2-m3-onnx
 | 命令 | 用途与主要选项 |
 |---|---|
 | `search "<描述>"` | `--topk N`（默认 8）；`--mode hybrid\|dense\|bm25`（默认 hybrid）；`--no-rerank` 跳过交叉编码器重排 |
-| | 过滤：`--repo inference\|training`；`--category <原因子系统或 neg_*>`（可选值见 `stats`）；`--pattern PAT-INF-xxxx`；`--confidence verified\|documented\|speculative`；`--no-neg`；`--include-pointers`；`--full` |
+| | 可用 `--repo <来源名>` 筛选公开的 `inference`、`training` 或组合中的私有来源。其他选项包括 `--category <原因子系统或 neg_*>`（可选值见 `stats`）、`--pattern PAT-INF-xxxx`、`--confidence verified\|documented\|speculative`、`--no-neg`、`--include-pointers`、`--full` |
 | `lookup <编号或名称>` | 依次精确匹配编号、名称或别名；非编号形式的查询再按名称子串匹配（最多 10 条）。查不到的编号返回空，不会模糊命中其他编号 |
 | `related <编号或名称> --depth N` | 沿编目关联（`var` / `cross` / `mentions`）返回关联条目 |
 | `stats` / `taxonomy` | 按编目、分类、置信度、类型、状态的统计计数及同名冲突；`taxonomy` 只列分类计数 |
@@ -97,7 +179,7 @@ python3 eval/run_eval.py --cases eval/indy_cases.jsonl --check eval/baseline_ind
 
 ```text
 fault-rag        CLI 入口（切到仓库根目录后运行 python3 -m fault_rag）
-fault_rag/       快照解析、BM25 与 bge-m3 向量索引、混合检索与交叉编码器重排
+fault_rag/       快照解析、来源导入、组合构建、BM25 与 bge-m3 索引、混合检索与重排
 catalogs/        上游两个编目的只读提交快照与 SOURCES.txt
 topology/        生命周期图谱、证据校验、增量抽取和词表对齐体检（见 topology/README.md）
 web/             GitHub Pages 纯前端检索与生命周期图谱站点（见 web/README.md）

@@ -49,6 +49,7 @@ DEFAULT_RAG_ROOT = SCRIPT_DIR.parent
 DEFAULT_UPSTREAM_ROOT = Path("/workspace")
 DEFAULT_FEEDBACK_DIR = Path("/root/.hermes/profiles/third/cache/rag_feedback")
 REPOS = ("inference", "training")
+INDEX_SEED = ("entries.jsonl", "embeddings.npy", "meta.json")
 UPSTREAM_NAMES = {"inference": "inference_error_review", "training": "training_error_review"}
 
 
@@ -574,7 +575,21 @@ def prepare_worktree_links(rag_root: Path, wt_dir: Path) -> None:
 
     wt_data = wt_dir / "data"
     wt_data.mkdir(parents=True, exist_ok=True)
-    for fname in ("entries.jsonl", "embeddings.npy"):
+    # Old installations might have indexed local mounts in data/. A public
+    # worktree must never inherit those rows or the matching dense matrix.
+    seed = rag_root / "data/entries.jsonl"
+    if not seed.is_file():
+        return
+    try:
+        with seed.open(encoding="utf-8") as f:
+            for line in f:
+                row = json.loads(line)
+                if (row.get("repo") not in REPOS or
+                        any(link.get("repo") not in REPOS for link in row.get("links", []))):
+                    return
+    except (AttributeError, TypeError, ValueError):
+        return
+    for fname in INDEX_SEED:
         src_f = rag_root / "data" / fname
         dst_f = wt_data / fname
         if src_f.is_file() and not dst_f.exists():
@@ -1297,6 +1312,10 @@ def index_stamp(wt: Path, root: Path) -> dict:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    # A maintainer may also have a private CLI profile. Never inherit it in public gates.
+    os.environ.update(FAULT_RAG_PROFILE="public", FAULT_RAG_NO_EXTRA="1")
+    os.environ.pop("FAULT_RAG_HOME", None)
+    os.environ.pop("FAULT_RAG_EXTRA_CATALOGS", None)
     rag_root = Path(args.rag_root).resolve()
     src_inf = Path(args.src_inference).resolve()
     src_tr = Path(args.src_training).resolve()
@@ -1413,7 +1432,6 @@ def _run_sync_locked(
         stamp_path = rag_root / "data" / ".sync-index.json"
         idle = not has_catalog_changes and not args.force
         rebuild = False
-        seed_names = ("entries.jsonl", "embeddings.npy")
         seed_dir = tmp_parent / "verified_index"
         if not args.lexical_only and not (idle and args.dry_run):
             # Validate the seed against HEAD before any full build, including --force.
@@ -1426,7 +1444,7 @@ def _run_sync_locked(
             if not idle and not rebuild:
                 # Freeze the actual copies outside the worktree before any gate writes.
                 seed_dir.mkdir()
-                for name in seed_names:
+                for name in INDEX_SEED:
                     path = wt_dir / "data" / name
                     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != stamp["files"][name]:
                         rebuild = True
@@ -1436,7 +1454,7 @@ def _run_sync_locked(
 
         def run_gates():
             if not args.lexical_only:
-                for name in seed_names:
+                for name in INDEX_SEED:
                     path = wt_dir / "data" / name
                     path.unlink(missing_ok=True)
                     if not rebuild:
