@@ -69,7 +69,7 @@ def load_rows():
     return rows
 
 
-def bind(g, y, ontology):
+def bind(g, y, ontology, location=None):
     """Resolve every edge back to its own YAML. Never infer a chain from effect.objects."""
     key = g["id"]
     require(key == y["id"], "source mismatch")
@@ -120,15 +120,18 @@ def bind(g, y, ontology):
             stack.append(j)
             seen.add(j)
     require(len(seen) == len(nodes), "disconnected subgraph")
-    return {**metadata(y),"nodes":nodes,"edges":edges,"texts":texts,"limit":g["limit"]}
+    return {**metadata(y, location),"nodes":nodes,"edges":edges,"texts":texts,"limit":g["limit"]}
 
 
-def metadata(y):
+def metadata(y, location=None):
     key=y["id"]
-    src=entry_path(key)
+    if location is None:
+        src=entry_path(key)
+        location = (src.parents[1].name, src.relative_to(ROOT).as_posix())
+    repo, filename = location
     cause, effect = y.get("cause") or {}, y.get("effect") or {}
-    return {"id":key,"name":y["slug"],"repo":src.parents[1].name,"title":y["title"],
-            "file":src.relative_to(ROOT).as_posix(),"confidence":y["labels"]["confidence"],
+    return {"id":key,"name":y["slug"],"repo":repo,"title":y["title"],
+            "file":filename,"confidence":y["labels"]["confidence"],
             "stage":y["labels"].get("stage"),"cause":cause.get("objects") or [],
             "effects":effect.get("objects") or [],"vis":effect.get("visibility") or "待定",
             "phenomenon":effect.get("detail") or "","mechanism":cause.get("behavior") or "",
@@ -212,19 +215,19 @@ def accept(keys):
     return sorted(staged)
 
 
-def record(y, digest, row, model):
+def record(y, digest, row, model, location=None):
     # All records share the same catalog projection. Only a matching, reviewed
     # graph may contribute directed relations. Revisions fall back immediately.
     basic = lifecycle_basic.project(y)
     stale = bool(row and row["sha256"] != digest)
     if row and not stale:
-        rec = bind(row["graph"], y, model)
+        rec = bind(row["graph"], y, model, location)
         # Promotion must not make unquoted mechanisms and remedies disappear
         # from a user's search or prevent comparing them with the graph.
         rec["texts"] = {**lifecycle_pending.fields(y), **rec["texts"]}
         rec.update(state="ready", model=row["model"])
     else:
-        rec = metadata(y)
+        rec = metadata(y, location)
         rec.update(state="basic" if basic["complete"] else "partial", nodes=[], edges=[], model=None,
                    texts=lifecycle_pending.fields(y), flags=lifecycle_pending.flags(y), limit="")
     rec.update(sha256=digest, basic=basic, stale=stale)
@@ -274,6 +277,44 @@ def render(payload, *, site=False):
     return (read("page.html").replace("/* STYLE */", read("style.css"))
             .replace("/* APP */", read("app.js"))
             .replace("/* GRAPH_DATA */", packed(data).replace("<", "\\u003c").replace("&", "\\u0026")))
+
+
+def build_private_site(out, docs, entries, base, releases):
+    """Project the locked rows and bind reviewed graphs only to their owning source."""
+    from fault_rag.store import home, load_json, write_bytes
+    public, model = approved(), ontology()
+    records, counts = [], {}
+    for doc, e in zip(docs, entries, strict=True):
+        if e.get("kind") != "故障" or e.get("status") != "active" or e["neg"]:
+            continue
+        repo, eid = e["repo"], e["id"]
+        raw = (home() / "store" / e["file"]).read_bytes()
+        y = yaml.load(raw, Loader=LOADER)
+        require(y["id"] == eid, "profile source mismatch")
+        if repo in releases:
+            path = releases[repo][0] / "graphs" / (eid + ".json")
+            graph = load_json(path) if path.exists() else None
+            if graph:
+                require(graph["id"] == graph["graph"]["id"] == eid, "graph identity mismatch")
+        else:
+            graph = public.get(eid)
+        rec = record(y, sha(raw), graph, model, (repo, e["file"]))
+        key = f"{repo}/{eid}"
+        rec.update(id=key, local_id=eid)
+        for node in rec["nodes"]:
+            node["id"] = repo + "/" + node["id"]
+        for field in ("cause", "effects"):
+            if not isinstance(rec[field], list):
+                rec[field] = []
+        doc.update(lifecycle=True, lifecycle_state=rec["state"], lifecycle_key=key)
+        records.append(rec)
+        counts[repo] = counts.get(repo, 0) + 1
+    sources = [s for s in (base / "SOURCES.txt").read_text(encoding="utf8").splitlines()
+               if s.strip() and not s.startswith("#")]
+    sources.extend(f"{r} {p.name}" for r, (p, _) in sorted(releases.items()))
+    payload = {"ontology": model, "records": records, "catalog": counts, "sources": sources}
+    write_bytes(Path(out) / "lifecycle.html", render(payload, site=True).encode("utf-8"))
+    return statistics(payload)
 
 
 def build_site(out, docs):

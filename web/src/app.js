@@ -6,6 +6,7 @@ import { configureWeb, createEmbedder } from "./semantic.js";
 import { createLifecycle, graphFields, hasScope } from "./lifecycle.js";
 
 const REPO_LABEL = { inference: "推理", training: "训练" };
+const repoLabel = (r) => Object.hasOwn(REPO_LABEL, r) ? REPO_LABEL[r] : r;
 const CONF_NOTE = {
   verified: "已复现",
   documented: "有文档记载，不等于已复现",
@@ -135,14 +136,20 @@ function initViewTabs() {
 
 function renderSnapshot() {
   const c = meta.counts.by_repo;
+  const extraRepos = Object.keys(c).filter((r) => r !== "inference" && r !== "training" && c[r] > 0);
+  const countsNodes = [
+    "推理 ", h("b", {}, (c.inference || 0).toLocaleString()), " 条、训练 ", h("b", {}, (c.training || 0).toLocaleString()), " 条",
+    ...extraRepos.flatMap((r) => ["、", repoLabel(r), " ", h("b", {}, c[r].toLocaleString()), " 条"]),
+  ];
   const src = meta.sources.map((s) => `${s.repo.replace("_error_review", "")} ${s.commit.slice(0, 7)}（${s.date.slice(0, 10)}）`);
   $("#snapshot").replaceChildren(
-    "推理 ", h("b", {}, (c.inference || 0).toLocaleString()), " 条、训练 ", h("b", {}, (c.training || 0).toLocaleString()),
-    " 条（含负结果与指针）。快照对应上游提交 ", src.join("，"), "。");
+    ...countsNodes,
+    "（含负结果与指针）。快照对应上游提交 ", src.join("，"), "。");
   const built = meta.site_commit ? `站点构建于 ${meta.built_at}，提交 ${meta.site_commit.slice(0, 7)}。` : `站点构建于 ${meta.built_at}。`;
   $("#build-info").replaceChildren(built, " ",
-    meta.repo_url ? h("a", { href: meta.repo_url }, "源码与编目快照") : null,
-    "。编目真源在两个上游仓库，本站读取经人工审查后同步的只读快照，可能滞后于上游。");
+    meta.repo_url ? h("a", { href: meta.repo_url }, "源码与编目快照") : "",
+    meta.private ? "。此站点仅供获得授权的用户使用。"
+      : "。编目真源在两个上游仓库，本站读取经人工审查后同步的只读快照，可能滞后于上游。");
 }
 
 const $ = (s) => document.querySelector(s);
@@ -153,8 +160,14 @@ function initForm() {
     i ? "、" : "",
     h("button", { type: "button", onclick: () => writeState({ ...readState(), view: "", q, e: "", k: 0 }, { push: true }) }, q),
   ]));
+  const repoSel = $("#f-repo");
+  for (const r of Object.keys(meta.counts.by_repo || {})) {
+    if (r !== "inference" && r !== "training" && meta.counts.by_repo[r] > 0) {
+      repoSel.append(h("option", { value: r }, repoLabel(r)));
+    }
+  }
   fillCategories("");
-  $("#f-repo").addEventListener("change", (ev) => fillCategories(ev.target.value));
+  repoSel.addEventListener("change", (ev) => fillCategories(ev.target.value));
 
   if (meta.semantic) {
     $("#semantic-size").textContent = `首次需下载约 ${meta.semantic.download_mb} MB`;
@@ -370,6 +383,11 @@ const isBrowsing = (s) => !s.q && !!(s.repo || s.category || s.confidence || s.p
 
 async function renderResults(s, seq) {
   const out = $("#results");
+  if (s.pattern && !s.repo && !s.pattern.includes("/") &&
+      new Set(docs.filter(d => d.pattern === s.pattern).map(d => d.repo)).size > 1) {
+    out.replaceChildren(h("p", { class: "notice" }, "多个编目使用这个模式编号，请先选择编目。"));
+    return;
+  }
   if (!s.q) {
     out.replaceChildren(...(isBrowsing(s) ? browseNodes(s) : [emptyPrompt()]));
     markCurrent(s.e);
@@ -496,7 +514,7 @@ function hitNode(r, mode) {
   const key = `${r.repo}/${r.id}`;
   const doc = docs[r.row] || r;
   const facts = [
-    h("span", {}, "编目", h("b", {}, REPO_LABEL[r.repo] || r.repo)),
+    h("span", {}, "编目", h("b", {}, repoLabel(r.repo))),
     r.category ? h("span", {}, "子系统", h("b", {}, r.category)) : null,
     mode === "browse" ? h("span", {}, "首录", h("b", {}, doc.discovered || "待定")) : null,
     r.pattern ? h("span", { title: "同族只表示同一底层问题的一族，不等于已核实同机制" }, "故障模式", h("b", {}, r.pattern)) : null,
@@ -563,7 +581,7 @@ function dl(pairs) {
 }
 
 function sourceUrl(d) {
-  if (!meta.repo_url || !meta.site_commit) return null;
+  if (!meta.repo_url || !meta.site_commit || !String(d.file || "").startsWith("catalogs/")) return null;
   const lines = d.file.endsWith(".md") && d.line ? `#L${d.line}-L${d.line_end || d.line}` : "";
   return `${meta.repo_url}/blob/${meta.site_commit}/${d.file}${lines}`;
 }
@@ -571,14 +589,14 @@ function sourceUrl(d) {
 function citation(d) {
   const where = d.file.endsWith(".md") && d.line ? `${d.file}:${d.line}-${d.line_end || d.line}` : d.file;
   const conf = d.neg ? "负结果" : d.entry_type === "pointer" ? "指针条目" : `置信度 ${d.confidence || "待定"}`;
-  return `${REPO_LABEL[d.repo]}编目 ${d.id} ${d.name}（${where}；${conf}）`;
+  return `${repoLabel(d.repo)}编目 ${d.id} ${d.name}（${where}；${conf}）`;
 }
 
 function sheetNodes(d, row) {
   const y = d.yaml || {};
-  const graph = "#id=" + encodeURIComponent(d.id);
+  const graph = "#id=" + encodeURIComponent(docs[row]?.lifecycle_key || d.id);
   const nodes = [
-    h("p", { class: "sheet-acc" }, d.id, h("small", {}, `${REPO_LABEL[d.repo]}编目`)),
+    h("p", { class: "sheet-acc" }, d.id, h("small", {}, `${repoLabel(d.repo)}编目`)),
     h("p", { class: "snake-line" }, h("code", {}, d.name)),
     d.title ? h("h2", {}, d.title) : null,
     h("div", { class: "stamps" }, stampFor(d),
@@ -609,7 +627,7 @@ function sheetNodes(d, row) {
       ["影响对象", eff.objects], ["表现", eff.detail], ["可见性", eff.visibility],
     ])));
     const cause = y.cause || {};
-    const objs = cause.objects || [];
+    const objs = Array.isArray(cause.objects) ? cause.objects : [];
     const n = (i) => (objs.length > 1 ? `（${i + 1}）` : "");
     nodes.push(section("原因", dl([
       ...objs.flatMap((o, i) => [["子系统" + n(i), o.subsystem], ["技术栈" + n(i), o.stack], ["组件" + n(i), o.component]]),
@@ -639,7 +657,7 @@ function sheetNodes(d, row) {
     const ptitle = docs[row]?.pattern_title;
     nodes.push(section("故障模式",
       h("p", {}, "属于 ", h("code", {}, d.pattern), ptitle ? `（${ptitle}）` : "", "。 ",
-        h("button", { type: "button", class: "more", onclick: () => writeState({ ...readState(), view: "", e: "", pattern: d.pattern, k: 0 }, { push: true }) }, "只看这一族")),
+        h("button", { type: "button", class: "more", onclick: () => writeState({ ...readState(), view: "", e: "", pattern: d.repo + "/" + d.pattern, k: 0 }, { push: true }) }, "只看这一族")),
       h("p", { class: "note" }, "模式成员由变体关系派生，只表示同族，不等于已核实同机制。")));
   }
 
@@ -650,7 +668,7 @@ function sheetNodes(d, row) {
       return h("li", {},
         h("button", { type: "button", onclick: () => writeState({ ...readState(), e: `${e.repo}/${e.id}` }, { push: true }) },
           `${e.id} ${e.title || e.name}`),
-        h("span", { class: "kind" }, `${REPO_LABEL[e.repo]}，${LINK_KIND[link_kind] || link_kind}`));
+        h("span", { class: "kind" }, `${repoLabel(e.repo)}，${LINK_KIND[link_kind] || link_kind}`));
     })) : h("p", { class: "note" }, "没有记录在案的关联。"),
     rel.length ? h("p", { class: "note" }, "关联只用于导航，不能据此断定两个故障机制相同。") : null));
 

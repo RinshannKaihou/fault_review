@@ -24,6 +24,11 @@ export function createLifecycle({ docs, index, readState, writeState }) {
   const open = document.getElementById("map-open");
   let frame, loading, cached;
   const rowOf = id => {
+    if (id.includes("/")) {
+      const row = index.byKey.get(id.replace("/", "\u0000"));
+      if (docs[row]?.lifecycle_key !== id) throw new Error(stale);
+      return row;
+    }
     const rows = index.byId.get(id);
     if (rows?.length !== 1 || !docs[rows[0]].lifecycle) throw new Error(stale);
     return rows[0];
@@ -66,7 +71,7 @@ export function createLifecycle({ docs, index, readState, writeState }) {
         const id = event.detail.id;
         if (id !== snap.selected) throw new Error(stale);
         const entry = docs[rowOf(id)];
-        writeState({ graph: snap.hash, q: id, e: entry.repo + "/" + id }, { push: true });
+        writeState({ graph: snap.hash, q: id, e: entry.repo + "/" + entry.id }, { push: true });
         return;
       }
       reflect(snap);
@@ -118,7 +123,7 @@ export function createLifecycle({ docs, index, readState, writeState }) {
     apply.disabled = true;
     open.hidden = true;
     const held = docs[index.byKey.get(s.e.replace("/", "\u0000"))];
-    const hash = s.graph || (held?.lifecycle ? "#id=" + encodeURIComponent(held.id) : "");
+    const hash = s.graph || (held?.lifecycle ? "#id=" + encodeURIComponent(held.lifecycle_key || held.id) : "");
     try {
       if (legacy.some(k => s[k])) throw new Error(expired);
       if (hash && !hash.startsWith("#")) throw new Error(stale);

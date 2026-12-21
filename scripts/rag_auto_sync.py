@@ -574,6 +574,17 @@ def prepare_worktree_links(rag_root: Path, wt_dir: Path) -> None:
 
     wt_data = wt_dir / "data"
     wt_data.mkdir(parents=True, exist_ok=True)
+    # Old installations might have indexed local mounts in data/. A public
+    # worktree must never inherit those rows or the matching dense matrix.
+    seed = rag_root / "data/entries.jsonl"
+    if not seed.is_file():
+        return
+    try:
+        with seed.open(encoding="utf-8") as f:
+            if any(json.loads(line).get("repo") not in REPOS for line in f):
+                return
+    except (AttributeError, ValueError):
+        return
     for fname in ("entries.jsonl", "embeddings.npy"):
         src_f = rag_root / "data" / fname
         dst_f = wt_data / fname
@@ -1297,6 +1308,10 @@ def index_stamp(wt: Path, root: Path) -> dict:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    # A maintainer may also have a private CLI profile. Never inherit it in public gates.
+    os.environ.update(FAULT_RAG_PROFILE="public", FAULT_RAG_NO_EXTRA="1")
+    os.environ.pop("FAULT_RAG_HOME", None)
+    os.environ.pop("FAULT_RAG_EXTRA_CATALOGS", None)
     rag_root = Path(args.rag_root).resolve()
     src_inf = Path(args.src_inference).resolve()
     src_tr = Path(args.src_training).resolve()

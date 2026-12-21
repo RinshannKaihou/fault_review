@@ -2,8 +2,6 @@
 import re
 import sys
 
-import numpy as np
-
 from . import embed as embed_mod
 from . import rerank as rerank_mod
 from .index import get_index, tokenize
@@ -28,8 +26,13 @@ def _passes(e, repo=None, category=None, confidence=None,
         return False
     if confidence and (e.get("confidence") or "") != confidence:
         return False
-    if pattern and (e.get("pattern") or "") != pattern:
-        return False
+    if pattern:
+        if "/" in pattern:
+            owner, pattern = pattern.split("/", 1)
+            if owner != e["repo"]:
+                return False
+        if not pattern or e.get("pattern") != pattern:
+            return False
     if neg is not None and bool(e["neg"]) != neg:
         return False
     return True
@@ -84,7 +87,15 @@ def search(query, topk=8, mode="hybrid", repo=None, category=None,
         if _passes(e, repo, category, confidence, neg=neg_flag,
                    include_pointers=include_pointers, pattern=pattern)
     ]
+    if pattern and "/" not in pattern and not repo:
+        owners = {e["repo"] for e in idx.entries if e.get("pattern") == pattern}
+        if len(owners) > 1:
+            raise ValueError("ambiguous pattern. Use --pattern repo/id or --repo")
     if not eligible:
+        if repo and not any(e["repo"] == repo for e in idx.entries):
+            avail = ", ".join(sorted({e["repo"] for e in idx.entries}))
+            print(f"fault-rag: no entry has repo {repo!r} (available: {avail}).",
+                  file=sys.stderr)
         if category and not any(_category_matches(e, category) for e in idx.entries):
             print(f"fault-rag: no entry has category {category!r}. --category takes a cause subsystem "
                   "(e.g. KV缓存) or neg_rejected / neg_blindspot / neg_appendix; `stats` lists them "
@@ -92,7 +103,7 @@ def search(query, topk=8, mode="hybrid", repo=None, category=None,
                   file=sys.stderr)
         if pattern and not any((e.get("pattern") or "") == pattern for e in idx.entries):
             print(f"fault-rag: no indexed entry belongs to pattern {pattern!r} "
-                  "(use PAT-INF-xxxx or PAT-TRN-xxxx).", file=sys.stderr)
+                  "(use a pattern ID or repo/pattern).", file=sys.stderr)
         return []
 
     dense_r = {}
@@ -153,31 +164,42 @@ def lookup(q):
     resolved: they return nothing, with a pointer to the id registry on stderr."""
     idx = get_index()
     rows = []
-    if q in idx.by_id:
+    owner, sep, local = q.partition("/")
+    if sep:
+        rows = [i for i in idx.by_id.get(local, []) if idx.entries[i]["repo"] == owner]
+        if not rows:
+            _report_inactive(idx, local, owner)
+    elif q in idx.by_id:
         rows = idx.by_id[q]
-    elif q in idx.by_name:
-        rows = idx.by_name[q]
     elif LEGACY_ID_RE.fullmatch(q):
         repo = "inference" if re.fullmatch(r"K?\d+\.\d+", q) else "training"
         print(f"fault-rag: {q} looks like an old Markdown id; those were retired 2026-10-26 and are not "
               f"resolved. Find its INF-/TRN- id in catalogs/{repo}/id_registry.tsv, or with "
               f"`tools/catalog_tool.py find {q}` in the upstream catalog repo (also covers merged ids).",
               file=sys.stderr)
-    elif re.fullmatch(r"(?:INF|TRN)-\d+", q):
-        # An unknown catalog ID must not partially match an unrelated ID; report if merged/retired.
-        from . import parse as parse_mod
-        inactive = parse_mod.load_inactive_entries().get(q)
-        if inactive:
-            into = f" -> merged_into {inactive['merged_into']}" if inactive.get("merged_into") else ""
-            rem = f" ({inactive['remarks']})" if inactive.get("remarks") else ""
-            print(f"fault-rag: {q} has status={inactive['status']}{into}{rem} and is excluded from the active index.",
-                  file=sys.stderr)
-        rows = []
+    elif re.fullmatch(r"[A-Z][A-Z0-9]*-\d+|NEG-[A-Z0-9-]+", q):
+        _report_inactive(idx, q)
+    elif q in idx.by_name:
+        rows = idx.by_name[q]
     else:
         ql = q.lower()
         rows = [i for i, e in enumerate(idx.entries)
                 if ql in e["name"].lower() or ql in e["id"].lower()][:10]
     return [_full(idx.entries[i]) for i in rows]
+
+
+def _report_inactive(idx, q, owner=None):
+    if getattr(idx, "inactive", None) is None:
+        from . import parse as parse_mod
+        candidates = parse_mod.load_inactive_entries().values()
+    else:
+        candidates = idx.inactive
+    for row in candidates:
+        if row["id"] == q and (not owner or row["repo"] == owner):
+            into = f" -> merged_into {row['merged_into']}" if row.get("merged_into") else ""
+            rem = f" ({row['remarks']})" if row.get("remarks") else ""
+            print(f"fault-rag: {row['repo']}/{q} has status={row['status']}{into}{rem} "
+                  "and is excluded from the active index.", file=sys.stderr)
 
 
 def related(q, depth=1):
@@ -186,6 +208,9 @@ def related(q, depth=1):
     seeds = lookup(q)
     if not seeds:
         return []
+    if len(seeds) > 1 and not all(s["repo"] in ("inference", "training") for s in seeds):
+        raise ValueError("ambiguous related seed. Use repo/id: " +
+                         ", ".join(f'{s["repo"]}/{s["id"]}' for s in seeds))
     by_key = {(e["repo"], e["id"]): e for e in idx.entries}
     seen = {(s["repo"], s["id"]) for s in seeds}
     frontier = list(seeds)

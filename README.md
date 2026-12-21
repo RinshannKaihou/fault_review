@@ -18,6 +18,8 @@
 
 检索结果**只供参考**，用于提出假设、寻找相似先例；下结论或引用前须打开条目 YAML 核对 `original` 原文（见[引用纪律](#引用纪律)与 [AGENTS.md](AGENTS.md)）。当前快照对应的上游提交与实时条目分布见 [`catalogs/SOURCES.txt`](catalogs/SOURCES.txt) 和 `./fault-rag stats`。
 
+**需要接入其他故障库时**，可以在仓库外独立整理和审核每个来源，再用 profile 组合检索。详见[目录结构、导入流程与更新回滚](docs/catalog-composition.md)。默认的公开索引、上游同步和 GitHub Pages 只读取两个公开编目。
+
 ## 快速开始
 
 ```bash
@@ -45,6 +47,24 @@ python scripts/download_model.py bge-m3-onnx bge-reranker-v2-m3-onnx
 ```
 
 未安装 torch 时自动选 ONNX，也可用 `FAULT_RAG_BACKEND=onnx|torch` 显式指定。若只需词法检索（`--mode bm25`、`lookup`、`related`、`stats`），无需下载模型：安装 `numpy`、`jieba`、`pyyaml` 后运行 `./fault-rag reindex --lexical` 即可（后续补好模型再跑普通 `reindex` 即可补齐向量）。
+
+## 组合私有编目
+
+`fault-rag` 是命令行入口，`fault_rag/` 是 Python 实现，`~/.fault-rag/` 是机器上的私有数据目录。可用 `FAULT_RAG_HOME` 指向仓库外的私有卷。每个来源单独发布，组合顺序不影响最终锁文件和条目。新增来源无需新建 Git 分支。
+
+下面假设已有一个审核过的发布目录，路径保存在 `$PACK`。原始 CSV、JSON、JSONL、Markdown、文本及 PDF 先走 [source 准备与审核流程](docs/catalog-composition.md#prepare-one-source)。
+
+```bash
+./fault-rag profile init --name team --lexical
+./fault-rag profile add --from team --pack "$PACK"
+./fault-rag profile build --lock team --check
+./fault-rag profile activate --name team
+./fault-rag --profile team stats
+./fault-rag --profile team search "worker restart" --mode bm25
+./fault-rag --profile public stats
+```
+
+已有组合可用 `profile add --from team --out pilot --pack "$NEXT_PACK"` 派生新组合，构建、检查和激活后才会切换读者。不同来源可能复用编号，精确查询及引用请带上 `repo/id`。仅对有权读取全部所选来源的用户提供该组合。
 
 ## 查询
 
@@ -97,7 +117,7 @@ python3 eval/run_eval.py --cases eval/indy_cases.jsonl --check eval/baseline_ind
 
 ```text
 fault-rag        CLI 入口（切到仓库根目录后运行 python3 -m fault_rag）
-fault_rag/       快照解析、BM25 与 bge-m3 向量索引、混合检索与交叉编码器重排
+fault_rag/       快照解析、来源导入、组合构建、BM25 与 bge-m3 索引、混合检索与重排
 catalogs/        上游两个编目的只读提交快照与 SOURCES.txt
 topology/        生命周期图谱、证据校验、增量抽取和词表对齐体检（见 topology/README.md）
 web/             GitHub Pages 纯前端检索与生命周期图谱站点（见 web/README.md）

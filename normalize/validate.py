@@ -53,7 +53,8 @@ class Report:
         self.warnings.append(f"{eid}: {msg}")
 
 
-def check_entry(e, fname, vocab, rep):
+def check_entry(e, fname, vocab, rep, *, id_re=ID_RE, evidence_kinds=EVIDENCE_KINDS):
+    """Public migration defaults remain strict. A pack declares its own ID and evidence contract."""
     ph = set(vocab["placeholders"])
     eid = e.get("id", fname)
 
@@ -75,7 +76,7 @@ def check_entry(e, fname, vocab, rep):
     if missing:
         rep.err(eid, f"缺少字段 {missing}")
         return
-    if not ID_RE.match(str(e["id"])):
+    if not id_re.fullmatch(str(e["id"])):
         rep.err(eid, "id 格式应为 INF-0001 / TRN-0001")
     if fname != f"{e['id']}.yaml":
         rep.err(eid, f"文件名 {fname} 与 id 不一致")
@@ -144,7 +145,7 @@ def check_entry(e, fname, vocab, rep):
             if item.get("kind") == "citation":
                 if not str(item.get("text", "")).strip():
                     rep.err(eid, f"citation 缺少 text: {item}")
-            elif item.get("kind") not in EVIDENCE_KINDS or not str(item.get("url", "")).startswith("http"):
+            elif item.get("kind") not in evidence_kinds or not str(item.get("url", "")).startswith("http"):
                 rep.err(eid, f"evidence 项非法: {item}")
 
 

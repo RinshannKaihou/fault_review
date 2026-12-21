@@ -213,6 +213,16 @@ class RagAutoSyncTests(unittest.TestCase):
                 RAS._run_sync_locked(args, root, root, root, root)
             self.assertEqual(seen, ['pinned', 'pinned'])
 
+    def test_mixed_index_never_seeds_public_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            data.mkdir()
+            (data / "embeddings.npy").write_bytes(b"mixed")
+            (data / "entries.jsonl").write_text('{"repo":"inference"}\n{"repo":"lab"}\n')
+            RAS.prepare_worktree_links(root, root / "work")
+            self.assertEqual(list((root / "work/data").iterdir()), [])
+
     def test_full_build_reuses_only_verified_index(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -227,8 +237,10 @@ class RagAutoSyncTests(unittest.TestCase):
             (root/'catalog/entries').mkdir(parents=True)
             data = root/'data'
             data.mkdir()
-            for name in ('entries.jsonl', 'bm25.pkl', 'embeddings.npy', 'meta.json'):
-                (data/name).write_text('original')
+            original = {'entries.jsonl': '{"repo":"inference","id":"INF-9000"}\n',
+                        'bm25.pkl': 'original', 'embeddings.npy': 'original', 'meta.json': '{}'}
+            for name, content in original.items():
+                (data/name).write_text(content)
             RAS.atomic_write_json(data/'.sync-index.json', RAS.index_stamp(root, root))
 
             class GateReached(Exception):
@@ -244,7 +256,7 @@ class RagAutoSyncTests(unittest.TestCase):
                             if src == data/case:
                                 src.write_text('concurrent')
                                 copy2(src, dst)
-                                src.write_text('original')
+                                src.write_text(original[case])
                                 return dst
                             return copy2(src, dst)
 
@@ -261,7 +273,7 @@ class RagAutoSyncTests(unittest.TestCase):
                             for name in ('embeddings.npy', 'entries.jsonl'):
                                 path = wt/'data'/name
                                 if case == 'valid':
-                                    self.assertEqual(path.read_text(), 'original', name)
+                                    self.assertEqual(path.read_text(), original[name], name)
                                 else:
                                     self.assertFalse(path.exists(), name)
                             if len(attempts) == 2:

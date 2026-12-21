@@ -13,6 +13,12 @@
 
 stdout 一律是 JSON。出错信息在 stderr。
 
+## 私有组合
+
+公开查询可显式使用 `fault-rag --profile public stats`。用户指定私有组合时，查询、精确查找和关联遍历均使用同一个 `--profile <name>`（放在子命令前）。用 `profile show <name>` 核对已激活版本。仅词法构建需显式指定 `search ... --mode bm25`。跨来源编号可能重名，请使用 `lookup <repo>/<id>` 和 `related <repo>/<id>`，按结果原样保留 repo、ID、名称、置信度和 file。
+
+私有工作区、发布目录、锁和索引保存在仓库外的 `$FAULT_RAG_HOME`（默认 `~/.fault-rag`）。`reindex`、同步脚本和 Pages 只构建公开快照。私有组合通过 `profile build` 和 `profile activate` 更新。不要将私有条目、评测结果或站点加入公开提交。见[组合架构与操作说明](docs/catalog-composition.md)。
+
 ## 推理后端
 
 神经部分（bge-m3 向量 + bge-reranker-v2-m3 重排）有两个等价运行时，`FAULT_RAG_BACKEND=auto|torch|onnx` 选择，

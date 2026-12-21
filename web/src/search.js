@@ -12,7 +12,7 @@ const EN_STOPWORDS = new Set([
   "the", "a", "an", "of", "to", "in", "on", "for", "with", "by", "from", "as", "at",
   "into", "over", "while", "every", "that", "this", "is", "are", "be", "or", "and", "when", "after", "makes",
 ]);
-const ID_SHAPED = /^(?:INF|TRN)-\d+$/;
+const ID_SHAPED = /^(?:[a-z][a-z0-9_-]*\/)?(?:[A-Z][A-Z0-9]*-\d+|NEG-[A-Z0-9-]+)$/;
 // Old Markdown ids (inference 1.44 / K9.3, training HW.01 / RL-RO.01), retired 2026-10-26.
 const LEGACY_ID_SHAPED = /^(?:\d+|[A-Z][A-Z0-9-]*)\.\d+$/;
 
@@ -60,7 +60,7 @@ function passes(e, f) {
   if (f.repo && e.repo !== f.repo) return false;
   if (f.category && !categoryMatches(e, f.category)) return false;
   if (f.confidence && (e.confidence || "") !== f.confidence) return false;
-  if (f.pattern && (e.pattern || "") !== f.pattern) return false;
+  if (f.pattern && e.pattern !== f.pattern && (!e.pattern || e.repo + "/" + e.pattern !== f.pattern)) return false;
   if (f.neg != null && !!e.neg !== f.neg) return false;
   return true;
 }
@@ -112,8 +112,7 @@ export class Index {
     const add = (m, k, i) => (m.has(k) ? m.get(k).push(i) : m.set(k, [i]));
     docs.forEach((e, i) => {
       add(this.byId, e.id, i);
-      add(this.byName, e.name, i);
-      for (const alias of e.aliases || []) add(this.byName, alias, i);
+      for (const alias of new Set([e.name, ...(e.aliases || [])])) add(this.byName, alias, i);
       this.byKey.set(`${e.repo}\u0000${e.id}`, i);
     });
   }
@@ -162,6 +161,10 @@ export class Index {
   // Rows passing the filters, in catalog order: the browse view, and search's candidate set.
   filter({ repo, category, confidence, include_neg = true, include_pointers = false,
            pattern, allowed_rows = null } = {}) {
+    if (pattern && !repo && !pattern.includes("/") &&
+        new Set(this.docs.filter(e => e.pattern === pattern).map(e => e.repo)).size > 1) {
+      throw new Error("Ambiguous pattern. Use repo/pattern or select a source");
+    }
     const f = { repo, category, confidence, pattern, include_pointers,
                 neg: include_neg ? null : false };
     const rows = [];
@@ -217,10 +220,11 @@ export class Index {
   // Exact id, name / alias, then name substring for non-ID queries. Returns row numbers. Old
   // Markdown ids are not resolved (the UI explains, see LEGACY_ID_SHAPED).
   lookup(q) {
+    if (q.includes("/")) return this.exactLookup(q);
     if (this.byId.has(q)) return this.byId.get(q);
-    if (this.byName.has(q)) return this.byName.get(q);
     // an unknown catalog ID must not partially match another
     if (ID_SHAPED.test(q) || LEGACY_ID_SHAPED.test(q)) return [];
+    if (this.byName.has(q)) return this.byName.get(q);
     const ql = q.toLowerCase();
     const rows = [];
     for (let i = 0; i < this.docs.length && rows.length < 10; i++) {
@@ -233,7 +237,12 @@ export class Index {
   // Only the exact tiers of lookup (id, name/alias): the page shows these as an
   // "ID match" above the search results, where a name-substring hit would be noise.
   exactLookup(q) {
-    return this.byId.get(q) || this.byName.get(q) || [];
+    if (q.includes("/")) {
+      const row = this.byKey.get(q.replace("/", "\u0000"));
+      return row === undefined ? [] : [row];
+    }
+    if (this.byId.has(q)) return this.byId.get(q);
+    return ID_SHAPED.test(q) || LEGACY_ID_SHAPED.test(q) ? [] : (this.byName.get(q) || []);
   }
 
   isIdShaped(q) {
@@ -246,7 +255,11 @@ export class Index {
 
   // Walk cross-reference links from the lookup hits: [{row, link_kind}], seeds excluded.
   related(q, depth = 1) {
-    return this.relatedFrom(this.lookup(q), depth);
+    const seeds = this.lookup(q);
+    if (seeds.length > 1 && seeds.some(i => !["inference", "training"].includes(this.docs[i].repo))) {
+      throw new Error("Ambiguous entry. Use repo/id");
+    }
+    return this.relatedFrom(seeds, depth);
   }
 
   relatedFrom(seeds, depth = 1) {

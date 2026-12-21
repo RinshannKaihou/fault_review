@@ -7,8 +7,12 @@ INF-/TRN- ids does not force re-embedding) and only recomputed when it changes. 
 everything.
 """
 
+import contextlib
+from contextvars import ContextVar
+from io import BytesIO
 import json
 import os
+from pathlib import Path
 import pickle
 import re
 import sys
@@ -138,7 +142,7 @@ class BM25:
 
         n = max(1, self.n_docs)
         out = np.zeros(self.n_docs, dtype=np.float64)
-        for qt in set(query_tokens):
+        for qt in sorted(set(query_tokens)):
             df = self.df.get(qt, 0)
             if df == 0:
                 continue
@@ -178,18 +182,60 @@ def _aligned_matrix_present(entries):
         h = e.get("embed_hash")
         return h if h is not None else parse_mod.embedding_hash(e["embed_text"])
 
-    return all(_hash(o) == n["embed_hash"] for o, n in zip(old_rows, entries))
+    return all(o["repo"] in parse_mod.BUILTIN_REPOS and _hash(o) == n["embed_hash"]
+               for o, n in zip(old_rows, entries))
 
 
-def _atomic_write_bytes(path, writer_fn):
-    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=os.path.dirname(path))
-    os.close(fd)
+def _vector_receipt(entries, model):
+    from .store import canonical, digest, file_digest
+    return {"inputs": digest(canonical([e["embed_text"] for e in entries])),
+            "matrix": file_digest(Path(EMB_NPY)), "model": model}
+
+
+def _public_seed():
+    """A legacy or partial public build can still be queried, but cannot seed a profile."""
+    from .store import canonical, digest, load_json
     try:
-        writer_fn(tmp)
+        receipt = load_json(Path(META_JSON))["vector_seed"]
+        with open(ENTRIES_JSONL, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        if any(e["repo"] not in parse_mod.BUILTIN_REPOS for e in rows):
+            return None
+        texts = [e["embed_text"] for e in rows]
+        if not receipt["model"] or digest(canonical(texts)) != receipt["inputs"]:
+            return None
+        # Read once. Public sync may atomically replace the file during a private build.
+        data = Path(EMB_NPY).read_bytes()
+        if digest(data) != receipt["matrix"]:
+            return None
+        mat = np.load(BytesIO(data), allow_pickle=False)
+        if mat.ndim != 2 or len(mat) != len(rows) or not np.isfinite(mat).all():
+            return None
+        return receipt, dict(zip(texts, mat))
+    except (OSError, KeyError, ValueError, TypeError, EOFError):
+        # This is only an optimization. A broken optional seed cannot block a locked build.
+        return None
+
+
+def _atomic_write(path, writer_fn, *, binary=False):
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb" if binary else "w", encoding=None if binary else "utf-8") as f:
+            writer_fn(f)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+
+
+def _write_public(entries, bm25, meta):
+    def write_rows(f):
+        for row in entries:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    _atomic_write(ENTRIES_JSONL, write_rows)
+    _atomic_write(BM25_PKL, lambda f: pickle.dump(bm25, f), binary=True)
+    _atomic_write(META_JSON, lambda f: json.dump(meta, f, ensure_ascii=False, indent=1))
 
 
 def build(full=False, progress=True, lexical=False):
@@ -205,20 +251,16 @@ def build(full=False, progress=True, lexical=False):
     carry the exact same embed_hash sequence as the old file."""
     os.makedirs(DATA, exist_ok=True)
     t0 = time.time()
-    entries = parse_mod.parse_all()
+    # A public rebuild never consults local mounts, default profiles or their caches.
+    entries = parse_mod.parse_all(include_extra=False)
+    repos = ("inference", "training")
 
     if lexical:
         kept_vectors = _aligned_matrix_present(entries)
+        previous = _public_seed() if kept_vectors else None
         if os.path.exists(EMB_NPY) and not kept_vectors:
             os.remove(EMB_NPY)
         bm25 = BM25().fit([tokenize(bm25_text(e)) for e in entries])
-        _atomic_write_bytes(
-            ENTRIES_JSONL,
-            lambda p: open(p, "w", encoding="utf-8").writelines(
-                json.dumps(e, ensure_ascii=False) + "\n" for e in entries
-            ),
-        )
-        _atomic_write_bytes(BM25_PKL, lambda p: pickle.dump(bm25, open(p, "wb")))
         meta = {
             "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "n_entries": len(entries),
@@ -236,13 +278,12 @@ def build(full=False, progress=True, lexical=False):
                 "training_blindspots": parse_mod.TRAINING_BLINDSPOTS,
             },
             "by_repo": {r: sum(e["repo"] == r for e in entries)
-                        for r in ("inference", "training")},
+                        for r in repos},
             "pending_audit": sum(e.get("status") == "pending_audit" for e in entries),
         }
-        _atomic_write_bytes(
-            META_JSON,
-            lambda p: json.dump(meta, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=1),
-        )
+        if previous:
+            meta["vector_seed"] = previous[0]
+        _write_public(entries, bm25, meta)
         if progress:
             msg = f"index built (lexical only): {len(entries)} entries, "
             if kept_vectors:
@@ -254,10 +295,16 @@ def build(full=False, progress=True, lexical=False):
 
     # load previous vectors for incremental reuse
     old, by_hash = {}, {}
+    previous = None
     if not full and os.path.exists(EMB_NPY) and os.path.exists(ENTRIES_JSONL):
         with open(ENTRIES_JSONL, encoding="utf-8") as f:
             old_entries = [json.loads(line) for line in f]
-        old_mat = np.load(EMB_NPY)
+        if any(e["repo"] not in parse_mod.BUILTIN_REPOS for e in old_entries):
+            old_entries = []
+        old_mat = np.load(EMB_NPY) if old_entries else []
+        previous = _public_seed() if old_entries else None
+        if len(old_entries) != len(old_mat):
+            old_entries = []
         for i, oe in enumerate(old_entries):
             if i < len(old_mat):
                 # Pre-embed_hash indexes already persist embed_text. Derive the
@@ -275,6 +322,14 @@ def build(full=False, progress=True, lexical=False):
         dim = next(iter(old.values()))[1].shape[0]
 
     need = [i for i, e in enumerate(entries) if e["embed_hash"] not in by_hash]
+    seed_model = previous[0]["model"] if previous else None
+    if need:
+        from .profiles import model_files
+        installed = model_files(dense_only=True)
+        if len(need) == len(entries) or installed == seed_model:
+            seed_model = installed
+        else:
+            seed_model = None
     mat = np.zeros((len(entries), dim or 1024), dtype=np.float32)
     for i, e in enumerate(entries):
         if e["embed_hash"] in by_hash:
@@ -301,20 +356,7 @@ def build(full=False, progress=True, lexical=False):
 
     bm25 = BM25().fit([tokenize(bm25_text(e)) for e in entries])
 
-    # Write embeddings.npy atomically BEFORE replacing entries.jsonl so an interrupted write
-    # never leaves a new entries.jsonl paired with an old misaligned embeddings.npy.
-    def _save_npy(tmp_path):
-        with open(tmp_path, "wb") as f:
-            np.save(f, mat)
-
-    _atomic_write_bytes(EMB_NPY, _save_npy)
-    _atomic_write_bytes(
-        ENTRIES_JSONL,
-        lambda p: open(p, "w", encoding="utf-8").writelines(
-            json.dumps(e, ensure_ascii=False) + "\n" for e in entries
-        ),
-    )
-    _atomic_write_bytes(BM25_PKL, lambda p: pickle.dump(bm25, open(p, "wb")))
+    _atomic_write(EMB_NPY, lambda f: np.save(f, mat, allow_pickle=False), binary=True)
     meta = {
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "n_entries": len(entries),
@@ -331,13 +373,12 @@ def build(full=False, progress=True, lexical=False):
             "training_rejected": parse_mod.TRAINING_REJECTED,
             "training_blindspots": parse_mod.TRAINING_BLINDSPOTS,
         },
-        "by_repo": {r: sum(e["repo"] == r for e in entries) for r in ("inference", "training")},
+        "by_repo": {r: sum(e["repo"] == r for e in entries) for r in repos},
         "pending_audit": sum(e.get("status") == "pending_audit" for e in entries),
     }
-    _atomic_write_bytes(
-        META_JSON,
-        lambda p: json.dump(meta, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=1),
-    )
+    if seed_model:
+        meta["vector_seed"] = _vector_receipt(entries, seed_model)
+    _write_public(entries, bm25, meta)
     if progress:
         print(f"index built: {len(entries)} entries, dim={mat.shape[1]}, "
               f"{len(need)} re-embedded, {time.time() - t0:.1f}s", file=sys.stderr)
@@ -365,38 +406,78 @@ class Index:
     The dense matrix loads on first access so lexical-only work (mode=bm25, lookup,
     related, stats) never needs embeddings.npy — or the embedding stack that built it."""
 
-    def __init__(self):
-        with open(ENTRIES_JSONL, encoding="utf-8") as f:
+    def __init__(self, directory=None, store=None):
+        self.inactive = None
+        self.vector_path = EMB_NPY if directory is None else directory / "embeddings.npy"
+        with open(ENTRIES_JSONL if directory is None else directory / "entries.jsonl",
+                  encoding="utf-8") as f:
             self.entries = [json.loads(line) for line in f]
+        if directory is None:
+            if any(e["repo"] not in parse_mod.BUILTIN_REPOS or
+                   any(link["repo"] not in parse_mod.BUILTIN_REPOS for link in e.get("links", []))
+                   for e in self.entries):
+                raise SystemExit("fault-rag: legacy index contains mounted catalogs. "
+                                 "Adopt them into a profile and run a public reindex.")
+        else:
+            with (directory / "inactive.json").open(encoding="utf-8") as f:
+                self.inactive = json.load(f)
+            for e in self.entries:
+                e["file"] = str(store / e["file"])
         self._mat = None
-        with open(BM25_PKL, "rb") as f:
+        with open(BM25_PKL if directory is None else directory / "bm25.pkl", "rb") as f:
             self.bm25 = pickle.load(f)
+        if self.bm25.n_docs != len(self.entries):
+            raise ValueError("BM25 and entry counts differ. Rebuild the index.")
         self.tokens = [None] * len(self.entries)  # filled on demand if needed
         self.by_id = {}
         self.by_name = {}
         for i, e in enumerate(self.entries):
             self.by_id.setdefault(e["id"], []).append(i)
-            self.by_name.setdefault(e["name"], []).append(i)
-            for alias in e.get("aliases", []):
+            for alias in dict.fromkeys([e["name"], *e.get("aliases", [])]):
                 self.by_name.setdefault(alias, []).append(i)
         self.name_collisions = mark_name_collisions(self.entries)
 
     @property
     def mat(self):
         if self._mat is None:
-            if not os.path.exists(EMB_NPY):
+            if getattr(self, "model_pin", None):
+                from .store import descriptor, file_digest, require
+                from .profiles import model_files
+
+                spec = descriptor("engines", self.model_pin)
+                require(not spec["lexical"], "lexical profile. Use --mode bm25 or refresh --neural")
+                require(model_files() == spec["models"],
+                        "installed models differ from this profile")
+                require(self.vector_digest and file_digest(self.vector_path) == self.vector_digest,
+                        "damaged profile vectors")
+            if not os.path.exists(self.vector_path):
                 raise SystemExit(
-                    "fault-rag: dense search needs data/embeddings.npy — run "
+                    "fault-rag: dense search needs embeddings.npy — run "
                     "`fault-rag reindex` (BM25-only mode works without it)"
                 )
-            self._mat = np.load(EMB_NPY)
+            self._mat = np.load(self.vector_path)
+            if self._mat.shape[0] != len(self.entries):
+                raise ValueError("vector and entry counts differ")
         return self._mat
 
 
 _INDEX = None
+_BOUND = ContextVar("fault_rag_index", default=None)
+
+
+@contextlib.contextmanager
+def using_index(idx):
+    """Bind one immutable generation for a query or evaluation, including lazy vectors."""
+    token = _BOUND.set(idx)
+    try:
+        yield idx
+    finally:
+        _BOUND.reset(token)
 
 
 def get_index():
+    if _BOUND.get() is not None:
+        return _BOUND.get()
     global _INDEX
     if _INDEX is None:
         if not os.path.exists(ENTRIES_JSONL):
@@ -410,3 +491,74 @@ def get_index():
 def reset():
     global _INDEX
     _INDEX = None
+
+
+def _profile_vectors(entries, cache, model, progress):
+    """Reuse exact model inputs within one access policy. Never seed from a mixed legacy index."""
+    from .store import canonical, digest, hexkey, private_dir, write_bytes
+
+    dense = {k: v for k, v in model.items() if k.startswith(("bge-m3/", "bge-m3-onnx/"))}
+    folder = private_dir(cache / hexkey(digest(canonical(dense or model))))
+    texts = list(dict.fromkeys(e["embed_text"] for e in entries))
+    vectors = {}
+    public = _public_seed() if dense else None
+    if public and public[0]["model"] == dense:
+        vectors.update((t, public[1][t]) for t in texts if t in public[1])
+    missing = []
+
+    def path(text):
+        return folder / (hexkey(digest(text.encode())) + ".npy")
+
+    for text in texts:
+        if text in vectors:
+            continue
+        saved = path(text)
+        if saved.is_file():
+            try:
+                v = np.load(saved, allow_pickle=False)
+                if v.ndim == 1 and v.dtype == np.float32 and np.isclose(np.linalg.norm(v), 1, atol=1e-4):
+                    vectors[text] = v
+                    continue
+            except (ValueError, OSError, EOFError):
+                pass
+        missing.append(text)
+
+    if progress:
+        print(f"embedding {len(missing)} new inputs, {len(vectors)} reused", file=sys.stderr)
+    for start in range(0, len(missing), 64):
+        batch = missing[start:start + 64]
+        result = embed_mod.embed(batch)
+        if len(result) != len(batch):
+            raise ValueError("incomplete vector batch")
+        for text, v in zip(batch, result):
+            buf = BytesIO()
+            np.save(buf, v, allow_pickle=False)
+            write_bytes(path(text), buf.getvalue())
+            vectors[text] = v
+        if progress and start % 256 == 0:
+            print(f"embedded {start + len(batch)}/{len(missing)}", file=sys.stderr)
+    return np.stack([vectors[e["embed_text"]] for e in entries]), len(missing)
+
+
+def build_profile(directory, entries, inactive, engine, cache, progress=True):
+    """Write into an unpublished generation, with no mutable global path overrides."""
+    from collections import Counter
+    from .store import private_dir, write_json, write_lines, file_digest
+
+    private_dir(directory)
+    write_lines(directory / "entries.jsonl", entries)
+    write_json(directory / "inactive.json", inactive)
+    bm25 = BM25().fit([tokenize(bm25_text(e)) for e in entries])
+    with (directory / "bm25.pkl").open("wb") as f:
+        pickle.dump(bm25, f)
+    meta = {"n_entries": len(entries), "by_repo": dict(Counter(e["repo"] for e in entries)),
+            "corpus": file_digest(directory / "entries.jsonl"), "dim": None}
+    computed = 0
+    if not engine["lexical"]:
+        mat, computed = _profile_vectors(entries, cache, engine["models"], progress)
+        if mat.shape[0] != len(entries) or not np.isfinite(mat).all():
+            raise ValueError("invalid dense matrix")
+        np.save(directory / "embeddings.npy", mat, allow_pickle=False)
+        meta.update(dim=int(mat.shape[1]), model="BAAI/bge-m3", embed_backend=embed_mod.backend())
+    write_json(directory / "meta.json", meta)
+    return {**meta, "n_reembedded": computed}
