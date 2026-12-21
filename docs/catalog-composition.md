@@ -10,7 +10,14 @@ X → add B → add Y → add A       =  X + { A, B, Y }
 X → add Y, A and B together
 ```
 
-If you already have a reviewed pack, go directly to [Extend an installation](#extend-an-installation). For raw tickets, reports or notes, start with [Prepare one source](#prepare-one-source).
+**First time here?** Follow the [model-free walkthrough in the README](../README.md#组合私有编目) or use the English instructions below. You can work directly from a fresh clone without a public index.
+
+| Starting point | Next step |
+| --- | --- |
+| Raw tickets, reports or notes | [Prepare and review one source](#prepare-one-source) |
+| Reviewed entry YAML | [Adopt an existing directory](#from-an-existing-curated-directory) |
+| Released directory containing `catalog.json` | [Add the pack to a new or existing profile](#extend-an-installation) |
+| New version of a source already in your profile | [Update its pin](#update-remove-refresh-and-roll-back) |
 
 ```mermaid
 flowchart TB
@@ -106,12 +113,20 @@ Digest directories use the full hexadecimal portion of each SHA-256 pin. The aut
 
 ## Prepare one source
 
-The following examples use synthetic records. The source owner can perform these steps without opening any profile or search index. Use Python 3.10+ on a POSIX filesystem with file locking and atomic rename. A lexical build needs NumPy, jieba and PyYAML. Python 3.10 also needs `tomli` when using `config.toml`. Install `pypdf` to read PDF attachments.
+Run the examples in one Bash session from the root of your clone. Use Python 3.10+ on a POSIX filesystem with file locking and atomic rename. For keyword search, install the following dependencies once. Add `pypdf` for PDF input.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "numpy>=1.24" "jieba>=0.42" "PyYAML>=6" "tomli>=2"
+```
+
+The example uses a synthetic ticket and a new source named `ops`. Set `FAULT_RAG_HOME` to a private directory **outside** the clone. For a disposable tutorial, run `export FAULT_RAG_HOME="$(mktemp -d)"` first. Keep the same home for every command in the walkthrough.
 
 ### From a raw export
 
 ```bash
-export FAULT_RAG_HOME="$HOME/.fault-rag"
+export FAULT_RAG_HOME="${FAULT_RAG_HOME:-$HOME/.fault-rag}"
 ./fault-rag source init ops --adapter csv --prefix OPS
 workspace="$FAULT_RAG_HOME/sources/ops"
 
@@ -155,10 +170,11 @@ Preparation freezes the input, generates candidate YAML with `pending_audit`, an
 # Run only after reviewing the draft. The first record in a new ops workspace has this ID.
 ./fault-rag source review ops OPS-0001 --action approve
 ./fault-rag source check ops
-./fault-rag source release ops
+OPS_PACK="$(./fault-rag source release ops | python -c 'import json,sys; print(json.load(sys.stdin)["path"])')"
+printf '%s\n' "$OPS_PACK"
 ```
 
-The release response gives `repo`, `pin` and `path`. Save the directory path as `OPS_PACK` for the next step. Repeating the release with the same approved inputs returns the same pin.
+The command saves the released directory in `OPS_PACK`. Continue with [Extend an installation](#extend-an-installation) to make the record searchable. Run `./fault-rag source release ops` without the pipe to see the full JSON response with `repo`, `pin` and `path`. Repeating the release with the same approved inputs returns the same pin.
 
 | Review action | Effect |
 | --- | --- |
@@ -185,18 +201,22 @@ Inventory reports legacy `local_catalogs/` directories and `FAULT_RAG_EXTRA_CATA
 
 ## Extend an installation
 
-Start from X once, or skip initialization if `team` already exists. Here `OPS_PACK` is the directory containing the released `catalog.json`. The directory can be transferred from another machine using a private channel.
+If you followed the raw example, `OPS_PACK` is already set. For a pack received through a trusted private channel, set `OPS_PACK=/absolute/path/to/pack` to the directory containing `catalog.json`. Substitute its source name, ID and search terms in the queries below.
+
+Start from X once. If you already have a profile such as X-A, skip `init` and use that name after `--from`. Check `./fault-rag profile show team` first. The new profile inherits the **desired** lock, which may differ from the active generation after a pending update or a rollback.
 
 ```bash
-./fault-rag profile init --name team --lexical --web
+./fault-rag profile init --name team --lexical
 ./fault-rag profile add --from team --pack "$OPS_PACK" --out pilot
 ./fault-rag profile build --lock pilot --check
 ./fault-rag profile activate --name pilot
 ./fault-rag profile show pilot
+./fault-rag --profile pilot stats
 ./fault-rag --profile pilot search "worker stalls" --repo ops --mode bm25
 ./fault-rag --profile pilot lookup ops/OPS-0001
-./fault-rag --profile public stats
 ```
+
+For the single-ticket example, check that `active` equals `desired`, `stats` reports `by_repo.ops` equal to `1`, and both queries return the approved record. If the build fails, inspect the error before activation. The previous live profile remains usable. The separate `./fault-rag --profile public stats` command needs a public index built with `./fault-rag reindex --lexical` or `./fault-rag reindex`.
 
 `--out pilot` derives a new desired lock and leaves `team` untouched. Omit `--out` to edit the desired lock in place. Repeat `--pack` for a batch. A name resolves to `profiles/<name>/profile.lock.json`. The lock arguments also accept explicit JSON paths outside the checkout. Use `profile activate --name pilot --lock /private/path/profile.lock.json` for such a lock.
 
