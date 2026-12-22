@@ -1,0 +1,54 @@
+id: TRN-1088
+legacy_ids: []
+slug: opstransformer_gmsq_v2_smoothscale_flatten
+aliases: []
+title: GMSQ V2 二维 smoothScale 被展平错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: GMSQ V2 op_api/tiling
+  behavior: torch_npu 适配层把 (E,N/2) smoothScale 展平 rank1，host 按 storage rank 判 dim1；kernel 只取 buffer[groupIdx] 广播整行，op_api 不校验元素数
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: Ascend 910B3/CANN 9.2.1/torch_npu 2.14.0：E=4,K=256,N=256,M=128，二维 smoothScale (4,128) 被当 dim1，输出与 per-tensor 4 元素首值广播一致（预期 27 个不同值 101~127）
+  visibility: 静默错误
+mitigation:
+  detect: 向 npu_grouped_matmul_swiglu_quant_v2 传二维 per-channel smoothScale 与 per-tensor rank1 首值对照，逐字节比对量化输出；检查 storage rank1 时是否校验元素数。
+  fix: 修复 PR https://gitcode.com/cann/ops-transformer/pull/20302 （open，2026-12-21）：修正 A4W4 smoothScale 维度判定；未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10164
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer #10164（open，2026-12-21，Ascend 910B3、CANN 9.2.1、torch/torch_npu 2.14.0）：torch_npu.npu_grouped_matmul_swiglu_quant_v2 的 A4W4 路径接受二维 (E, N/2) per-channel smoothScale 时，torch_npu 适配层把该张量展平为 rank1 且 origin shape 也变成 1 维，acl 侧无法恢复二维信息；host tiling（grouped_matmul_swiglu_quant_v2_base_tiling.cpp:239）按 GetStorageShape().GetDimNum() 判定为 dim1；dim1 语义是每专家一个标量，kernel（grouped_matmul_swiglu_quant_v2_a4w4_post.h:212-214）从 smoothScaleGM.GetValue(groupIdx) 取一个元素后广播到该专家整行 N/2 channel；op_api（aclnn_grouped_matmul_swiglu_quant_v2.cpp:130,238）只 CheckTensorStorageBounds，不校验 rank1 元素数是否为 E 也不保留 rank。复现 E=4,K=256,N=256,M=128,smoothScale (4,128)[g][j]=1.0+0.01g+0.002j：应走 dim2、量化输出每行 27 个不同值 101~127，实际与 dim1 用平坦 buffer 前 4 元素广播的字节一致。修复 PR !20302 修正 A4W4 smoothScale 维度判定。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10164
+  behavior: 在 Ascend 910B3 上调用 torch_npu.npu_grouped_matmul_swiglu_quant_v2 做 A4W4 量化 SwiGLU 时，如果 smoothScale 传合法的二维 (E,N/2) per-channel 系数，适配层会把它静默展平成 rank1，host 误判为 per-tensor 维度，kernel 只用第 groupIdx 个系数广播整行：量化输出整行被压成同一尺度（应为 27 个阶梯值却只剩一个），接口不报错、返回成功，MoE/FFN 训练激活被系统性量化错。
+  trigger_surface: Ascend 910B3 + CANN 9.2.1 + torch/torch_npu 2.14.0；torch_npu.npu_grouped_matmul_swiglu_quant_v2 A4W4，smoothScale 为二维 (E,N/2) per-channel，dequant_mode=0/dequant_dtype=6/quant_mode=0/quant_dtype=1/group_list_type=1
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

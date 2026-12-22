@@ -1,0 +1,55 @@
+id: TRN-1094
+legacy_ids: []
+slug: opsnn_group_norm_experimental_xfloatbuf_stomp
+aliases: []
+title: experimental group_norm 覆写 xFloatBuf 首元素
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: experimental group_norm
+  behavior: LoadScalarAsFloat 对 xFloatBuf.Get<float>() 再 Cast 标量到 xFloatBuf[0]，每个 FP16/BF16 tile 首元素被 gamma/beta 覆写；另有 hxw%8 非对齐与缺同步
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 训练轨迹
+  detail: Ascend 910B3/B4/CANN 9.1.0：FP16/BF16 下首元素 y[0]=-0.551758 vs 正确 -1.52694；hxw%8!=0 非 32B 对齐切片、缺 V_MTE3 等同步；tiling 负 shape uint32 溢出
+  visibility: 静默错误
+mitigation:
+  detect: 在 910B3/B4 上用 FP16/BF16 输入跑 experimental/norm/group_norm，检查每个 tile 首元素是否被 gamma/beta 覆写（y[0] 对拍），并覆盖 hxw%8!=0 与缺同步路径。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/pull/21307 （open，2026-12-21）：消除 FP16 xFloatBuf 别名、对齐 hxw%8 切片、补 pipe sync 与 tiling 加固；未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13505
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn #13505（open，2026-12-21，Ascend 910B3/910B4、CANN 9.1.0，master）：experimental/norm/group_norm 存在 5 类缺陷。1）group_norm_kernel.h:205,345-348：NormalizeAndCopyOut 把输入 Cast 到 xFloatBuf 并作为 srcLocal 传给 NormalizeFloatTile，后者调用 LoadScalarAsFloat(gammaGm/betaGm, channel) 时再次调 xFloatBuf.Get<float>() 并把标量 Cast 到 xFloatBuf[0]，每个 FP16/BF16 tile 的 srcLocal[0] 被 gamma/beta 覆写导致首元素错算（实测 y[0]=-0.551758，正确 -1.52694）。2）hxw%8!=0（如 3x3、5x5、7x7）时第二通道起 dstLocal[i]/srcLocal[i] 字节偏移未按 32B 对齐（如 36B）直接传给 Adds/Muls，违反 Ascend 向量 32B 对齐约束。3）多处跨流水线同步缺失：NormalizeAndCopyOut:351 未 EnQue/DeQue outQueue 即 CopyOutPad 并 FreeTensor（缺 V_MTE3、违反 TQue 生命周期）；ProcessSingleElementGroups:126-159 缺 MTE2_MTE3/MTE3_MTE2/V_MTE3/MTE3_V/MTE3_S；CalcMeanAndVariance 与 LoadScalarAsFloat/StoreScalar 缺 V_S/S_V/MTE2_S/S_MTE2/S_MTE3/PIPE_V 屏障。4）kernel 缺非法/零值 tiling 保护与 32B 对齐 InitBuffer。5）group_norm_tiling.cpp 负维度强转 uint32 绕过零维检查、hxw/elementsPerGroup/groupNum 发生 uint32 静默溢出、未校验 GetPlatformInfo()/GetWorkspaceSizes() 空指针、未拒绝 eps<0||isnan(eps)、小 UB 下 MIN_TILE_BYTES 强制上钳引发 UB 溢出。'
+  source: https://gitcode.com/cann/ops-nn/issues/13505
+  behavior: 在 Ascend 910B3/B4 上用 experimental/norm/group_norm 做 FP16/BF16 归一化训练时，每个 tile 的第一个元素会被 gamma/beta 标量覆写到输入缓冲上，导致该元素输出错误（实测 y[0]=-0.5518，正确 -1.5269），同时空间尺寸 H*W 不是 8 的倍数时通道切片未 32B 对齐、多处缺跨流水线同步；算子正常返回无报错，loss 上只有难以察觉的偏差，逐元素对拍或看 group_norm 精度用例才会发现。
+  trigger_surface: Ascend 910B3/910B4 + CANN 9.1.0；cann/ops-nn experimental/norm/group_norm FP16/BF16 输入，hxw%8!=0 或首元素对拍；tiling 负 shape/非对齐
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

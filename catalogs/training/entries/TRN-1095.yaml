@@ -1,0 +1,52 @@
+id: TRN-1095
+legacy_ids: []
+slug: opstransformer_rope_interleaved_global_tiling_race
+aliases: []
+title: RoPE interleaved tiling 全局变量竞态/陈旧状态
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: cann
+    component: RoPE interleaved tiling
+  behavior: RoPE interleaved host tiling 用文件级全局 tiling 不初始化：并发竞态、SplitB→SplitS 残留 ubCalcB 陈旧值；tail-core 误用 coreCalcNum，kernel 缺 S_V
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 训练轨迹
+  detail: Ascend 910B3/B4、CANN 9.1.0、FP16/BF16，RoPE mode=1 且 SplitB→SplitS 或并发 tiling 时，进程不报错，RoPE 输出可能错位，位置编码偏差静默进入 attention 与训练。
+  visibility: 静默错误
+mitigation:
+  detect: 顺序对 SplitB 与 SplitS 形状调用 interleaved DoOpTiling 检查第二次 tiling 中 ubCalcB* 是否非零；并用 host verifier 检查 S_V/zero-repeat；补屏障后 racecheck 对比。
+  fix: 修复 PR https://gitcode.com/cann/ops-transformer/pull/20310 （open，2026-12-21）：移除全局 interleaved tiling、修 tail-core UB 与 kernel S->V/zero-repeat hazards；未合入
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10171
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer #10171（open，2026-12-21，Ascend 910B3/910B4 (DAV_2201)、CANN 9.1.0，cann/ops-transformer master）：RotaryPositionEmbedding 的 interleaved 模式（mode==1）存在多处 host tiling 与 kernel 正确性缺陷。1）op_host/rope_interleaved_tiling.cpp:48 声明文件级全局 mutable `optiling::RotaryPositionEmbeddingTilingData tiling;`，TilingSplit/TilingSplitS/TilingSplitB/TilingSplitN/DoOpTiling 直接修改且调用间不清零：并发 DoOpTiling 竞态；顺序调用时 SplitB 形状（tilingKey=2100，写 ubCalcBNum/ubCalcBLoop/ubCalcBTail）后接 SplitS 形状（tilingKey=2000）会把非零 ubCalcB* 残留序列化进 tiling buffer。2）L280 tail-core 规划误用 coreCalcNum 而非 coreCalcTail 计算 FP16/BF16 ioUbSize。3）L185/242/304/377/394/398 先做 ubSize - tBufferSize 无下溢检查、coreNum==0 未校验、GetInputDesc/GetRawTilingData/GetWorkspaceSizes 裸解引用。4）kernel rotate_interleaved_common.h:68-141：SetGatherSrcOffset 用 PIPE_S SetValue 初始化 gatherOffset 后立即由 PIPE_V Adds/Muls 消费，缺 HardEvent::S_V 与 PipeBarrier<PIPE_V>；BroadCastTriToB1nd 在 repeatTimesRemain==0、InterleavedInversion 在 count<64（repeatTimes==0）时仍无条件发射向量指令。修复 PR !20310 改为栈上 value-initialized tiling 并修 guard/sync。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10171
+  behavior: 在 Ascend 910B3/910B4 上训练含 RotaryPositionEmbedding interleaved 模式的模型时，host tiling 使用未清零的文件级全局变量：并发编译多个 RoPE 形状会互相踩踏，顺序调用时先编译 SplitB 再编译 SplitS 会把 SplitB 的 ubCalcB* 残留带进 SplitS 的 tiling，tail-core UB 又被多算，kernel 里还有缺 S_V 同步和 repeatTimes==0 仍发射向量指令的冒险；进程不报错，但 RoPE 输出可能错位，位置编码偏差会静默进入 attention 与训练。
+  trigger_surface: Ascend 910B3/910B4（DAV_2201）+ CANN 9.1.0；RotaryPositionEmbedding mode=1 interleaved，SplitB→SplitS 顺序 tiling 或并发 tiling；FP16/BF16
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

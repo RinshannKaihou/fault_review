@@ -1,0 +1,57 @@
+id: INF-3071
+legacy_ids: []
+slug: vllm_sparse_nccl_cutedsl_w13_layout
+aliases: []
+title: sparse_nccl 更新写坏 CuTe-DSL 交错 w13
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 权重/检查点
+    stack: vllm
+    component: SparseNCCL weight engine
+  behavior: SM90 默认 CuTe-DSL 把 w13 重排为交错布局；sparse_nccl 补丁经 _load_w13 仍按 checkpoint 行序写 gate/up，finish_weight_update 跳过 post-load 重排。
+effect:
+  objects:
+  - 模型权重
+  - 输出内容
+  detail: Hopper 默认 MoE 后端做 sparse_nccl 在线权重更新后 99.9% routed-expert w13 元素被改坏（重发自身原权重亦如此），不报错，随后生成变乱码；triton 后端 bit-exact。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未核实修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/76519
+  kind: github_issue
+relations:
+- kind: cross
+  target: TRN-1050
+original:
+  mechanism: 'vLLM issue #76519（open，2026-12-21，vLLM 0.35.0/2×H100 SM90、torch 2.14.0+cu130、flashinfer 0.7.6.post1、cutlass-dsl 4.8.0）：SM90 上未量化 MoE 默认后端优先 FlashInfer CuTe-DSL，其 post-load 步骤把 w13 从 checkpoint 顺序 [gate;up] 重排为 [up 0:32 | gate 0:32 | ...] 交错布局。SparseNCCLWeightTransferEngine 通过 RoutedExperts._load_w13 按 checkpoint 行号 g 直写存储行 g，finish_weight_update 只调 finalize_model_weights，跳过量化/后端 post-load hook，未重新交错。其他会重排 w13 的后端（FlashInfer CUTLASS swap_w13_to_w31、FlashInfer TRT-LLM 块重排、ROCm AITER shuffle）同样走该路径。结果：用 sparse_nccl 重发模型自身未变权重后 99.9% routed-expert w13 元素改变（Qwen3-30B-A3B），生成变成乱码；moe_backend="triton" 时同更新 bit-exact。与 training 库 TRN-1050（verl sparse_nccl 遇 CuTe-DSL 写坏 w13）为同一机制、不同发源/调用栈。'
+  source: 2026-12-21 每日扫描。https://github.com/vllm-project/vllm/issues/76519 （open，2026-12-21）
+  behavior: 在 Hopper 上用 vLLM 0.35 默认 MoE 后端做 RL/在线权重更新（sparse_nccl）时，更新调用不报错、权重检查可能显示已应用，但实际 MoE 的 w13 权重 99.9% 元素被写成了错误顺序，随后模型输出立刻变成乱码；即使把模型自己完全没变的权重再推一遍也会坏。换成 moe_backend=triton 或不做在线更新时正常。
+  trigger_surface: vLLM 0.35.0/main（SM90 H100）；BF16 未量化 MoE（Qwen3-30B-A3B 等）；moe_backend 默认 FlashInfer CuTe-DSL；sparse_nccl 权重更新；RL weight sync/reload。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 集合通信
+        to: 权重/检查点

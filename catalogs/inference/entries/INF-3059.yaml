@@ -1,0 +1,57 @@
+id: INF-3059
+legacy_ids: []
+slug: vllm_ascend_layerwise_offload_shared_kv_prefix_gap
+aliases: []
+title: layerwise offload 共享 KV 缓冲前缀命中越过可恢复范围
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm-ascend
+    component: layerwise offload 本地 APC
+  behavior: 多层复用同一 HBM KV 缓冲时调度器仍按本地 block hash 返回完整命中，而池只能恢复较短前缀；connector 只能返回非负增量、无法回缩已接受的本地命中，缺口 token 的 KV 不被计算。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: 共享 KV 缓冲的 layerwise offload 下，重复 prompt 可静默生成错误 token（本地命中 16384、池仅恢复 12288，只重算 12 token）；另一路径报 recurrent cache endpoint 无状态页。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/vllm-project/vllm-ascend/pull/27502 （open）与 https://github.com/vllm-project/vllm-ascend/pull/27339 （closed）；backport https://github.com/vllm-project/vllm-ascend/pull/27553 （closed）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/27502
+  kind: github_pr
+- url: https://github.com/vllm-project/vllm-ascend/pull/27339
+  kind: github_pr
+- url: https://github.com/vllm-project/vllm-ascend/pull/27493
+  kind: github_pr
+- url: https://github.com/vllm-project/vllm-ascend/pull/27553
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-ascend 0.34/0.35 layerwise offload 调度：当多个层复用同一 HBM KV 缓冲时，旧层的 KV 会被后续层覆盖，但调度器仍保留本地 automatic prefix cache（APC）命中并据此跳过 prompt 前缀计算。PR #27502 说明：本地 block hash 可匹配 16,384 token，而 pool 实际只能恢复 12,288 token；connector 只能返回非负增量，无法撤回调度器已接受的 4,096 token，于是这 4K token 既不在 restore 范围又被跳过计算，KV 缺失/陈旧导致静默错误输出（16,396-token prompt 修复后应算 4,108 token 而非最后 12 个）。PR #27339（已关闭）与 #27553（v0.34.0 backport）在检测到 layerwise_offload 缓冲复用时禁用本地 prefix lookup，仅保留 block hashing 与外部 pool lookup；#27493 进一步把本地 APC 命中限制在可恢复的 MemCache pages 内，并记录 recurrent state page 缺失的报错路径（该 PR 明确 silent accuracy 场景未评估）。'
+  source: 2026-12-21 每日扫描。https://github.com/vllm-project/vllm-ascend/pull/27502 （open，明示 silent wrong tokens）；https://github.com/vllm-project/vllm-ascend/pull/27339 （closed）；https://github.com/vllm-project/vllm-ascend/pull/27493 （open）；backport https://github.com/vllm-project/vllm-ascend/pull/27553 （closed）
+  behavior: 在启用 layerwise offload 且多层共享同一块 KV 缓冲的 vllm-ascend 服务上，发送一个稍长的重复 prompt（例如 16K token），如果本地 prefix cache 报出的命中长度比 KV pool 实际能恢复的长度更长，后续生成会悄悄用错误/缺失的 KV 继续解码：表面上 HTTP 200、无报错，但回答内容错误；若缺口恰好落在 recurrent state 页，则报“Recurrent cache endpoint has no allocated state page”。相同请求在专用缓冲或关闭本地 prefix cache 时正常。
+  trigger_surface: vllm-ascend releases/v0.34.0 与 main；layerwise offload 且多层复用 HBM KV 缓冲；enable_prefix_caching=True 的本地 APC；重复 prompt 长度超过 pool 可恢复前缀（如 16,396 token vs 12,288 命中）；PP/DP 配置见各 PR。
+  discovery: 2026-12-21 每日扫描（NPU 共享批次 batch-20261221T230022874290-6ky27n25；GitHub 三源本轮直采，GitCode 源 429 缺口见日报）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

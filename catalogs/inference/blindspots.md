@@ -146,3 +146,12 @@
 - [tt-metal #70682](https://github.com/tenstorrent/tt-metal/issues/70682)：LLK reuse-dest golden 缺少 Float32×Float32 DEST_TO_SRCA 在 LoFi 的乘法覆盖，属测试 golden 覆盖盲区。
 - [cann/ops-math #6385](https://gitcode.com/cann/ops-math/issues/6385)：cross 空张量 SIGFPE/TQue 深度不匹配/屏障缺失，当前仅源码审计与 Host 测试，未见板上静默错值实测，留观。
 - [cann/ops-nn #13343](https://gitcode.com/cann/ops-nn/issues/13343) / [PR !21134](https://gitcode.com/cann/ops-nn/merge_requests/21134)：MaxPoolWithArgmaxV3/MaxPool3DWithArgmaxV2 InferShape 忽略 DivRtn 失败，非法 strides 返回 4294967296 或负输出维度；属非法几何参数校验缺失（GIGO）与 Host InferShape 报错路径。
+
+## IB.19 2026-12-21 批次的监控/参考/测试与构建盲区
+
+- [cann/ops-nn #13354](https://gitcode.com/cann/ops-nn/issues/13354)：`scripts/check_build_dependencies.py` 的 `check_build_dep_item` 在等值分支提前返回、`check_eq` 用 zip 截短比较，导致 `9.2` 与 `9.2.1` 双向判相等，错误依赖版本被静默放行；属构建依赖校验 fail-open。
+- [cann/runtime #2134](https://gitcode.com/cann/runtime/issues/2134) / [PR !7984](https://gitcode.com/cann/runtime/merge_requests/7984)：`stub/gen_stubapi.py` 对空/不存在的 include 目录不校验，仍写四个空 stub.cpp 并 exit 0；缺分类头文件也按 0 函数处理，非法参数抛 IndexError；属代码生成工具 fail-open（PR 转 fail-closed）。
+- [tt-metal #70818](https://github.com/tenstorrent/tt-metal/issues/70818)：`comp_pcc` 对仅含次正规值的计算张量返回 `(True, inf)`——float32 平方全部下溢到 0，PCC 分母为 0 被判通过；属数值比对盲区，会让该场景的错误结果假绿。
+- [sglang #60145](https://github.com/sgl-project/sglang/issues/60145)：SAIL Kimi K3 的既有测试 `test_kimi_k3_packed_modules_mapping.py:90-101` 的 test double 提供了已被删除的 `_is_mxfp4_moe` 方法，恰好掩盖了 MXFP4 专家权重被跳过写入的缺陷；属测试替身与真实实现漂移的盲区。
+- [vllm #76519](https://github.com/vllm-project/vllm/issues/76519)：sparse_nccl 与 CuTe-DSL w13 交错布局不兼容的拒绝保护只在 `use_load_plan` 路径运行，默认路径无校验/告警，导致在线权重更新 99.9% 元素被写坏却无任何拒绝；属防护路径覆盖盲区。
+- [vllm #76394](https://github.com/vllm-project/vllm/issues/76394) / [#76393](https://github.com/vllm-project/vllm/issues/76393) / [#76395](https://github.com/vllm-project/vllm/issues/76395) 与 [sglang #60225](https://github.com/sgl-project/sglang/issues/60225) / [#60224](https://github.com/sgl-project/sglang/issues/60224) / [#60223](https://github.com/sgl-project/sglang/issues/60223)：多个 kernel wrapper 只校验部分张量或部分维度（列宽、输出 stride、page_table 宽度/ID），其余越界/错位走静默路径，现有单元测试未覆盖这些组合；与 R.23 所列 stride/边界候选同批，作为后续测试覆盖缺口记录。

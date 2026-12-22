@@ -1,0 +1,54 @@
+id: TRN-1082
+legacy_ids: []
+slug: deepspeed_moe_permute_indices_noncontiguous_tpeg
+aliases: []
+title: DeepSpeed MoE permute 索引非连续输入错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: deepspeed
+    component: ep_kernels fill_indices
+  behavior: tokens_per_expert_group 传非连续 strided 切片时 Triton 核按平坦连续偏移索引，permutation 索引错；CPU fallback 正常
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 训练轨迹
+  detail: A6000/torch 2.14.1+cu126/Triton 3.8.0：tpeg [2,3,1,4,1,2,3,0] 非连续后 max_abs_diff=23；ref[:16] 含 11,12,-1，bad 多出 5,6,7,8 等错位值
+  visibility: 静默错误
+mitigation:
+  detect: 用 tpeg[:,0] 等 strided 切片与连续输入分别调 generate_permute_indices 比对输出；检查 tokens_per_expert_group/start_index_values/write_offsets 是否 contiguous。
+  fix: '待定（issue #9354 open，2026-12-21，建议对三张量调 .contiguous()；未见 PR）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9354
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'deepspeedai/DeepSpeed #9354（open，2026-12-21，main f579ecdfff，torch 2.14.1+cu126 / Triton 3.8.0，1×RTX A6000）：generate_permute_indices()（deepspeed/moe/ep_kernels.py:111-150）把 tokens_per_expert_group 直接传给 fill_indices_wrapper()，而 _fill_indices_kernel 以平坦连续偏移索引 tokens_per_expert_group、start_index_values、write_offsets，不处理 strides。若 tokens_per_expert_group 是 strided 切片（如 [:, 0]），GPU Triton 路径返回错误 permutation 索引，而同函数内的 CPU fallback fill_indices_cpu() 正常。最小复现：tpeg=[2,3,1,4,1,2,3,0] int32，tpeg_nc=torch.stack([tpeg, full_like(tpeg,7)],dim=-1)[:,0]，experts_per_rank=4,num_ranks=2,max_len=32,alignment=4；max_abs_diff=23，ref[:16]=[0,1,10,-1,2,3,4,11,12,-1,-1,-1,5,13,14,15]，bad[:16]=[0,1,10,-1,2,3,4,5,6,7,8,11,12,13,14,15]。建议修复为在调用 Triton 前对 tokens_per_expert_group、start_index_values、write_offsets 调 .contiguous()。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9354
+  behavior: DeepSpeed MoE 的 EP 训练里，若调用 generate_permute_indices/fill_indices_wrapper 时 tokens_per_expert_group 是切片/非连续视图（例如从二维统计表取一列），GPU 上会返回错误的 token→专家排列索引，后续专家分派的 token 顺序错乱、最大索引差达 23，而同一输入 contiguous 或走 CPU fallback 都正确；接口不报错，只有比对排列结果才会发现。
+  trigger_surface: DeepSpeed main f579ecdfff；MoE EP kernel generate_permute_indices/fill_indices_wrapper，tokens_per_expert_group 非连续 strided 视图；CUDA GPU（torch 2.14.1+cu126 / Triton 3.8.0）
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: MoE路由

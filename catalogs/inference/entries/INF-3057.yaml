@@ -1,0 +1,60 @@
+id: INF-3057
+legacy_ids: []
+slug: vllm_ascend_inplace_partial_rotary_mul_stride
+aliases: []
+title: partial_rotary_mul 固定步长损坏注意力头
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 位置编码
+    stack: vllm-ascend
+    component: partial_rotary_mul kernel
+  behavior: 广播路径（headDim≤64）把 repStride 硬编码为 8（64 float/repeat）而非 headDim/8，并把 numHead 传给 uint8 repeatTimes；rotary_dim<64 跳头并越界写 UB。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 输出内容
+  detail: rotary_dim=16/32/48 时每 repeat 跳 64 float，中间注意力头留下未初始化值（Head1 出现 -1、3.7e17），numHead≥256 截断；无报错，RoPE 输出与注意力错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/vllm-project/vllm-ascend/pull/27559 （open，未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/27557
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/27559
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-ascend csrc/attention/inplace_partial_rotary_mul/op_kernel/inplace_partial_rotary_mul.h:176-186 的广播路径（isBrc=true，headDim≤64）把 dstRepStride、src0RepStride 固定为 8（即每 repeat 64 个 float），而不是按实际 headDim/8 计算；同时把 int64_t numHead 直接传给 Mul 的 uint8_t repeatTimes。rotary_dim<64（16、32、48 均被 Host tiling 接受）时每个 repeat 跳过 64 float，越过当前头读写 UB 并遗留未初始化值；numHead≥256（如 256 头、rotary_dim=16）时 repeatTimes 按 256 取模回绕。最小复现：fp32 x shape (1,1,4,64)，rotary_dim=32，interleave/partial_slice=[32,64]，期望 Head0..3 [32:36]=[0.250,0.750,...]，实际 Head1=[-1.000,1.000,3.699e+17,1.000]。PR #27559 改用 headDim/perBlock32 并在 headDim%32!=0 或 numHead>255 时回退逐头循环，新增 16/32/48 回归测试并在 CANN tikicpulib 验证。'
+  source: 2026-12-21 每日扫描。https://github.com/vllm-project/vllm-ascend/issues/27557 （open，2026-12-21）；修复 PR https://github.com/vllm-project/vllm-ascend/pull/27559 （open）
+  behavior: 在 Ascend NPU 上调用自定义算子 inplace_partial_rotary_mul 做部分 RoPE（rotary_dim 小于 head_dim，常见 16/32/48）时，函数正常返回、不报错，但每隔一个注意力头或部分头的 RoPE 结果变得完全离谱：出现负数、极大数（约 3.7e17）或未初始化值，同一输入只在某些头错、其它头正确。模型侧表现为注意力输出/生成质量异常而日志无异常；头数≥256 时还会只处理一部分头。
+  trigger_surface: vllm-ascend main；inplace_partial_rotary_mul 广播路径 headDim≤64；rotary_dim<64（16/32/48）或 numHead≥256；rotary_mode=interleave，partial_slice 如 [32,64]；fp32/fp16/bf16。
+  discovery: 2026-12-21 每日扫描（NPU 共享批次 batch-20261221T230022874290-6ky27n25；GitHub 三源本轮直采，GitCode 源 429 缺口见日报）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 位置编码
+    uncertain:
+    - detail

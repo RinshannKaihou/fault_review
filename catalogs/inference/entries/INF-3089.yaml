@@ -1,0 +1,55 @@
+id: INF-3089
+legacy_ids: []
+slug: transformers_prompt_lookup_state_misaligned
+aliases: []
+title: prompt lookup 接受草稿时隐藏态/注意力错位
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: transformers
+    component: _split_model_outputs
+  behavior: prompt lookup 首次前向接受 draft token 时，_split_model_outputs 未跳过 prompt 查询，返回 states/attentions 仍从 prompt 开头取，与生成 token 错位。
+effect:
+  objects:
+  - 隐状态
+  - 输出分布
+  detail: SmolLM2 示例 6 步中 5 步返回 prompt 开头 hidden states/attention 行副本，经 LM head 投影下一 token 全错；generate 文本本身正确，仅用返回 states 的调用方中招。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/huggingface/transformers/pull/52294 （open）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/transformers/pull/52294
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'huggingface/transformers PR #52294（open，2026-12-21，commit 810061e9）：assisted generation 使用 prompt lookup 时，如果第一次 forward pass 就接受了 draft tokens，generate() 返回的文本正确，但配套的 hidden_states 与 attentions 行错位——会与 prompt 起始位置的行配对。_split_model_outputs 本来把 prompt 作为第一项返回，却没有跳过此次 pass 中的 prompt 查询，导致剩余输出从 query 0 开始切片；在 SmolLM2-135M 示例中 6 步里 5 步返回 prompt states 的复制，经 LM head 投影得到的下一 token 在这 5 步全错。修复在切分剩余输出时跳过这些 prompt query（encoder-decoder 用 cross-attention 的 query 轴 [batch,heads,queries,keys]）；后续 cached pass 仍从 query 0 开始。'
+  source: 2026-12-21 每日扫描。https://github.com/huggingface/transformers/pull/52294 （open，2026-12-21）
+  behavior: 在 Transformers 中开启 assisted generation/prompt lookup，并让 generate() 返回 hidden_states 或 attentions（如 output_hidden_states=True/output_attentions=True）时，生成的文本本身看起来正常，但返回的隐状态/注意力张量与 token 错位：前几步拿到的是 prompt 开头位置的旧行副本，经 LM head 投影得到的下一 token 预测完全错误。下游用返回隐状态做打分/蒸馏/引导的调用方会静默用错数据；不返回 states 或未触发 prompt lookup 时不出现。
+  trigger_surface: Transformers main 810061e9；assisted generation + prompt lookup；第一次 forward pass 即接受 draft tokens；请求 output_hidden_states/attentions；encoder-decoder 时 cross-attention query 轴；SmolLM2-135M CPU 复现。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 模型定义
+        to: 解码/采样

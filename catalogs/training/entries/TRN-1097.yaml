@@ -1,0 +1,59 @@
+id: TRN-1097
+legacy_ids: []
+slug: opstransformer_arch22_autosync_off_missing_pipe_v
+aliases: []
+title: ops-transformer arch22 缺 PIPE_V 屏障
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: MhcPost/KvCompressEpilog
+  behavior: arch22 --cce-auto-sync=off：MhcPost Packed 输出、KvCompressEpilog Maxs/Mins 间、MhcPostBackward VMLA 循环缺 PipeBarrier<PIPE_V>
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  - 训练轨迹
+  detail: Atlas A2 910B4/CANN 9.3.0 racecheck：MhcPost 报 L251→L256 RAW；KvCompressEpilog L245→L246 RAW/WAW/WAR；MhcPostBackward L401→L401 RAW/WAW 等每轮 28 条；补屏障后 0
+  visibility: 静默错误
+mitigation:
+  detect: 用 --cce-auto-sync=off --cce-enable-sanitizer 编译三算子并跑 mssanitizer racecheck，覆盖 MhcPost usePermanentX_=1+N=4+D<2048、KvCompressEpilog quantMode=1+headDim>=608、MhcPostBackward FP16/BF16 [80,4,256/1024]。
+  fix: '待定（三 issue #10157/#10158/#10159 open，2026-12-21；均给出补 PipeBarrier<PIPE_V>() 位置；未见修复 MR）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10157
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/issues/10158
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/issues/10159
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: cann/ops-transformer 2026-12-21 同批三 issue（均 open，Atlas A2 Ascend 910B4/DAV_2201，CANN 9.3.0，arch22 实现以 --cce-auto-sync=off 编译），未修改发行 .o 反汇编对应位置均无 BAR.V，mssanitizer --tool=racecheck 稳定报潜在 RAW/WAR/WAW：1）#10157 MhcPost（mhc/mhc_post/op_kernel/arch22/mhc_post_arch22.h）在 usePermanentX_=1 且 N=4、D<2048 进入 ComputeCopyOutPacked 路径时，L251 Cast(hOutF32,hOutTile,CAST_NONE) 写与 L256 Muls(outF32,hOutF32,hPostGm_.GetValue(...)) 读之间缺 PipeBarrier<PIPE_V>（首个屏障在 L259），且 L265 Cast 读 packedF32 与下一任务 L256 写同缓冲缺跨任务 WAR 屏障；实测 T=40 每种精度 1 条 L251→L256 RAW，T=80 再加 1 条 L265→L256 WAR。2）#10158 KvCompressEpilog（attention/kv_compress_epilog/op_kernel/arch22/kv_compress_epilog_kernel_arch22.h）Compute L243-247 对 q16All 连续 Maxs(L245)/Mins(L246) 缺中间屏障；bs=160/320 两用例每轮各 3 条 L245↔L246 RAW/WAW/WAR，3 轮 6/6/6 复现，补 1 行后 0/0/0。3）#10159 MhcPostBackward（mhc/mhc_post_backward/op_kernel/arch22/mhc_post_backward_arch22.h）VecMatmulMkkn L390-404 内 for(j<k) 对 C[i*n] 连续 MulAddDst 无 PipeBarrier<PIPE_V>，L258 累加后紧接 L266 Cast 也未同步；FP16 [80,4,256] 与 [80,4,1024] 轮每轮 28 条（10 条 L401→L401 RAW、10 条 WAW、8 条 L401→L266 RAW），BF16 同样 28 条。
+  source: https://gitcode.com/cann/ops-transformer/issues/10157 https://gitcode.com/cann/ops-transformer/issues/10158 https://gitcode.com/cann/ops-transformer/issues/10159
+  behavior: 在 Atlas A2（Ascend 910B4）+ CANN 9.3.0 上训练使用 MhcPost/MhcPostBackward/KvCompressEpilog 的模型时，这些 arch22 算子以 --cce-auto-sync=off 构建且关键向量指令间缺 PIPE_V 屏障：mssanitizer racecheck 能稳定在 MhcPost Packed 输出、INT8 量化的 Maxs/Mins、MhcPostBackward 的 MulAddDst 累加环上抓到 RAW/WAR/WAW 冒险，补屏障后告警归零；训练进程本身不报错，一旦流水时序命中，前向输出、INT8 量化结果或反向梯度可能静默出错。
+  trigger_surface: Atlas A2 Ascend 910B4（DAV_2201）+ CANN 9.3.0；MhcPost usePermanentX_=1,N=4,D<2048；KvCompressEpilog quantMode=1,d=512,quantGroupSize=64,headDim>=608；MhcPostBackward FP16/BF16 [80,4,256/1024]；--cce-auto-sync=off 构建 + mssanitizer racecheck
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - component

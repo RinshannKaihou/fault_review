@@ -1,0 +1,58 @@
+id: INF-3076
+legacy_ids: []
+slug: vllm_triton_wrapper_strided_view_misread
+aliases: []
+title: vLLM Triton 包装层未校验非连续/转置视图
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm
+    component: rmsnorm_nw 等 Triton 包装
+  behavior: 多个包装器只对部分张量断言连续或只处理单向 stride，kernel 按 flat-offset 假定连续布局；传入列主转置 as_strided 视图时地址按错误 stride 计算，静默错值。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  - 输出内容
+  detail: 同一逻辑值改为 column-major 转置视图后，rmsnorm_nw、fused_embed_norm、compute_token_logprobs 等算子输出与连续控制组不一致；无异常/告警，A100 多组确定性复现。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/vllm-project/vllm/pull/76488 （open）等；同批跟踪见 issue 列表
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/76403
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/issues/76405
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/issues/76399
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/pull/76488
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vLLM issue 批 #76396–#76405（open，2026-12-21，vLLM 0.34.0/0.35、A100 SM80、triton 3.x、CUDA 13.0）：Triton 包装层对内存布局校验不完整。#76403 rmsnorm_nw（model_executor/kernels/mhc/triton.py）只 plumbing 了 stride 2+3 方向的断言，未覆盖转置布局方向；用与连续控制组相同逻辑值的 column-major as_strided(shape,(1,B)) 视图调用时，kernel 按 flat-offset 假定连续地址，每个地址都错，输出错误（2 行非干净 probe，x2 确定性）。同批 #76405 fused_embed_norm、#76404 prepare_sparse_mla_safe_lengths、#76402 rmsnorm_gelu、#76399 compute_token_logprobs、#76398 dflash2_grouped_conv_impl、#76397 ep_gather、#76396 fused_olmo_hybrid_gdn_gating 等报告同类“transposed input view silently mis-read — no stride/layout validation”。相关 PR #76488 materialize non-contiguous inputs、#76462 gated LayerNorm strides、#76469 dsv4_topk、#76467 XPress argmax 等。'
+  source: 2026-12-21 每日扫描。代表 issue https://github.com/vllm-project/vllm/issues/76403 （rmsnorm_nw）；同批 https://github.com/vllm-project/vllm/issues/76405 、https://github.com/vllm-project/vllm/issues/76399 ；修复 PR 例 https://github.com/vllm-project/vllm/pull/76488
+  behavior: 在 vLLM 中把这些 Triton 算子（rmsnorm_nw、fused_embed_norm、compute_token_logprobs 等）作用于一个维度顺序正常但内存为转置/非连续的视图（数值与连续张量完全相同）时，算子不报错、正常返回，但输出与连续输入的结果明显不一致；同一组输入连续排布时正确。因为逻辑值没变，调用方会以为结果可信，只有在跳过 .contiguous() 或传入切片/转置权重时才会触发，需逐元素对比才能发现。
+  trigger_surface: vLLM 0.34.0/0.35/main；各相关 Triton 包装算子；入参为非连续/转置（column-major）as_strided 视图或步行非标准权重的切片；A100 SM80。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

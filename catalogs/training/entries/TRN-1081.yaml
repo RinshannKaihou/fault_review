@@ -1,0 +1,52 @@
+id: TRN-1081
+legacy_ids: []
+slug: deepspeed_hybrid_engine_offload_stale_decode_graph
+aliases: []
+title: DeepSpeed HybridEngine offload 图未失效
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 重计算/卸载
+    stack: deepspeed
+    component: HybridEngine offload
+  behavior: HybridEngine 继承 offload_states/reload_states 未失效 DecodeGraphCache 也未重挂 inference_container 的融合 qkvw；重载后图回放旧地址、权重脱钩
+effect:
+  objects:
+  - 输出内容
+  - 训练信号
+  detail: 单 GPU GPTNeo ZeRO-1+graph_capture：offload/reload 后 bit16 地址迁移，qkvw 与 q_proj alias_diff=0.25；图回放 [1,2,3,4,4,0,0,0,0] vs eager [1,2,3,4,4,4,4,4,4]
+  visibility: 静默错误
+mitigation:
+  detect: 在 hybrid_engine+enable_graph_capture 下 offload_states 前后比对 qkvw 与 q_proj 别名、图回放与 eager 生成 token；检查 _decode_graphs 是否失效。
+  fix: '待定（issue #9353 open，2026-12-21，给出 offload_states/reload_states override 建议 diff：invalidate DecodeGraphCache 并 reset_params；未见 PR）'
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9353
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'deepspeedai/DeepSpeed #9353（open，2026-12-21，main f579ecdfff，transformers 5.20.2、torch 2.14.1+cu126、单张 RTX A6000）：DeepSpeedHybridEngine（deepspeed/runtime/hybrid_engine.py）继承 DeepSpeedEngine 的 offload_states()/reload_states() 而不覆写。1）ZeRO-1/2 offload_states 释放 bit16_groups_flat、reload_states 在新 GPU 地址重分配，但 _decode_graphs 未失效；DecodeGraphCache._replay（hybrid_engine_graph.py:107-130）只校验输入 shape，仍把旧 CUDA graph 回放到已释放/复用的地址。2）hybrid_engine.py:514-517 的 step() 调 inference_container.reset_params() 让融合 qkvw 跟随 bit16_groups_flat，但 reload_states() 重新绑定 q/k/v_proj.weight.data 后不调 reset_params，inference_container.qkvw 与重载参数存储脱钩。最小复现（GPTNeoForCausalLM，ZeRO-1、hybrid_engine.enable_graph_capture=True）：offload_states(include=[lp_params,hp_params,optim_states]) 后做显存分配搅动再 reload_states；bit16_groups_flat ptr 0x7f1fa4698200→0x7f1eaf72a400，qkvw vs q_proj alias_diff=0.250000；graph 生成 tokens [[1,2,3,4,4,0,0,0,0]]、eager 为 [[1,2,3,4,4,4,4,4,4]]。预期 offload/reload 应失效 _decode_graphs 并调 inference_container.reset_params() 使 alias_diff=0、图输出与 eager 一致。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9353
+  behavior: 在 DeepSpeed ZeRO-1/2 + hybrid_engine 开 CUDA graph 捕获的 RL 训练里，阶段之间调用 offload_states()/reload_states() 释放再恢复显存后，decode 图仍回放旧地址且融合 qkvw 与重载后的 q_proj 权重脱钩：同样的 prompt 生成结果和 eager 不一致、吐出错误 token，进程不报错；参数指针一变或融合投影生效时就会静默生成坏 rollout，污染后续训练信号。
+  trigger_surface: DeepSpeed main f579ecdfff；DeepSpeedHybridEngine + hybrid_engine.enable_graph_capture=True + ZeRO-1/2 + offload_states()/reload_states()（RL rollout/训练阶段切换）；单 GPU GPTNeo 复现
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

@@ -1,0 +1,59 @@
+id: INF-3079
+legacy_ids: []
+slug: trtllm_rocketkv_padding_minmax
+aliases: []
+title: RocketKV KT cache 归约把零填充计入 min/max
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: tensorrt-llm
+    component: rocket_update_kt_cache
+  behavior: 部分页加载 masked key 用 other=0.0 填充后直接对最后一维做 tl.min/tl.max，未排除无效 lane；0 被计入 min/max，拉低/污染该页 KT 缓存统计量，真实 key 全为正/全为负时尤其明显。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: RocketKV context kernel 在 partial page 时 KT cache 的 min/max 被零填充拉偏，页面重要性估计错、可能漏选关键页，输出质量下降；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '修复 PR https://github.com/NVIDIA/TensorRT-LLM/pull/24444 （open，Fixes #24442）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/NVIDIA/TensorRT-LLM/issues/24442
+  kind: github_issue
+- url: https://github.com/NVIDIA/TensorRT-LLM/pull/24444
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'NVIDIA/TensorRT-LLM issue #24442（open，2026-12-21，main fe06f097966f，H100 80GB SM90，torch 2.10.0+cu130，Triton 3.6.0）：tensorrt_llm/_torch/attention/backends/sparse/rocket/kernels.py:520-526 的 rocket_update_kt_cache_ctx_kernel 用 tl.load(k_ptr+k_indices, mask=combined_mask, other=0.0) 加载 key 后，直接 reshape 为 (BLOCK_SIZE_DIM, BLOCK_SIZE_KT, kt_page_size) 并对最后一维同时做 tl.min 与 tl.max。partial page 时无效 lane 被填 0，0 被计入 min/max，拉低/污染该页的 KT 缓存统计量（真实 key 全为正或全为负时尤其明显）。PR #24444 在归约中屏蔽 padded lanes。'
+  source: 2026-12-21 每日扫描。https://github.com/NVIDIA/TensorRT-LLM/issues/24442 （open，2026-12-21）；修复 PR https://github.com/NVIDIA/TensorRT-LLM/pull/24444 （open）
+  behavior: 在 TensorRT-LLM 上用 RocketKV 稀疏注意力处理最后不足一页的上下文（partial page）时，KT cache 的页级 min/max 统计会把零填充也算进去，使页面重要性分数偏离真实值，进而漏选/错选关键页，生成质量悄悄下降或内容不对；服务不报错，只有对比完整注意力或检查 KT 统计才能发现。
+  trigger_surface: TensorRT-LLM main fe06f097966f；RocketKV sparse attention；context kernel rocket_update_kt_cache_ctx_kernel；序列末尾存在 partial page；H100/H200 等。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: KV缓存
+    rewritten:
+    - behavior

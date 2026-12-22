@@ -32,5 +32,10 @@
 | [cann/ops-nn #13284](https://gitcode.com/cann/ops-nn/issues/13284)（aclnnAddRelu alpha=NaN 被 `!(alpha>1||alpha<1)` 误判为 alpha==1，跳过缩放，2026-12-20 closed） | 契约外非法标量：alpha=NaN 不在合法取值域，正常训练不会传入，按 GIGO 口径拒收。 |
 | [cann/ops-math #6376](https://gitcode.com/cann/ops-math/issues/6376)（aclnnDropoutDoMask CheckProbability 仅判 prob>1 或 prob<0，NaN 绕过） | 契约外非法入参：prob=NaN 才绕过校验，合法 dropout 概率路径不可达，按 GIGO 口径拒收。 |
 | [cann/ops-math #6375](https://gitcode.com/cann/ops-math/issues/6375)（ReduceSumV2 axes=2 未拦截、返回成功并产出 [rows,0]） | 契约外非法 axes 输入；合法 axes 路径无静默错误证据，按 GIGO 口径拒收。 |
+| [cann/ops-math #6399](https://gitcode.com/cann/ops-math/issues/6399)（DropOutDoMaskV3 arch35 keep_prob 区间校验漏过 NaN） | 契约外非法入参：keep_prob=NaN 才绕过校验，合法 dropout 概率路径不可达，按 GIGO 口径拒收。 |
+| [cann/ops-nn #13476](https://gitcode.com/cann/ops-nn/issues/13476)（aclnnEluBackward 原地 alpha=NaN 绕过负值校验） | 契约外非法标量：alpha=NaN 不在合法取值域，正常训练不会传入，按 GIGO 口径拒收。 |
+| [cann/ops-nn #13378](https://gitcode.com/cann/ops-nn/issues/13378)（CrossEntropyLoss host tiling label_smoothing 区间校验漏过 NaN） | 契约外非法配置：label_smoothing=NaN 才绕过校验，合法配置路径不可达，按 GIGO 口径拒收。 |
+| [cann/ops-nn #13518](https://gitcode.com/cann/ops-nn/issues/13518)（DynamicQuant V4 dstTypeMax 为 NaN 时绕过校验） | 契约外非法配置：dstTypeMax=NaN 才绕过，合法量化配置不可达，按 GIGO 口径拒收。 |
+| [cann/ops-nn #13470](https://gitcode.com/cann/ops-nn/issues/13470)（aclnnLogSigmoidBackward buffer dtype/shape 不一致时返回 0 继续计算） | 调用方自建不一致 buffer dtype/shape 的契约外非法入参校验缺口（资料要求 161002），合法路径不触发，按 GIGO 口径拒收。 |
 
 种子期没有「引用被证伪后又恢复」的条目。出现时按日期追加（须附完整规范 URL）。

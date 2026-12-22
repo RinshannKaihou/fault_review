@@ -1,0 +1,58 @@
+id: INF-3085
+legacy_ids: []
+slug: sglang_disagg_staging_fanout_duplicate_rdma
+aliases: []
+title: PD staging 重试重复写已释放槽位致 KV 污染
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sglang
+    component: staging fan-out RDMA
+  behavior: 异构 TP fan-out 且开 SGLANG_DISAGG_STAGING_BUFFER 时，R0 完成 RDMA+CHUNK_READY 后 R1 defer，重试从 R0 重发未记已收 peer，向已释放 staging 槽再写一次。
+effect:
+  objects:
+  - 跨请求/跨样本数据
+  - KV状态
+  - 输出内容
+  detail: Prefill TP=1→Decode TP=2，Mooncake/NIXL 下 duplicate RDMA WRITE 落到其他请求已复用槽位，静默污染跨请求 KV；服务无报错，见 60083 源码定位。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '待定（issue open，修复 PR #60198 相关；未核实合入/发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/60083
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'sgl-project/sglang issue #60083（open，2026-12-21，main 1ba8d2902bd9398c0606ed414bb6addc954b787e）：启用 SGLANG_DISAGG_STAGING_BUFFER=1 且处于异构 TP fan-out（prefill_attn_tp_size < decode_attn_tp_size，例如 P TP=1→D TP=2）时，某一 decode peer R0 已完成 staging RDMA 写与 CHUNK_READY，随后另一 peer R1 返回 staging_deferred=True；该 chunk 被重新入队时没有记录哪些 decode peer 已经收到，重试逻辑从 R0 重新开始，向 R0 的 staging ring offset 再发一次 one-sided RDMA WRITE。此时 R0 早已把该 slot scatter/释放并重新分配给并发请求（room=B），于是第二次写覆盖 B 的 KV，造成跨请求 KV 污染。涉及 Mooncake conn.py:3574-3585,3782-3795,3938-3939 与 NIXL conn.py:1624-1638,1705-1721,1784-1804,1854-1865，以及 staging_handler.py:638-646、staging_buffer.py:574-580、utils.py:17-40。'
+  source: 2026-12-21 每日扫描。https://github.com/sgl-project/sglang/issues/60083 （open，2026-12-21）
+  behavior: 在 SGLang 的 PD 分离部署中开启 staging buffer、且 Prefill 与 Decode 的 attention TP 大小不同时，只要某个 Decode peer 的 staging 写入被延迟后重试，同一块 staging 槽会被再写一次；如果原槽已被释放并交给另一个并发请求，后来的 K/V 就会被写进别人的上下文，导致两个请求的输出内容悄悄串扰/损坏。请求仍返回 200、日志无显式错误，只有做并发跨请求一致性对比才能发现。
+  trigger_surface: SGLang main 1ba8d2902；SGLANG_DISAGG_STAGING_BUFFER=1；异构 TP fan-out（prefill TP<decode TP，如 1→2）；Mooncake 或 NIXL 后端；某个 peer 先完成、另一个 defer 触发 chunk 重试。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 集合通信
+        to: KV缓存
+    uncertain:
+    - effect

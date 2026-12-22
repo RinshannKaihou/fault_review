@@ -1,0 +1,62 @@
+id: INF-3073
+legacy_ids: []
+slug: sgl_kernel_npu_sgemmv_expand_blockdim_underlaunch
+aliases: []
+title: sgemmv_expand 多切片 blockDim 少算漏写尾片
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sgl-kernel-npu
+    component: sgemmv_expand tiling
+  behavior: 多 slice 时 blockDim 公式少算，kernel 以 blockIdx/sliceCount 映射；末组不满时尾部 slice 不启动，y 该切片漏写。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: batchSize>aivNum 且末组不满时，sgemmv_expand 静默漏掉最后 token 的尾部 LoRA slice（B=41,S=2 on 40-AIV 应 42 块只发 41），y 该切片保持未写；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '修复 PR https://github.com/sgl-project/sgl-kernel-npu/pull/1264 （open，Fixes #1263）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/issues/1263
+  kind: github_issue
+- url: https://github.com/sgl-project/sgl-kernel-npu/pull/1264
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-2828
+pattern: PAT-INF-0265
+original:
+  mechanism: 'sgl-project/sgl-kernel-npu main b443155，issue #1263 与 PR #1264（fixes #1263，companion to #1205）：sgemmv_expand 主机 tiling 用旧公式 blockDim=(batchSize*sliceCount+numTokensPerCore-1)/numTokensPerCore；device 端 KernelSgemmvExpand::Process() 按 groupIdx=blockIdx/sliceCount、sliceIdx=blockIdx%sliceCount 映射。sliceCount>1 且 batchSize 的末 token 组不满时，尾部 slice 永不 launch：例如 B=41,S=2 在 40-AIV 910B3 应 42 块只发 41，B=97,S=3 应 99 块只发 97，结果最后 token 的尾部 LoRA slice 未累加进 y。PR #1264 改为按 token 组×slice 计算并对 >65535 做限制，同时把权重/块偏移改为 64 位。这与本库 INF-2828（sgemmv_shrink 同公式漏写尾行）共享同一“多切片 blockDim 少算导致尾部 slice 不启动”机制，触发差异是 expand 侧负责 B 投影、影响 y 的尾部切片而非 shrink 输出行。'
+  source: 2026-12-21 每日扫描。https://github.com/sgl-project/sgl-kernel-npu/issues/1263 （open）；修复 PR https://github.com/sgl-project/sgl-kernel-npu/pull/1264 （open）
+  behavior: 在 SGLang NPU 上启用多切片 LoRA（如 2-slice Gate/Up 或 3-slice QKV）且 batch 大于 AI Core 数时，如果最后一个 token 组未占满，sgemmv_expand 会静默漏算最后那个 token 的尾部切片的 B 投影，输出向量中对应 LoRA 分量为未初始化的旧值或零，推理结果轻微到明显偏离；接口不报错。小 batch 或 batch 恰为 numTokensPerCore 整数倍时不触发。
+  trigger_surface: sgl-kernel-npu main b443155；fused multi-slice LoRA（sliceCount>1）；sgemmv_expand；batchSize>aivNum 且末组不满（如 B=41,S=2 @40-AIV，B=97,S=3 @40/48-AIV）；Ascend 910B3。
+  discovery: 2026-12-21 每日扫描（NPU 共享批次 batch-20261221T230022874290-6ky27n25；GitHub 三源本轮直采，GitCode 源 429 缺口见日报）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  updates:
+  - date: '2026-12-22'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

@@ -1,0 +1,60 @@
+id: INF-3090
+legacy_ids: []
+slug: sglang_renorm_triton_top_p_boundary
+aliases: []
+title: renorm_triton top-p 边界多保留 token
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: sglang
+    component: renorm_triton 采样归约
+  behavior: top_p_renorm_probs_triton 用 searchsorted(right=False) 取首个 cdf≥1-top_p，cdf 恰等时多留一个核外 token；top_k=-1 语义也与 CUDA kernel 不同。
+effect:
+  objects:
+  - 输出分布
+  - 输出内容
+  detail: Triton/ROCm fallback 在 cdf==1-top_p 边界保留额外 token，top_k=-1 时输出分布与 CUDA/FlashInfer 契约不一致；无报错，采样结果可能偏离。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/sgl-project/sglang/pull/60067 （open）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/issues/60041
+  kind: github_issue
+- url: https://github.com/sgl-project/sglang/pull/60067
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-1114
+pattern: PAT-INF-0263
+original:
+  mechanism: 'sgl-project/sglang issue #60041（open，2026-12-21）：sglang/kernels/ops/sampling/renorm_triton.py（Triton/ROCm fallback，对应 FlashInfer/sgl_kernel 采样 renormalize）有两处语义分歧。(1) top_p_renorm_probs_triton:124-130 用 torch.searchsorted(cdf,(1.0-top_p),right=False) 取第一个 cdf≥1-top_p 的索引；当 cdf[i] 恰等于 1-top_p 时，保留 0..i 后剩余质量已经是 top_p，i 应被丢弃，right=False 却把 i 也保留，多出一个核外 token。(2) top_k_renorm_probs_triton 对 top_k=-1（关闭）的语义与 SGLang CUDA 实现 `_top_k_renorm_probs_internal`/FlashInfer 文档阈值契约不一致。两处都静默返回与参考实现不同的采样分布；PR #60067 修正 top_p 边界与禁用 top_k 的处理。与本库 INF-1114（vLLM CPU triton top-p 在边界丢弃/保留错 token）共享“triton top-p 边界包含性 off-by-one”机制；本条为 SGLang renorm_triton 反向多保留一个 token 且叠加 top_k=-1。'
+  source: 2026-12-21 每日扫描。https://github.com/sgl-project/sglang/issues/60041 （open，2026-12-21）；修复 PR https://github.com/sgl-project/sglang/pull/60067 （open）
+  behavior: 在 SGLang 的 Triton/ROCm 采样回退路径（renorm_triton）上设置 top_p 并让某行概率分布的累计和恰好落在 1-top_p 边界时，过滤结果会比 CUDA 实现多保留一个本应被排除的 token；同时 top_k=-1 时输出分布与 CUDA/FlashInfer 不一致。服务不报错，但相同随机种子下采样分布和生成结果可能与 GPU 标准路径不同，只有逐行对比过滤后的概率分布才能发现。
+  trigger_surface: SGLang main；renorm_triton（Triton/ROCm fallback）；top_p_renorm_probs_triton 且 cdf[i]==1-top_p；top_k_renorm_probs_triton 传 top_k=-1；采样 renormalize。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  updates:
+  - date: '2026-12-22'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

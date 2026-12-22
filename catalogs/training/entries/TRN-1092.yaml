@@ -1,0 +1,49 @@
+id: TRN-1092
+legacy_ids: []
+slug: opsnn_aabiasaddconvfusion_nchw_broadcast_misfuse
+aliases: []
+title: AABiasaddConvFusion NCHW 误融合 Add 广播轴
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: cann
+    component: AABiasaddConvFusion
+  behavior: Pass 融合 Conv2D+Add 只比较 bias 长度与输出通道 C，未校验 Add 右对齐广播轴；NCHW 下 [8] bias 语义是加 W 轴却被融合为 channel bias
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: Ascend 950DT/CANN 9.3.0（weekly 20261216）ONNX X(1,3,8,8)+W(8,3,3,3)+B(8,) NCHW：输出与 conv+B[w] max_abs_diff=1.62（448/512>0.1）；关融合后 7.15e-7
+  visibility: 静默错误
+mitigation:
+  detect: NCHW Conv2D+1D Add（B 长度为输出通道数但按 ONNX 语义沿 W 广播）开/关 AABiasaddConvFusion 对比输出；检查 fusion_result.json 是否把 Add 融成 Conv2DV2 第 3 输入。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/pull/21204 （open，2026-12-21）：修复 AABiasaddConvFusion 在 NCHW 下 Add 广播轴误融合；临时规避 --optimization_switch="AABiasaddConvFusion:off"；未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13406
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn #13406（open，2026-12-21，Ascend 950DT、CANN 9.3.0 weekly 20261216）：AABiasaddConvFusion 融合 Conv2D+Add 时仅比较 bias 长度与卷积输出通道数 C，未校验 Add 的右对齐广播轴。对于 NCHW 输出 (1,8,8,8) 与 1D bias [8]，ONNX Add 语义是加到 W 维（conv + B[w]），但 Pass 将其融合为 Conv2DV2 的 channel bias，实际结果变为 conv + B[c] 导致精度错误。复现：ONNX X(1,3,8,8)、W(8,3,3,3)、B(8,)、Conv2D(pads=1,strides=1,dilations=1,groups=1,NCHW)+Add(conv,B)，ATC --soc_version=Ascend950PR_9589 --precision_mode=must_keep_origin_dtype --allow_hf32=false；默认 fusion_result.json 中 AABiasaddConvFusion effect_times=1、Add 消失、B 接到 Conv2DV2 第 3 输入；NPU 输出与 conv+B[w] max_abs_diff=1.62、448/512 元素 >0.1，与错融合 conv+B[c] 差 4.77e-7；加 --optimization_switch="AABiasaddConvFusion:off" 后与 conv+B[w] 差 7.15e-7。同源 canndev 旧实现也建议跟踪同步修复。'
+  source: https://gitcode.com/cann/ops-nn/issues/13406
+  behavior: 用 ATC/CANN 编译含 Conv2D + Add（NCHW、Add 的 1D bias 长度等于输出通道数、ONNX 语义沿 W 轴广播）的模型时，AABiasaddConvFusion 会把 Add 误当成 channel bias 融进 Conv2DV2：编译无报错、融合日志显示 effect_times=1，但运行输出整片偏离（示例 448/512 元素偏差 >0.1、max_abs_diff=1.62），关闭该融合开关即恢复正确；静态图训练/推理模型若含这种卷积后加偏置结构会在不报错的情况下算错。
+  trigger_surface: Ascend 950DT + CANN 9.3.0 weekly 20261216；NCHW Conv2D(pads=1,strides=1,dilations=1)+Add 1D bias [C]（ONNX 右对齐广播到 W 轴），ATC 默认优化开启 AABiasaddConvFusion
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

@@ -1,0 +1,57 @@
+id: INF-3061
+legacy_ids: []
+slug: sgl_kernel_npu_quant_rmsnorm_extract_slice_oob
+aliases: []
+title: 量化 rmsnorm_bias 固定列块 extract_slice 越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: sgl-kernel-npu
+    component: add/rmsnorm_bias 量化
+  behavior: quant_scale 非 None 时固定切 (2048,) 或 (1024,) 列块；hidden_size≤1024/512 致 BLOCK_SIZE 更小，产生越界 extract_slice、UB 过读与 RAW 冒险。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: hidden_size≤1024（add_rmsnorm_bias）或≤512（rmsnorm_bias）的量化归一化在 Triton/auto 路径产生越界 UB 读与非法 VCONV 重叠，可能静默错值/污染；源码与最小复现已给出。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未核实修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/issues/1262
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'sgl-project/sgl-kernel-npu main b443155，issue #1262：量化 add_rmsnorm_bias 与 rmsnorm_bias（quant_scale is not None，impl=auto/triton 均走）从 buffered_values（shape=(BLOCK_SIZE,)，BLOCK_SIZE=next_power_of_2(hidden_size)）固定切 (COL_BLOCK_SIZE,)（add 为 2048，rmsnorm 为 1024）。当 BLOCK_SIZE<COL_BLOCK_SIZE（add_rmsnorm_bias：1≤hidden_size≤1024；rmsnorm_bias：1≤hidden_size≤512）时，al.extract_slice 产生越界 tensor.extract_slice（如 tensor<64xf32> to tensor<2048xf32>），导致 UB 过读、未同步跨 pipe RAW hazard、非法 VCONV src/dst 重叠与向量宽度膨胀。issue 给出 2048/64 两种 col_bs 的 Triton 最小复现与输出，受损算子用于 SGLang 的 RMSNorm+量化融合路径。源码定位在 implementation/triton/norm/add_rmsnorm_bias.py:63-65,103-104、norm/add_rmsnorm_bias.py:54-56,94-95、implementation/triton/norm/rmsnorm_bias.py:51-53,95-96 等。'
+  source: 2026-12-21 每日扫描。https://github.com/sgl-project/sgl-kernel-npu/issues/1262 （open，2026-12-21）
+  behavior: 在 SGLang NPU 上对 hidden_size 较小（add_rmsnorm_bias≤1024、rmsnorm_bias≤512）的模型做量化 RMSNorm 融合时，kernel 不报错但内部会越界读取 UB、向量指令读写重叠，归一化/量化结果可能被悄悄污染，表现为小维度模型输出异常或精度下降；重建后的大 hidden_size 正常。只有看生成/数值对照或源码复现才能发现，构建与运行都没有告警。
+  trigger_surface: sgl-kernel-npu main b443155；quant_scale 非 None；add_rmsnorm_bias 1≤hidden_size≤1024、rmsnorm_bias 1≤hidden_size≤512；Ascend NPU；impl=auto/triton。
+  discovery: 2026-12-21 每日扫描（NPU 共享批次 batch-20261221T230022874290-6ky27n25；GitHub 三源本轮直采，GitCode 源 429 缺口见日报）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 量化
+    uncertain:
+    - behavior

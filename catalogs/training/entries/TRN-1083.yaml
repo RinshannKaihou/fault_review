@@ -1,0 +1,52 @@
+id: TRN-1083
+legacy_ids: []
+slug: deepspeed_fp8_row_scaled_grouped_gemm_noncontiguous
+aliases: []
+title: DeepSpeed FP8 grouped GEMM 非连续输入错
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: deepspeed
+    component: subchannel_quant
+  behavior: quantize_rows、row_scaled_grouped_mm、row_scaled_grouped_wgrad 未对 group_ends 或量化后的 operands/scales 调 .contiguous()
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  - 训练轨迹
+  detail: CUDA：quantize_rows(group_ends 非连续) amax_diff=4.125；row_scaled_grouped_mm a_diff=69.5/ends 93.0；row_scaled_grouped_wgrad a_diff=67.0/ends 47.0
+  visibility: 静默错误
+mitigation:
+  detect: 对 group_ends 与非连续/转置操作数分别调 quantize_rows/row_scaled_grouped_mm/row_scaled_grouped_wgrad，与 contiguous 参考比对；检查函数是否对 group_ends 与操作数做 contiguous。
+  fix: '待定（issue #9355 open，2026-12-21，建议在三函数入口对 group_ends 与量化操作数/scale 调 .contiguous()；未见 PR）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9355
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'deepspeedai/DeepSpeed #9355（open，2026-12-21，main f579ecdfff，torch 2.14.1+cu126 / Triton 3.8.0，单 GPU）：deepspeed/ops/triton_ops/subchannel_quant.py 中 quantize_blocks（L553）与 block_scaled_grouped_mm（L604）会把 group_ends = group_ends.to(torch.int32).contiguous()，但其下 row-scaled 函数 quantize_rows（L652）、row_scaled_grouped_mm（L713）、row_scaled_grouped_wgrad（L745）没有对 group_ends 或量化后的 operands/scales 调 .contiguous()；deepspeed/runtime/quantization/subchannel.py 的 subchannel_grouped_matmul（L194、L248-251）也把调用方 group_ends 直接传下去。传入 strided group_ends 切片或转置操作数时三个算子均返回错误结果且不抛异常。实测（torch.manual_seed(0)）：quantize_rows(group_ends 非连续) amax_diff=4.1250；row_scaled_grouped_mm a_diff=69.5、group_ends diff=93.0；row_scaled_grouped_wgrad a_diff=67.0、ends_diff=47.0；contiguous 参考 diff=0。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9355
+  behavior: 在 DeepSpeed 的 FP8 row-scaled grouped GEMM/量化训练路径中，如果 group_ends 是 strided 切片、量化操作数或 scale 是转置/非连续视图，quantize_rows、row_scaled_grouped_mm 与 row_scaled_grouped_wgrad 会静默算错：amax 差约 4.1、矩阵乘与前向/权重梯度差 47~93 量级，接口全部成功返回、没有异常；改传 contiguous 张量结果就完全一致。
+  trigger_surface: DeepSpeed main f579ecdfff；deepspeed/ops/triton_ops/subchannel_quant.py 的 quantize_rows/row_scaled_grouped_mm/row_scaled_grouped_wgrad 与 runtime/quantization/subchannel.py subchannel_grouped_matmul；非连续 group_ends 或转置 operand；CUDA GPU
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - behavior

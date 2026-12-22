@@ -1,0 +1,54 @@
+id: INF-3018
+legacy_ids: []
+slug: vllm_unfused_sigmoid_grouped_topk_nan_weights
+aliases: []
+title: 未融合 sigmoid grouped top-k 重归一化 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: vllm
+    component: unfused grouped_topk
+  behavior: FP16 logits=-20 时 sigmoid 分数全舍入为 0，重归一化分母 0/0 产生 NaN；若带 correction bias，selection score 可能非零，但无 bias 分数权重和仍为 0。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  - 隐状态
+  detail: 关闭 fused dispatch 后走未融合 sigmoid grouped_topk，FP16 logits 约 -20 或更低（top-2 scale 2.5）产生 NaN 路由权重，MoE 输出异常/NaN；带 correction bias 也可能复现，无报错。
+  visibility: 数值异常
+mitigation:
+  detect: 关闭 fused dispatch，用 FP16 logits 行 -20/-120、top-2、scale 2.5、带/不带 correction bias 调 grouped_topk，检查权重和与 NaN，并与 fused/参考对比。
+  fix: PR https://github.com/vllm-project/vllm/pull/76030 （open，FP32 算 sigmoid 并给分母加 1e-20；未核实合入/发布）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-20'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/pull/76030
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm PR #76030（open，2026-12-20，H200，vLLM main 210f14df）：关闭 fused dispatch 后走未融合 grouped_topk（sigmoid 路由）。当 FP16 logits 为 -20 时，sigmoid 分数全部舍入到 0；选中 top-2 后对选中权重做 sigmoid 重归一化，分母和 0/0 产生 NaN。若带 correction bias，selection score 可能非零（bias 加在 unbiased score 上选专家），但从无 bias 分数 gather 的权重和仍为 0，同样 NaN。修复在 FP32 计算 sigmoid 分数，并在 sigmoid 重归一化分母加 1e-20；测试覆盖无/有 correction bias、-20 行（top-2 scale 2.5 输出约 1.25 的有限权重）与 -120 行（FP32 也下溢为两个有限 0）；修复前 4 个用例在 -120 行产生 NaN。softmax 路径、fused 算子与 router invalid-group fallback 未改。'
+  source: 2026-12-20 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-13）。https://github.com/vllm-project/vllm/pull/76030 （open）
+  behavior: 在 vLLM 上关闭 fused MoE dispatch、使用 sigmoid grouped_topk 路由时，如果某 token 的 FP16 logits 很低（约 -20 或更低，top-2、scale 2.5），sigmoid 分数全下溢为 0，重归一化 0/0 产生 NaN 路由权重，MoE 层输出随之异常/NaN；带 correction bias 也可能复现。服务无报错，只有检查路由权重或输出数值才能发现。
+  trigger_surface: vLLM main；sigmoid grouped_topk；关闭 fused dispatch；FP16 logits 极低（-20/-120）；top-2、scale 2.5；带/不带 correction bias
+  discovery: 2026-12-20 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-20'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

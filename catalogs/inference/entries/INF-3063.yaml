@@ -1,0 +1,55 @@
+id: INF-3063
+legacy_ids: []
+slug: sgl_kernel_npu_lightning_indexer_topk_eviction
+aliases: []
+title: fused Lightning Indexer TopK 驱逐保护阈值错配
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sgl-kernel-npu
+    component: fused_lightning_indexer
+  behavior: '>128K 时 TagLongIndex 把 source id 高位编码进 score 低位；TopK 用 tagged score、阈值存 tagged，驱逐保护却用 raw score 比较，误判已选 token 可驱逐。'
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: 序列超过 131072 token 的稳态解码中，即使只有一次 cache miss，已选 TopK 常驻 token 可能被错误驱逐，source ID 与 KV 槽位不一致，后续注意力输出错误；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/sgl-project/sgl-kernel-npu/pull/1254 （open）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/pull/1254
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sgl-kernel-npu PR #1254（open）：fused_lightning_indexer_manage 在序列长度超过 131072 token 时，packed payload 只给 source ID 17 位，TagLongIndex 把 source ID 剩余 4 个高位编码到 FP32 score 的最低 4 位。TopK 选择在 tagged score 上进行，thresholdScratchGm 中保存的 K-th 阈值也是 tagged 值，而 scoreScratchGm 保留 raw score；驱逐保护逻辑却用 raw score 与 tagged threshold 比较，使已选 TopK token 的分数略低于阈值（如 source ID 131072、raw 1.0 = 0x3F800000，tagged threshold 0x3F800001 = 1.0000001192），被判定可驱逐。结果是 TopK 选出的 source ID 与对应常驻 KV slot 不一致。PR #1254 修复比较口径并确保 TopK 命中不被错误驱逐。'
+  source: 2026-12-21 每日扫描。https://github.com/sgl-project/sgl-kernel-npu/pull/1254 （open，2026-12-21）
+  behavior: 在 SGLang NPU 上用 fused Lightning Indexer 做超长上下文（超过 128K token）稀疏注意力时，即使只有一次 KV cache miss，原本已被 TopK 选中的重要 token 也可能被错误地从常驻池驱逐；之后注意力拿到的 source ID 与真实 KV 槽位对不上，输出质量下降或内容错误，但服务不报错、日志无异常。序列较短（<128K）时不触发，且单次 miss 即可出现。
+  trigger_surface: sgl-kernel-npu fused_lightning_indexer_manage；稳态 decode；序列长度>131072 token；存在 TopK 命中驱逐保护路径；任意一次 cache miss；SGLang NPU。
+  discovery: 2026-12-21 每日扫描（NPU 共享批次 batch-20261221T230022874290-6ky27n25；GitHub 三源本轮直采，GitCode 源 429 缺口见日报）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: KV缓存

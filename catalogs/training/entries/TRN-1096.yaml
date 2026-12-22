@@ -1,0 +1,54 @@
+id: TRN-1096
+legacy_ids: []
+slug: opstransformer_engram_fused_weight_u16_loop_wrap
+aliases: []
+title: engram_fused_weight uint16 截断致 loop=0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: engram_fused_weight
+  behavior: kernel L124 先把 numLen+VL-1 强转 uint16 再除 VL；1MiB UB 下 blockSize=65520、VL=64，65583 回绕成 47，loop=0 静默跳过全部计算并写出未算 UB
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: Ascend 950/960DT 1MiB UB：tiling blockSize=(1048576-256)/16=65520，VL=64 时 65520+63 截断 47→loop=0，100% 跳过计算；空张量 InitBuffer(0) 崩溃
+  visibility: 静默错误
+mitigation:
+  detect: 在 950/960DT 1MiB UB 上跑 engram_fused_weight 大 block 用例，检查 uint16 截断后 loop 是否为 0、输出是否等于未计算 UB；同时覆盖空张量与负 shape。
+  fix: 修复 PR https://gitcode.com/cann/ops-transformer/pull/20320 （open，2026-12-21）：修 uint16 loop wrap、空 InitBuffer、tiling bounds/alignment；未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10176
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer #10176（open，2026-12-21，Ascend 950/960DT 1MiB UB，master）：engram/engram_fused_weight 的 arch35 kernel 与 host tiling 有三类缺陷。1）engram_fused_weight_kernel.h:124 写 `uint16_t loop = static_cast<uint16_t>(numLen + VL - 1) / VL;`，把 numLen+VL-1 在除法前截断为 uint16；Ascend 950/960DT 1MiB UB 下 tiling 算出 blockSize=(1048576-256)/16=65520，VL=64（256B 向量宽）时 65520+63=65583 回绕 mod 65536 为 47，loop=47/64=0（halfLoop=0, tailLoop=0），kernel 静默跳过 100% 计算并把未计算的 UB 内容写回 GM。2）空张量 InitBuffer(0) 崩溃：DoOpTiling 明确接受 totalElements==0（usedCoreNums=1,blockSize=0），但 EngramFusedWeightRegbase::Init/Process 只检查 blockIdx>=usedCoreNums，随后 pipe_->InitBuffer(inQueueX1,2,0)。3）host tiling 未检查 coreNum_==0（DoOpTiling 除零）与 ubSize_<=UB_RESERVED_BYTE（无符号下溢）；ValidateShapes 用 whStorage.GetShapeSize() 不做逐维非负/int64 溢出检查（{-16,-16} 得 +256 通过）；blockSize 未向下对齐 BLOCK_SIZE_MIN=256。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10176
+  behavior: 在 Ascend 950/960DT 上运行 engram_fused_weight 算子的 arch35 版本时，只要 tiling 选到 1MiB UB 下的最大 block（blockSize=65520、VL=64），kernel 第 124 行的 uint16 截断会把循环次数算成 0，算子直接跳过全部计算，把未初始化的 UB 内容当结果写回 GM，接口不报错；空张量还会在 InitBuffer(0) 崩溃，负 shape 可绕过校验。使用该融合权重计算时输出静默为垃圾值。
+  trigger_surface: Ascend 950/960DT 1MiB UB + CANN（arch35）；cann/ops-transformer engram/engram_fused_weight，blockSize=65520、VL=64 的大 block 走 loop 截断路径；空张量/负 shape tiling
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

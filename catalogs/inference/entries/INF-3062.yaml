@@ -1,0 +1,58 @@
+id: INF-3062
+legacy_ids: []
+slug: sgl_kernel_npu_alloc_extend_offset_oob
+aliases: []
+title: alloc_extend 字节偏移误作 int64 下标越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: sgl-kernel-npu
+    component: AscendC alloc_extend
+  behavior: 按字节分配的 input_que 用 int64 下标取 [S]/[2S]，operator[] 乘 8 使 seq_lens/last_loc 落缓冲外；后续 InitBuffer 从 3S 起分配并覆盖 last_loc。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: batch_size≥1 时 seq_lens/last_loc 落在 input_que 之外，free_pages DMA 在读取 last_loc 前覆盖它，GM 中 out_indices 被静默写坏；CPU 调试立即 abort，设备路径无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 待定（issue open，未核实修复 PR）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/issues/1268
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'sgl-project/sgl-kernel-npu main b443155，issue #1268：AscendC alloc_extend（csrc/mem_cache/alloc_extend/op_kernel/alloc_extend.cpp 与 legacy csrc/alloc_extend/op_kernel/alloc_extend_kernel.cpp）把 total_size_aligned 按字节计算并分配 3*S 字节给 input_que，随后却用 LocalTensor<int64_t> 的 pre_lens_ub[total_size_aligned] 和 [total_size_aligned*2] 作下标；operator[] 会把下标乘以 sizeof(int64_t)=8，于是 seq_lens_ub/last_loc_ub 实际落在 UB 偏移 8S/16S，远超 input_que 的 [0,3S)。后续 pipe.InitBuffer(out_indices_que/free_pages_que) 从 UB[3S] 开始分配，DMA 写 free_pages 发生在读取 last_loc_ub.GetValue(task_id) 之前，覆盖 last_loc，导致 GM 中 out_indices 静默损坏；ASCENDC_CPU_DEBUG 下 batch_size≥1 即 abort。'
+  source: 2026-12-21 每日扫描。https://github.com/sgl-project/sgl-kernel-npu/issues/1268 （open，2026-12-21）
+  behavior: 在 SGLang NPU 的 KV 页分配路径执行 alloc_extend 时，函数不报错并返回，但内部把 seq_lens/last_loc 放在了 UB 缓冲区之外，随后被 free_pages 的 DMA 覆盖，写回全局内存的 out_indices 出现错位页号/错误索引；这会让后续 KV 分配落到错误物理页并污染推理上下文。CPU 调试模式会直接 abort，而真实 NPU 运行时静默继续，只能通过检查 out_indices 或后续输出异常发现。
+  trigger_surface: sgl-kernel-npu main b443155；AscendC alloc_extend（新/legacy kernel）；任意 batch_size≥1 即触发 UB 布局越界；SGLang KV cache 分页分配路径。
+  discovery: 2026-12-21 每日扫描（NPU 共享批次 batch-20261221T230022874290-6ky27n25；GitHub 三源本轮直采，GitCode 源 429 缺口见日报）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: KV缓存
+      effect:
+        from: 数值结果
+        to: KV状态

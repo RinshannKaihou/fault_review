@@ -1,0 +1,55 @@
+id: INF-3066
+legacy_ids: []
+slug: ops_nn_softplus_tiling_barriers
+aliases: []
+title: softplus FP32 ubDataNumber 覆盖与空闲核越界
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: softplus kernel/tiling
+  behavior: host tiling 两个独立 if/else 把 DT_FLOAT 的 ubDataNumber 覆盖为 10；tileNum=0 仍 CopyIn(-1) 越界，12–14 条向量依赖无 PIPE_V 屏障。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend 910B/CANN 9.x 上调用 experimental softplus，FP32 输入、多 tile、空闲核或空张量、UB 分块路径时，算子通常正常返回、不抛异常，但可能给出错误数值或越界访问 GM；返回码难以看出异常。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '修复 PR https://gitcode.com/cann/ops-nn/merge_requests/21141 （open，Fixes #13347）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13347
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21141
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'cann/ops-nn issue #13347（open，2026-12-20，master 8ead13e）：experimental/activation/softplus 有三类缺陷。(1) op_host/softplus_tiling.cpp:95-108 用两个独立 if/else：第一条按 dtype==DT_FLOAT 设 ubDataNumber 3/5，第二条 if(dtype!=DT_FLOAT&&...) 对 FP32 走 else 把 ubDataNumber 覆盖为 UB_NUM_BF16_F16_TWO(10)，同时 GetWorkspaceSize 未判空 currentWorkspace、GetShapeAttrsInfo 未判空 GetInputDesc(0) 且不拒绝负动态 shape 与 uint64 字节溢出。(2) op_kernel/softplus.h:168-181 在 tileNum==0（空闲核/空张量）时仍调用 CopyIn(loopCount-1)/Compute/CopyOut，-1 提升为 UINT64_MAX，xGm[progress*tileDataNum] 越界读写。(3) FP32 与 FP16/BF16 的 12–14 条依赖向量指令（Cast/Max/Sub/Abs/Muls/Exp/Adds/Ln/Add/Select 等）之间无 PipeBarrier<PIPE_V>()。PR !21141 修正分支、空指针/负形状/字节溢出检查，增加空闲核与多 tile 数值回归并补 PIPE_V 屏障。'
+  source: 2026-12-21 每日扫描。https://gitcode.com/cann/ops-nn/issues/13347 （open，2026-12-20）；修复 PR https://gitcode.com/cann/ops-nn/merge_requests/21141 （open）
+  behavior: 在 Ascend 910B/CANN 9.x 上调用 experimental softplus（FP32 输入、多 tile 或存在空闲核/空张量）时，算子通常正常返回、不抛异常，但可能给出错误数值或越界访问 GM；FP16/BF16 与不同分块 DA 下表现不一致。由于缺少宿主/内核侧检查，调用方很难从返回码看出异常，只能靠逐元素参考比对或开启内存检查发现。
+  trigger_surface: Ascend 910B/CANN 9.x；cann/ops-nn experimental/activation/softplus；DT_FLOAT；多 tile、空闲核或空张量；UB 分块路径。
+  discovery: 2026-12-21 每日扫描（NPU 共享批次 batch-20261221T230022874290-6ky27n25；GitHub 三源本轮直采，GitCode 源 429 缺口见日报）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

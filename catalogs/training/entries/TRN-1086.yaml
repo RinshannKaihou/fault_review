@@ -1,0 +1,55 @@
+id: TRN-1086
+legacy_ids: []
+slug: trl_fp8_ckpt_vllm_server_weight_sync_garbage
+aliases: []
+title: TRL FP8 ckpt 接 vLLM server 同步错权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: trl
+    component: vllm server weight sync
+  behavior: server 模式 init_communicator 不检查 /server_info 的 quantization；trainer 发反量化 bf16 权重，vLLM<0.35 写 FP8 参数留旧 scale，0.35 首同步 500
+effect:
+  objects:
+  - 模型权重
+  - 输出分布
+  - 训练信号
+  detail: Qwen3-0.6B-FP8 GRPO server：vLLM0.35首同步返回500，报112参数未加载；vLLM<0.35或0.35设layerwise不报错，sampling logp差3.4~4.2（对照0.012~0.020），AsyncGRPO3.9~12.2
+  visibility: 静默错误
+mitigation:
+  detect: GRPO/AsyncGRPO server 模式启动后检查 /server_info 的 quantization 字段；用 FP8 checkpoint 对比 trainer 与 vLLM 的 sampling logp 差（正常 ~0.01，异常 3~4）。
+  fix: '待定（#9172 open，2026-12-21；建议 server mode 检查 server_info quantization，colocate 已有 #8962 明确报错；未见修复 PR）'
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/9172
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'huggingface/trl #9172（open，2026-12-21，TRL 1.18.0 起 #8070 让 trainer 反量化加载 FP8 checkpoint，main 含 Qwen3-0.6B-FP8 复现）：vLLM server 从 FP8 checkpoint 构建量化引擎，保留 FP8 权重与 weight_scale_inv；trainer 持有反量化后的 bf16 模型，权重同步把未量化 bf16 权重以同名参数发给 server 且不带 scale。vLLM<0.35 直接把 bf16 值拷进 FP8 参数并保留旧 scale，server 在坏模型上采样而训练无报错；vLLM 0.35 校验每个参数都已加载，首同步 /finish_weight_update 返回 500（RuntimeError: direct reload: the update did not load 112 parameters ... weight_scale_inv）。复现 Qwen3-0.6B-FP8、GRPOConfig(use_vllm=True, vllm_mode="server")：vLLM 0.35 首同步失败；vLLM<0.35（或 0.35 设 VLLM_RELOAD_MODE=layerwise）不报错，sampling/sampling_logp_difference/mean 3.4~4.2（bf16 对照 0.012~0.020），AsyncGRPO 3.9~12.2。根因：VLLMClient.init_communicator（GRPO/RLOO/OnlineDPO server 模式）与 WeightTransferClient.init_weight_transfer（AsyncGRPO/AsyncDistillation）读 /server_info 的 model_config["quantization"] 但不检查；colocate 模式对量化 ckpt 已有 #8962 明确报错。'
+  source: https://github.com/huggingface/trl/issues/9172
+  behavior: 用 TRL GRPO/AsyncGRPO 的 vLLM server 模式从一个 FP8 checkpoint（或 vLLM 会以量化方式服务的 checkpoint）训练时，server 引擎是量化 FP8、trainer 却是反量化后 bf16，权重同步不带 scale：vLLM 0.35 在第一次权重同步就报 500/RetryError；更老版本不报错，但 server 一直用被 bf16 数值覆盖且旧 scale 的坏权重采样，sampling logp 与 trainer 差 3~4（正常 ~0.01），AsyncGRPO 更大，策略梯度/advantage 全建立在垃圾 rollout 上。
+  trigger_surface: 'TRL 1.20.0.dev0（main 含 #9172 复现）+ vLLM 0.35（或 <0.35 / VLLM_RELOAD_MODE=layerwise）；GRPO/AsyncGRPO server 模式 + FP8 checkpoint（Qwen3-0.6B-FP8）；1×H100/CPU 单卡复现'
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

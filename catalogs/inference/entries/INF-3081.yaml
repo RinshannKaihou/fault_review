@@ -1,0 +1,53 @@
+id: INF-3081
+legacy_ids: []
+slug: flashinfer_six_sync_failures
+aliases: []
+title: FlashInfer 注意力/MoE/GEMM 六处同步缺失致错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: flashinfer
+    component: 6 kernel 同步点
+  behavior: 六处状态缺同步：Cascade in-place merge 替换 LSE 前无 warp 同步；Blackwell MLA split-KV row max 下一 tile 覆盖前无 barrier；FMHA TMA loader 同理。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: 注入时序延迟复现：Cascade in-place 65,536 值中 60,012 错，补丁后 0；Blackwell MLA 等出现错误 partial 或 launch 停顿，六类均无显式报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/flashinfer-ai/flashinfer/pull/11164 （open）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/pull/11164
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'flashinfer-ai/flashinfer PR #11164（open，2026-12-21）：修复 attention/MoE/GEMM 六个 GPU 同步缺陷，均通过注入延迟复现并在重编译补丁后验证。(1) Cascade attention MergeStateInPlaceKernel：部分 lane 用更新后的 LSE 配旧 value 向量；在读取原 LSE 后、lane 0 替换前缺 warp 同步，注入延迟时 65,536 值中 60,012 错，修复后 0。(2) Blackwell MLA decode monolithic split-KV（mla_decode_fp16.py）：下一 tile 可能在所有 warp 读完 peer max 前覆盖它，需在 peer loads 后加 128 线程 barrier；注入延迟时出现错误 >0.02，修复后六次无错。(3) Blackwell MLA decode modular split-KV（mla_compute.py）：同 row max 复用竞争，加 128 线程 barrier。(4) Blackwell CUTLASS FMHA prefill Q/K/V loader：晚到 lane 错过空 K stage 并 stall，在获取 Q/K/V 后、elected lane 发 TMA 前同步全部 loader lane。(5) SM120 block-scaled MoE GEMM work scheduler 缺同步。(6) 另一处 GEMM/MoE 同步。PR 增加 in-place merge 与两套 MLA decode 的数值回归测试。'
+  source: 2026-12-21 每日扫描。https://github.com/flashinfer-ai/flashinfer/pull/11164 （open，2026-12-21）
+  behavior: 在 FlashInfer 的 Cascade attention in-place merge、Blackwell MLA split-KV decode、SM100 FMHA prefill、SM120 块缩放 MoE GEMM 等路径上，特定时序/调度下会出现错误结果或停滞：merge 结果大面积为错（注入延迟时 65,536 个值约 6 万个错），MLA partial 误差超过阈值，FMHA 可能挂起，且都不产生明确报错；时序正常时看上去通过，需对同步点注入延迟或反复压测才复现。
+  trigger_surface: FlashInfer main（e87d9c25c0）；Cascade in-place state merge；Blackwell MLA decode monolithic/modular split-KV；SM100 FMHA prefill TMA loader；SM120 block-scaled MoE GEMM；竞争时序/延迟注入。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail

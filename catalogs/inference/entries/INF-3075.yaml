@@ -1,0 +1,53 @@
+id: INF-3075
+legacy_ids: []
+slug: vllm_remap_topk_upper_bound_expert0
+aliases: []
+title: remap_topk_to_local 缺上界检查致专家路由到 0
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: vllm
+    component: remap_topk_to_local
+  behavior: kernel 只用 tl.where(valid,tid,0) 防负索引，未校验 tid<expert_map.numel()；越界读 expert_map 后作为 local expert id 写回，静默路由到错误/0 号专家。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: topk_ids 全为 100128（超过专家数）时 A100 上所有输出元素变为 0，即全部 token 路由到 expert 0；不崩溃，MoE 输出静默错误。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/vllm-project/vllm/pull/76473 （open）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/76380
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/pull/76473
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vLLM issue #76380（open，2026-12-21）：vllm/model_executor/layers/fused_moe/utils.py::remap_topk_to_local 把全局 expert id 映射到本地。kernel 的 docstring 说明负侧已被处理（plain expert_map[-1] 会回绕，故用 idx=tl.where(valid,tid,0)），但上界未设：任何 tid>=expert_map.numel() 都会读取 expert_map 之后的内存，并把读到的值转换成 local expert id 写回。A100 SM80 确定性复现：对照组 topk_ids=0 输出正确映射；topk_ids 全设为 100128 时所有输出元素变为 0（非 -1、非映射值），说明越界读到了未初始化内存并把全部 token 路由到 expert 0。同文件 count_expert_num_tokens 有同类 expert_map 收集缺陷但属独立修复点。PR #76473 增加上界校验并在越界时按无效处理。'
+  source: 2026-12-21 每日扫描。https://github.com/vllm-project/vllm/issues/76380 （open，2026-12-21）；修复 PR https://github.com/vllm-project/vllm/pull/76473 （open）
+  behavior: 在 vLLM 的 fused MoE 路由中，当某些 token 的 topk_ids 超出实际专家数（例如路由分数异常、压栈/通信得到坏 id）时，remap_topk_to_local 不会报错也不会把该 id 标为无效，而是越界读取映射表并把 token 随便路由到某个本地专家，常见表现是全部落到 expert 0。MoE 输出因此静默错误，服务无异常、无告警，只有检查路由输出或对比专家选择才能发现。
+  trigger_surface: vLLM main；fused_moe remap_topk_to_local；expert_parallel/本地 expert_map；topk_ids 出现 ≥ expert_map.numel() 的越界 id；A100 SM80 验复现。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

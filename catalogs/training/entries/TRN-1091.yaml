@@ -1,0 +1,53 @@
+id: TRN-1091
+legacy_ids: []
+slug: opsnn_wqbmm_v2_splitk_bf16_offset_fp16_cast
+aliases: []
+title: WQBMM V2 SplitK BF16 offset 转 FP16 溢出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 量化
+    stack: cann
+    component: WQBMM V2 Custom SplitK
+  behavior: M=65 Custom SplitK 内核把 BF16 antiquantOffset 经 FP32 降转 FP16 后 Add；|offset|≥65536 上溢 ±inf，<2^-25 下溢 0，antiquantScale 未降转
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: 910B/CANN 9.3.0：BF16 x×INT8 NZ w+PerChannel BF16 scale/offset K=N=64；M=65 命中 Custom SplitK key 367514450137089，offset=99840 全 +inf、1e-10 全 0.0；M=64 正常
+  visibility: 数值异常
+mitigation:
+  detect: 对 BF16 激活 × INT8 NZ 权重 + BF16 PerChannel antiquantOffset 在 M=65（Custom SplitK）与 M=64 对照，检查极端 offset 的输出是否全 inf/全 0；或核对内核是否会先把 BF16 offset 降转 FP16。
+  fix: 待定（#13366 open，2026-12-21；建议 BF16 分支保持 FP32 完成 antiquantOffset 广播与加法；未见修复 MR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13366
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn #13366（open，2026-12-21，Ascend 910B/Atlas A2，CANN 9.3.0-20261202）：aclnnWeightQuantBatchMatmulV2 在 BF16 激活 × INT8 FRACTAL_NZ 权重 + PerChannel BF16 antiquantScale/antiquantOffset、K=N=64 时，M=65 命中 Custom SplitK 路径（tiling key 367514450137089，numBlocks=20），两段接口与流同步均返回 0：offset=BF16(1e5)=99840、scale=1e-5 时 4160/4160 输出全 +inf；offset=BF16(1e-10)、scale=1e10 时 4160/4160 全 0.0；而 M=64（tiling key 367531626201857）与 offset=32/3/0、省略 offset 的 M=65 对照均与参考精确一致。单因素隔离证明故障只由 antiquantOffset 引起：大/小 offset 出错、极端 scale 与常规 offset 均比特级正确。静态源码定位：weight_quant_batch_matmul_v2_custom_nz_splitk.h 在 M=65 Custom SplitK 内核中把 BF16 的 antiquantOffset 经 FP32 降转为 FP16 后参与 Add<half,false>，antiquantScale 未经 FP16 降转；|offset|>=65536 转 FP16 上溢为 ±inf、|offset|<2^-25 下溢为 0.0，与实测一致。文档明确支持 BF16 offset 且未施加 FP16 值域约束。'
+  source: https://gitcode.com/cann/ops-nn/issues/13366
+  behavior: 在 Atlas A2 910B 上用 aclnnWeightQuantBatchMatmulV2 做 BF16 激活 × INT8 NZ 权重的量化 matmul，当 M=65 命中 Custom SplitK 路径且 BF16 antiquantOffset 取较大/较小合法值（如 99840 或 1e-10）时，输出整张量变成全 +inf 或全 0.0（本应全 64.0），接口返回成功、无报错；M=64 或 offset=32/3/0 等常规值完全正常，不做极端 offset 对照很难发现这条路径会整片失效。
+  trigger_surface: Ascend 910B（Atlas A2）+ CANN 9.3.0-20261202；aclnnWeightQuantBatchMatmulV2 BF16 x × INT8 FRACTAL_NZ w + PerChannel BF16 antiquantScale/antiquantOffset（K=N=64），M=65 命中 Custom SplitK 路径，offset 超出 FP16 值域
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-22
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 数值异常
