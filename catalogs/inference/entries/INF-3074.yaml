@@ -1,0 +1,59 @@
+id: INF-3074
+legacy_ids: []
+slug: vllm_triton_attn_stale_scale_cache_rebind
+aliases: []
+title: TritonAttention 重绑 KV 后沿用旧 scale 缓存
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: vllm
+    component: TritonAttentionImpl 缓存
+  behavior: scale caches 非空即返回，不检查 kv_cache 是否重绑；bind_kv_caches 替换 KV 但不清缓存，do_kv_cache_update 把 per-token-head scale 写入旧存储。
+effect:
+  objects:
+  - KV状态
+  - 输出内容
+  detail: int8_per_token_head KV 重绑后，新 KV 的 scale 字节保持全零而 scale 写到旧张量，注意力输出 max_abs_diff=18.375；无报错，需将重绑后输出与未重绑参考逐值比较，或检查新 KV 的 scale 字节才能发现。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/vllm-project/vllm/pull/76461 （open）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm/issues/76454
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm/pull/76461
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vLLM issue #76454（open，2026-12-21，main 5abeebdb5b，RTX A6000）：vllm/v1/attention/backends/triton_attn.py:420-436 的 TritonAttentionImpl._ensure_scale_caches(kv_cache) 一旦 self._k_scale_cache 非 None 就提前返回，不检查 kv_cache 是否仍指向同一 storage/layout。当某层 KV cache 通过 extend_kv_cache→bind_kv_caches→AttentionLayerBase.bind_kv_cache 重新绑定（替换 self.kv_cache 但未调用 clear_layer_kv_caches）时，_k_scale_cache/_v_scale_cache 仍指向旧 KV 张量。随后 do_kv_cache_update 把 per-token-head scale 写入旧 storage，新 kv_cache 的 scale 字节保持全零，注意力输出 max_abs_diff=18.375。issue 给出 CPU/GPU 最小复现（kv1 4×2×16×136 → kv2 8×2×16×136，先 do_kv_cache_update 到 kv1 再重绑 kv2）。PR #76461 在 KV 重绑时刷新 scale caches。'
+  source: 2026-12-21 每日扫描。https://github.com/vllm-project/vllm/issues/76454 （open，2026-12-21）；修复 PR https://github.com/vllm-project/vllm/pull/76461 （open）
+  behavior: 在 vLLM 上用 Triton attention 后端跑 int8_per_token_head KV 量化并发生 KV cache 重绑（例如 extend_kv_cache/远程 KV 共享后重新绑定）时，服务不报错、请求正常返回，但后续注意力读取的新 KV 的 per-token-head scale 还是全零，输出数值明显错误（实测最大绝对差 18.375）。只有把重绑后的输出与未重绑参考逐值比较，或检查新 KV 的 scale 字节，才能发现 scale 写到了旧缓存。
+  trigger_surface: vLLM main 5abeebdb5b；TritonAttentionImpl；kv_cache_dtype=int8_per_token_head；KV cache 经 extend_kv_cache/bind_kv_caches 重绑且未 clear_layer_kv_caches；RTX A6000 验证。
+  discovery: 2026-12-21 每日扫描（GitHub 七仓 7 日窗口 created:>=2026-12-14，已认证）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 量化
+        to: KV缓存
+    rewritten:
+    - detail

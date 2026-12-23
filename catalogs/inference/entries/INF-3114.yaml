@@ -1,0 +1,56 @@
+id: INF-3114
+legacy_ids: []
+slug: sglang_triton_hash_topk_sqrtsoftplus_nan
+aliases: []
+title: triton_hash_topk sqrtsoftplus 下溢 0/0 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: sglang
+    component: triton_hash_topk
+  behavior: 路由权重直接算 sqrt(log(1+exp(logit))) 再 weight/sum；logit<=-16.64 时 1+exp 舍入为 1，sqrt(log)=0，全选专家落此区时 routed_sum=0 得 0/0 NaN。
+effect:
+  objects:
+  - 数值结果
+  - 输出分布
+  - 输出内容
+  detail: FP32 路由 logits 低值（<=-16.64）时部分/整 token 路由权重为 NaN 或 0，MoE 输出污染；CUDA sibling 已有 1e-20 守卫；无报错。
+  visibility: 数值异常
+mitigation:
+  detect: 待定
+  fix: 修复 PR https://github.com/sgl-project/sglang/pull/60334 （open；合入/发布未核实）
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sglang/pull/60334
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'SGLang PR #60334（open）：python/sglang/kernels/ops/moe/triton_hash_topk.py 中路由权重直接计算 tl.sqrt(tl.log(1.0 + tl.exp(logit))) 并 weight / routed_sum 归一化。FP32 下 1+exp(logit) 在 logit<=-16.64 时舍入为 1.0，sqrt(log(1))=0；当 token 选中专家全落该区，routed_sum=0，weight/routed_sum 得 0/0 NaN。CUDA sibling hash_topk.cuh/activation.cuh 已对负尾做 sqrt_softplus 守卫并在重归一化分母加 1e-20。PR 改为 z=exp(-|logit|), u=1+z, r=where(u==1,1,log(u)/(u-1)) 的稳定形式并加 epsilon，补测试。'
+  source: 2026-12-22 每日扫描（GitHub 七仓 7 日窗口）。https://github.com/sgl-project/sglang/pull/60334 （open）
+  behavior: 在 SGLang 上用 triton_hash_topk 路由（FP32 logits）时，如果某个 token 的候选专家 logit 很低（约 -16.6 及以下），sqrtsoftplus 权重全部下溢为 0，重归一化出现 0/0 NaN，MoE 对该 token 的输出被污染为 NaN 或错误权重；接口无报错。
+  trigger_surface: SGLang main；python triton_hash_topk.py；FP32 logits <= -16.64；选中专家全部落在负尾；CUDA sibling 已有守卫。
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 输出分布
+        to: 数值结果

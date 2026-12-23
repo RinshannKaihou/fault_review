@@ -18,7 +18,7 @@ effect:
   visibility: 静默错误
 mitigation:
   detect: 待定
-  fix: 待定（issue open，未附修复 PR）
+  fix: PR https://gitcode.com/cann/ops-transformer/merge_requests/20346 （open，报告 ATK 20/20、13/13 回归通过；合入/发布未核实）
 labels:
   stage: N/A
   confidence: documented
@@ -28,6 +28,8 @@ remarks: ''
 evidence:
 - url: https://gitcode.com/cann/ops-transformer/issues/10071
   kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/merge_requests/20346
+  kind: gitcode_pr
 relations: []
 original:
   mechanism: cann/ops-transformer 的 aclnnDequantRopeQuantKvcache 在 Ascend 910B4、CANN 9.3.0-20261202 上处理 3D x=[B,S,H]（S>=2）且 cacheModeOptional='contiguous'。kernel dequant_rope_quant_kvcache.h 中核内单次搬入 token 数 OnceUBMaxS 对应 onceB=ceil(OnceUBMaxS/S)，当 onceB 恰好为 8 的倍数且 sCoreOffset%S>0 时实际跨 onceB+1 个 batch；尾段 copyOutcache(seqLoop+1,...) 以 bIndex==indiceUbNum 越界读取 indiceQueue 后紧邻的 tmpBuf0[0]（已被 vOutUbF16 改写），把 half 原始位模式当作 int32 KV 槽位偏移写入 GM。Pattern B（Q/K=1,V=0 使 vOutUbF16[0..1]=0 -> index 0）在 40-AIV 910B4 上使 19 个 batch（46,71,96,...）的 kCacheRef[b,0] 被覆盖为 1、合法槽 b,1 仍是哨兵 99，所有接口返回 0；Pattern A（全 1.0 -> index=1006648320）指向约 128GB 外的地址，流同步报 507035；B=10 对照正常。
@@ -35,6 +37,8 @@ original:
   behavior: 在 Ascend 910B（CANN 9.3.0）上调用 aclnnDequantRopeQuantKvcache 处理 3D 输入（[B,S,H]，S>=2）且 cacheMode='contiguous'：当 B 较大（如 47）使核内 onceB 为 8 的倍数且核起始偏移落在序列中段时，两段接口都返回 0，但部分 batch 的 KV cache 槽位被写到错误位置——目标槽位保留旧哨兵值、另一个槽位被静默覆写成 1；某些输入位型下流同步才报 507035。无错误的那些 case 会把错误 KV 用于后续解码。
   trigger_surface: Ascend 910B4，CANN 9.3.0-20261202，aclnnDequantRopeQuantKvcache 3D x + contiguous
   discovery: 2026-12-17 每日扫描
+  notes:
+  - 2026-12-22 修复 PR !20346（open）：3D contiguous 跨 batch 时 indiceUbNum 按 onceB+1 对齐、indiceCopyNum 按实际跨 batch 数截断，补 S_MTE2 同步；报告 ATK 20/20 及 13/13 精度回归通过，合入/发布未核实。
 migration:
   method: scan
   scanned: '2026-12-17'
@@ -53,3 +57,9 @@ migration:
     - detail
     uncertain:
     - subsystem
+  updates:
+  - date: '2026-12-22'
+    fields:
+    - evidence
+    - mitigation.fix
+    - original.notes

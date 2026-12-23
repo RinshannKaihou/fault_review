@@ -1,0 +1,55 @@
+id: INF-3067
+legacy_ids: []
+slug: ops_nn_relu_v3_tque_barriers
+aliases: []
+title: relu_v3 TQue 深度失配、缺屏障与单核除零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: relu_v3 kernel/tiling
+  behavior: x/y/mask TQue 声明 depth=1 但 InitBuffer 按 2 分配；5 种 dtype 的 Cast/Maxs/Compare/Select 无 PIPE_V 屏障，1 核平台 block_dim/=2 归零。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: Ascend 910B/CANN 9.x执行relu_v3：多tile/高并发路径可能输出值静默错误而接口正常，普通小规模单tile可能看不出来；1核平台kernel launch触发除零崩溃。FP16/BF16/FP32/INT32/INT8受影响。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '修复 PR https://gitcode.com/cann/ops-nn/merge_requests/21150 （open，Fixes #13356）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-21'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13356
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21150
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'cann/ops-nn issue #13356（open，2026-12-21，master 8ead13e）：experimental/activation/relu_v3 存在四类缺陷。(1) op_kernel/relu_v3.h:53-59 的 x_t_que/y_t_que/mask_t_que 模板 depth=1，但 Init() 调 pipe.InitBuffer(...,2,...) 按双缓冲分配，队列深度不一致。(2) half/float/int32/int8/uint8/bfloat16 五个 Compute 特化连续执行 Cast、Maxs、CompareScalar、Select（含覆盖 x 的 WAR）却无任何 PipeBarrier<PIPE_V>()。(3) compute_start/end 的块索引乘法用 32 位，未守卫 size≤0 或 block_dim≤0。(4) op_host/relu_v3_tiling.cpp 未拒绝负维度或 shape 溢出，且 1 核平台 block_dim/=2 截断为 0，kernel launch 触发除零。PR !21150 对齐 TQue depth 为 2、补 PIPE_V 屏障、把偏移改 int64、校验维度并保证 block_dim≥1，同时新增 host/kernel 回归测试。'
+  source: 2026-12-21 每日扫描。https://gitcode.com/cann/ops-nn/issues/13356 （open，2026-12-21）；修复 PR https://gitcode.com/cann/ops-nn/merge_requests/21150 （open）
+  behavior: 在 Ascend 910B/CANN 9.x 上执行 relu_v3 时，多 tile/高并发路径可能因 TQue 深度不匹配与缺 PIPE_V 屏障产生依赖向量指令的 RAW/WAR 冒险，输出值静默错误而接口正常；在单核平台上还会因 block_dim 被截成 0 直接除零崩溃。受影响 dtype 包括 FP16、BF16、FP32、INT32、INT8，普通小规模单 tile 可能看不出来。
+  trigger_surface: Ascend 910B/CANN 9.x；cann/ops-nn experimental/activation/relu_v3；5 种 dtype；多 tile/存在空闲核；1 核平台（block_dim=1 被除 2）。
+  discovery: 2026-12-21 每日扫描（NPU 共享批次 batch-20261221T230022874290-6ky27n25；GitHub 三源本轮直采，GitCode 源 429 缺口见日报）
+migration:
+  method: scan
+  scanned: '2026-12-21'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

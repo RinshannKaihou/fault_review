@@ -38,4 +38,11 @@
 | [cann/ops-nn #13518](https://gitcode.com/cann/ops-nn/issues/13518)（DynamicQuant V4 dstTypeMax 为 NaN 时绕过校验） | 契约外非法配置：dstTypeMax=NaN 才绕过，合法量化配置不可达，按 GIGO 口径拒收。 |
 | [cann/ops-nn #13470](https://gitcode.com/cann/ops-nn/issues/13470)（aclnnLogSigmoidBackward buffer dtype/shape 不一致时返回 0 继续计算） | 调用方自建不一致 buffer dtype/shape 的契约外非法入参校验缺口（资料要求 161002），合法路径不触发，按 GIGO 口径拒收。 |
 
+| [cann/ops-nn #13602](https://gitcode.com/cann/ops-nn/issues/13602)（aclnnApplyAdamax 标量校验不拦截 NaN，closed，修复 !21407 merged） | 契约外非法标量：epsilon/beta1Power/beta1/beta2/lr 传 NaN 才绕过范围校验，正常训练不会传入，按 GIGO/校验缺口口径拒收。 |
+| [cann/ops-nn #13603](https://gitcode.com/cann/ops-nn/issues/13603)（aclnnRmsNormHiF4Quant/AddRmsNormHiF4Quant 缺 gamma 长度、dtype 与 epsilon 校验，closed） | 非法入参校验缺口：gamma 长度/dtype/epsilon 非法时才触发，合法量化配置路径不可达，按 GIGO 口径拒收。 |
+| [cann/ops-transformer #10204](https://gitcode.com/cann/ops-transformer/issues/10204)（UndGenQkvRmsNormRopeCache norm_eps 放行 NaN/Inf、mrope_section 求和溢出绕过校验，open） | 契约外非法配置：只有 norm_eps 为 NaN/Inf 或 mrope_section 求和溢出才绕过校验，合法配置无静默错值证据，拒收。 |
+| [cann/ops-nn #13543](https://gitcode.com/cann/ops-nn/issues/13543)（aclnnForeachMaximumScalarV2 257 块 TensorList 应 161002 实测 561103，open） | 契约外超限输入校验缺口：257 块超过 256 上限才返回错误码不符，合法列表路径正常，按 GIGO/校验口径拒收。 |
+| [cann/ops-nn #13570](https://gitcode.com/cann/ops-nn/issues/13570)（aclnnSigmoidBackward 非 ND 格式未返回 161002、部分格式静默按 ND 算，open） | 非 ND 格式属受支持范围之外的契约输入（文档/错误码约定应拒绝），合法 ND 路径无静默错值证据，拒收。 |
+| [Ascend/pytorch #7074](https://gitcode.com/Ascend/pytorch/issues/7074)（clamp_max/min bool 输入 eager/编译均拒、div floor fp32 编译 NaN 边界失配，open） | 契约/极值边界用例：bool 输入本身被 aclnn 拒绝（fail-fast），div NaN 边界属极值契约测试，无训练合法路径静默错值，拒收。 |
+
 种子期没有「引用被证伪后又恢复」的条目。出现时按日期追加（须附完整规范 URL）。

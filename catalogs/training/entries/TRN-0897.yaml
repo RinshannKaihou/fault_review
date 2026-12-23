@@ -19,7 +19,7 @@ effect:
   visibility: 静默错误
 mitigation:
   detect: torch.compile(flex_attention) 与 eager 在非 identity score_mod + BlockMask 下对拍 dQ/dK/dV；确认 flex_attention 的 import 早于 torch_npu wrapper 时仍保留 score_mod 标记。
-  fix: issue 给出根因与修复后对拍：has_score_mod 应按 score_mod 是否 identity 判定，而不是仅看 _NPU_EXPLICIT_SCORE_MOD；未核实对应 MR 是否合入。
+  fix: 修复 PR https://gitcode.com/Ascend/pytorch/merge_requests/52220（open，2026-12-22：按 FX 子图是否 identity 判断 score_mod，移除 _NPU_EXPLICIT_SCORE_MOD 标记；未合入/未发布）
 labels:
   stage:
   - shared
@@ -30,6 +30,8 @@ remarks: ''
 evidence:
 - url: https://gitcode.com/Ascend/pytorch/issues/6741
   kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/merge_requests/52220
+  kind: gitcode_pr
 relations: []
 original:
   mechanism: torch_npu 的 FlexAttention backward 有 mask-out 与 mask-in 两条路径：mask-out 只为 identity score 生成 dQ/dK/dV，mask-in 才包含 score_mod 的 joint graph。当前代码用 _NPU_EXPLICIT_SCORE_MOD（由 patch_flex_attention() 的 Python wrapper 写入）判断是否需要 mask-in。如果调用方在 torch_npu 安装 wrapper 之前就 from torch.nn.attention.flex_attention import flex_attention，它持有原始函数引用，backward HOP 拿不到该标记，has_explicit_score_mod=False，非 identity score_mod 也被判成 identity，配合稀疏 BlockMask 进入 mask-out，dQ/dK/dV 全部按 identity 计算。torch_npu/_inductor/kernel/flex_attention.py 中 has_score_mod 的判定为 has_explicit_score_mod and not score_mod_is_identity；wrapper 未生效时该式恒为 False。
@@ -37,6 +39,8 @@ original:
   behavior: 在 Ascend950PR 上用 torch.compile 训练带非 identity score_mod 的 FlexAttention（例如 score*2 + create_block_mask），编译后的反向 dQ/dK/dV 与 eager 相差 0.4~0.8，数值看似正常、无报错、无 NaN，但梯度方向已被 mask-out 模板按 identity score 计算。训练 loss 仍会下降，只是优化的是错误的注意力函数；同一输入改用 eager 或让 flex_attention 在 torch_npu wrapper 安装后再 import，误差回到 1e-7 量级。
   trigger_surface: Ascend950PR；torch 2.17 / torch_npu 2.17；flex_attention 在 torch_npu wrapper 安装前 import；非 identity score_mod + BlockMask + torch.compile 反向
   discovery: 2026-12-11 每日扫描
+  notes:
+  - '2026-12-23 补修复 PR !52220（open，2026-12-22，关联 #6741）：改用 FX 子图 identity 判定选择 mask-in/mask-out 模板，新增 subprocess 回归测试。'
 migration:
   method: scan
   scanned: '2026-12-11'
@@ -63,3 +67,8 @@ migration:
   - date: '2026-12-12'
     fields:
     - effect.detail
+  - date: '2026-12-23'
+    fields:
+    - evidence
+    - mitigation.fix
+    - original.notes

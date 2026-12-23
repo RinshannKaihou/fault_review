@@ -1,0 +1,56 @@
+id: INF-2997
+legacy_ids: []
+slug: sgl_kernel_npu_update_oe_token_table_tile_overrun
+aliases: []
+title: update_oe_token_table tile 越界致 token 重复
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: sgl-kernel-npu
+    component: update_oe_token_table
+  behavior: host 将 ubFactor 向下按 32 字节取整，kernel 按 64 元素向上取整；192KiB UB、batch=40、ubFactor=6136 时首 tile 越界读写 8 元素。
+effect:
+  objects:
+  - 数值结果
+  - 输入编码
+  - 输出内容
+  detail: batch 40、device 192KiB 时 ubFactor=6136，首个 tile 读 token 缓冲外 8 元素、写输出缓冲外 8 元素到仍存上一 tile 的槽，导致同一请求内 token 重复；CPU 仿真检出 CompareScalar size 越界。
+  visibility: 静默错误
+mitigation:
+  detect: 在 AscendC CPU-debug 仿真用 batch 40/128、length 32769 多 tile 输入，检查 tile 越界与同请求 token 是否重复；用空/非空 ignore list 交叉验证。
+  fix: 'PR https://github.com/sgl-project/sgl-kernel-npu/pull/1244 （open，Fixes #1225；host 对齐 64 元素、kernel 32 字节折算；未核实合入/发布）'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-19'
+remarks: ''
+evidence:
+- url: https://github.com/sgl-project/sgl-kernel-npu/pull/1244
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'sgl-project/sgl-kernel-npu PR #1244（open，2026-12-19 窗口内，Fixes #1225）：update_oe_token_table 在 host 把 ubFactor 向下取整到 32 字节，而 kernel 在 CompareScalar 中把每个 tile 向上取整到 64 个元素，并在两个双缓冲队列间搬运 CeilDiv(count,32)*32 个元素。在 192KiB UB 设备上 batch=40 时 ubFactor=6136，首个 tile 已经读到 token buffer 末尾之后 8 个元素，并写到输出 buffer 之后 8 个元素，落入仍保存上一 tile 的槽位，造成同请求内 token 重复/数据被覆盖。修复：host 将 ubFactor 向下对齐到 int32 的一个向量 repeat（64 元素）；kernel 将 32 字节 UB block 按 queue dtype 折算为元素数，让队列间搬运按 8 元素而非 32 元素取整；新增 batch 40/128、length 32769、空/非空 ignore list 多 tile 用例，通过“同请求 token 不得重复”检测被相邻 tile 覆盖。AscendC CPU-debug 仿真（CANN 9.1.T102，Ascend910B1 192KiB）：修复前 CompareScalar 报 tensor size 需 24576 字节但仅 24544；修复后 completes、output matches。'
+  source: '2026-12-19 每日扫描（NPU 共享批次 batch-20261219T230022873077-u67nqf__）。https://github.com/sgl-project/sgl-kernel-npu/pull/1244 （open；Fixes #1225，CPU-debug 仿真）'
+  behavior: 在 Ascend 192KiB UB 设备上对较长 prompt/较大 batch 调用 update_oe_token_table（embedding/Engram token 表更新）时，算子不报错但对多 tile 请求会把前一个 tile 的输出写坏：同一请求里出现重复或缺失的 token 条目，后续 embedding 查表得到错误内容；batch 小到单 tile 或 UB 为 248KiB/256 字节对齐配置时可能观察不到，需用多 tile 用例逐项核对输出。
+  trigger_surface: sgl-kernel-npu update_oe_token_table；Ascend 192KiB UB（如 910B）batch=40/128、length 32769 多 tile；ubFactor 由 host 32 字节对齐而 kernel 64 元素对齐
+  discovery: 2026-12-19 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-19'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    uncertain:
+    - detail

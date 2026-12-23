@@ -1,0 +1,55 @@
+id: INF-3126
+legacy_ids: []
+slug: flashinfer_mnnvl_allreduce_stale_rowsize
+aliases: []
+title: MNNVL one-shot allreduce 不同行宽错和
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: flashinfer
+    component: MNNVL allreduce
+  behavior: 同 workspace 交替不同行宽 one-shot allreduce 时，rank multicast 写自身 Lamport slot 后不 poll 该 slot，写落在下次 clear 后，被当 peer share 读出旧值。
+effect:
+  objects:
+  - 数值结果
+  - 输出内容
+  detail: TP4 latent-MoE decode 同时 reduce 5632-wide 与 1536-wide 张量，CUDA graph 144 次交替调用时错误 512B 块被本 rank 三轮前 share 替代；无报错、无 hang。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: 'PR #11202 修复一处自 multicast slot 轮询；#10966 另引入两处；合入/发布未核实'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://github.com/flashinfer-ai/flashinfer/issues/11201
+  kind: github_issue
+- url: https://github.com/flashinfer-ai/flashinfer/issues/11208
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'flashinfer issue #11201（open）与 #11208：NVIDIA 多卡 MNNVL 后端上，flashinfer.comm allreduce_fusion(pattern=kAllReduce) 用 one-shot 调用且同一 workspace 上交替不同行宽（hidden_dim*sizeof(dtype)）时，偶发错误 512 字节块：某个 peer 的 share 被替换为读 rank 自己三次调用前的 share。根因是 rank 用 storeMulticast 把自身 share 写入 Lamport buffer 后未 poll 自己写入的 slot，该写可能在下一调用 clear buffer 后落地并被当作 peer share 读出；#11202 修一个站点，#10966 又在 reduceLamportRanksChunked 与 two-shot broadcast 引入两处同类。复现：单节点 4 GPU，CUDA graph 中交替 144 次 5632-wide/1536-wide allreduce，逐位对比期望和；vLLM TP4 latent-MoE decode 实际命中。'
+  source: 2026-12-22 每日扫描（GitHub 七仓 7 日窗口）。https://github.com/flashinfer-ai/flashinfer/issues/11201 、https://github.com/flashinfer-ai/flashinfer/issues/11208 （open）
+  behavior: 在支持 MNNVL 的多卡节点上用 FlashInfer allreduce_fusion 的一次性 allreduce，并在同一 workspace 交替 reduce 不同宽度的张量（如 vLLM TP4 latent-MoE decode 的 5632 与 1536 宽）时，CUDA graph 反复执行会偶发返回错误和（某块数值像本 rank 旧值），无报错无挂起；下游 token 输出静默错误。
+  trigger_surface: FlashInfer main；MNNVL backend；allreduce_fusion kAllReduce；one-shot 调用；不同行宽共享 workspace；CUDA graph 重复交替；TP4 latent-MoE。
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - detail
