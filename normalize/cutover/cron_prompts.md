@@ -2,12 +2,18 @@
 
 具体步骤维护在各仓库的说明文件里；cron 提示词作为薄入口保留工作目录、Git 前置止损、认证与 RAG 查重工具约定、源头拓扑卫生与最终交付契约。
 
+### NPU 来源部署核对
+
+1. 两个上游仓合入后，比较推理库 `tools/scan/npu/sources.json` 和训练库 `tools/scan/npu_sources.json`。两份一致时才将该版本放入 profile 的 `scripts/fault_scan_sources/sources.json`。本次扩容为 26 仓。与注册表一并更新本目录 `hermes_scripts/` 下的前置入口和采集器。保留原缓存与 `scope_cursors`，避免混用另一版采集器的 `scope_watermarks`。
+2. 在扫描时段外切换。分别核对两个入口的实际批次、`registry_sources`、`selected_sources` 及逐仓 `coverage`。注册表不匹配会在采集前阻断。单仓验证使用独立的 `--output-dir`，不得以单仓通过代替全仓验收。
+3. 只有在所有可用增量完成评估、日报注明缺口且远端推送核验通过后，才按下方命令确认本侧消费。保留 `scope_window.until` 原始精度。受限仓首次访问失败时保留初次起点，已有水位时保留上次成功水位。恢复后核查迟到记录是否分别进入训练与推理的增量。
+
 ## 推理扫描 `8645356b40ae`（0 23 * * * UTC，deepseek-v4.1-flash / opencode-go）
 
 ```
 工作目录必须是 /workspace/inference_error_review。先读 daily_scan.prompt.md 与 NPU_SCAN.md。开始前严格核验 Git 前置条件（前置脚本 fault_scan_npu_inference.sh 已先执行，若报 BLOCKED 或当前非干净 main / fetch 失败 / HEAD 与 origin/main 不一致，立即停止并在中文摘要准确报告阻塞，不自动处理存量）。通过后严格按说明文件完成扫描、写日报、写入编目、生成视图、校验、提交与推送：
 1. GitHub API 请求优先调用 `/usr/bin/python3 /root/.hermes/profiles/third/scripts/gh_api.py`（自动读取 profile .env 中的 GITHUB_TOKEN 且永不回显密钥；认证 Search 间隔 ≥2 秒，用 `--max-pages` + `--out "$TMPDIR/..."` 补齐超 30 条的分页尾页与关键评论核验）。
-2. NPU 来源读取前置脚本 JSON 摘要中的 `delta_candidates` 与 `scope_window`（若部分 API 失败，如实记录缺口，不宣称完整扫描或无新发现）。
+2. NPU 来源读取前置脚本 JSON 摘要中的 `delta_candidates` 与 `scope_window`。仅当脚本成功并标明 `partial=true` 且唯一缺口为 operator-artifacts 的 HTTP 403 时可处理不完整批次。评估所有已到达页面和迟到记录，注明缺口，禁止再次按更新时间截断。其他采集失败停止并报告。
 3. 入库前查重与归属：先跑 `tools/catalog_tool.py find '<规范URL>'` 查字面重复；拟新建条目前必须再执行 `/workspace/RAG/fault_review/fault-rag search "<核心失效机制 + 可观测症状>" --no-rerank --topk 5`，排查同库异源同机制（改用 update 补证据或标 var）、训练库配对条目（标 cross，配合训练库 `catalog_tool.py find` 补查最新未同步项）及已否决负结果（`neg: true`）。纯训练反向算子（`*_bw` / `*Grad`）、优化器更新核与纯训练 loss 算子归口训练库，在日报注明归训练域，不在本库新建 `INF-*`。
 4. 编目只能经 `tools/catalog_tool.py` 读写，禁止手改 YAML、`views/` 或 `FAULT_MASTER_REFERENCE.zh.md`。`effect.objects` 必须按物理因果直接度从前到后排列（最直接受损的状态载体如 `数值结果`/`隐状态`/`KV状态`/`模型权重` 在前，终端表象如 `输出内容`/`测试判定` 在后），禁止数组内重复枚举。回访阶段一并运行 `/usr/bin/python3 /workspace/RAG/fault_review/scripts/rag_auto_sync.py list-todos --scope inference` 检查待处理返工单（若有：核对原 issue 后经 `tools/catalog_tool.py` 修正因果逆序、补全可观测表象词或补 `var`/`cross` 边，完成后调 `done-todo --id <todo_id>` 核销；若核实原文不成立则加 `--dismiss --note '<原因>'` 核销）。
 5. 等待限流只在前台分段 sleep（单次 ≤60 秒，累计上限 5 分钟；到点改用已有索引/正文完成判定并在日报写明未覆盖范围，绝不放弃写入、build/validate、提交与推送；禁止后台进程）。本轮 `git push` 与 `git ls-remote` 核验一致后，执行 `/usr/bin/python3 /root/.hermes/profiles/third/scripts/fault_scan_sources/collect.py mark-consumed --scope inference --until <scope_window.until>` 推进消费水位。最后一条回复必须是完整中文扫描摘要。
@@ -25,7 +31,7 @@ EOF
 ```
 工作目录必须是 /workspace/training_error_review。先读 AGENTS.md、taxonomy.md、hermes/daily_scan.prompt.md 与 NPU_SCAN.md。开始前严格核验 Git 前置条件（前置脚本 fault_scan_npu_training.sh 已先执行，若报 BLOCKED 或当前非干净 main / fetch 失败 / HEAD 与 origin/main 不一致，立即停止并在飞书摘要准确报告阻塞，不自动处理存量）。通过后严格按说明文件完成扫描、写日报、写入编目、生成视图、校验、提交与推送：
 1. GitHub API 请求优先调用 `/usr/bin/python3 /root/.hermes/profiles/third/scripts/gh_api.py`（自动读取 profile .env 中的 GITHUB_TOKEN 且永不回显密钥；认证 Search 间隔 ≥2 秒，严格按 `tools/scan/repos.yaml` 构造查询并使用合法限定符如 `is:issue`/`is:pr`/`is:open`，禁止无效限定符 `issue:open`；用 `--max-pages` + `--out "$TMPDIR/..."` 补齐超 30 条的分页尾页与关键评论核验）。
-2. NPU 来源读取前置脚本 JSON 摘要中的 `delta_candidates` 与 `scope_window`（独立于推理任务的消费水位；若部分 API 失败，如实记录缺口，不宣称完整扫描或无新发现）。
+2. NPU 来源读取前置脚本 JSON 摘要中的 `delta_candidates` 与独立于推理任务的 `scope_window`。仅当脚本成功并标明 `partial=true` 且唯一缺口为 operator-artifacts 的 HTTP 403 时可处理不完整批次。评估所有已到达页面和迟到记录，注明缺口，禁止再次按更新时间截断。其他采集失败停止并报告。
 3. 入库前查重：先跑 `tools/catalog_tool.py find '<规范URL>'` 并查 `catalog/rejected.md`、`catalog/blindspots.md`；拟新建条目前必须再执行 `/workspace/RAG/fault_review/fault-rag search "<核心失效机制 + 可观测症状>" --no-rerank --topk 5`，排查同库异源同机制（改用 update 补证据或标 var）、推理库配对条目（标 cross，配合推理库 `catalog_tool.py find` 补查最新未同步项）及已否决负结果（`neg: true`）。
 4. 编目只能经 `tools/catalog_tool.py` 读写，禁止手改 YAML、`views/` 或 `catalog/FAULT_MASTER_REFERENCE.zh.md`。`effect.objects` 必须按物理因果直接度从前到后排列（最直接受损载体如 `数值结果`/`隐状态`/`训练样本流`/`训练信号`/`梯度`/`优化器状态`/`模型权重` 在前，宏观终端后果如 `训练轨迹`/`测试判定` 在后），禁止数组内重复枚举。回访阶段一并运行 `/usr/bin/python3 /workspace/RAG/fault_review/scripts/rag_auto_sync.py list-todos --scope training` 检查待处理返工单（若有：核对原 issue 后经 `tools/catalog_tool.py` 修正因果逆序、补全可观测表象词或补 `var`/`cross` 边，完成后调 `done-todo --id <todo_id>` 核销；若核实原文不成立则加 `--dismiss --note '<原因>'` 核销）。
 5. 等待限流只在前台分段 sleep（单次 ≤60 秒，累计上限 5 分钟；到点改用已有索引/正文完成判定并在日报写明未覆盖范围，绝不放弃写入、build/validate、提交与推送；禁止后台进程）。本轮 `git push` 与 `git ls-remote` 核验一致后，执行 `/usr/bin/python3 /root/.hermes/profiles/third/scripts/fault_scan_sources/collect.py mark-consumed --scope training --until <scope_window.until>` 推进消费水位。最后一条回复必须是完整飞书扫描摘要。
