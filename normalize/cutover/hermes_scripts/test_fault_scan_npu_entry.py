@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ENTRY = Path(__file__).with_name("fault_scan_npu_entry.py")
 
@@ -52,6 +53,33 @@ class EntryTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "main"):
             self.entry.preflight(self.repo)
 
+    def test_registry_must_match_current_scope_before_collection(self):
+        entry = self.entry
+        entry.WORKSPACE = Path(self.tmp.name)
+        entry.SHARED = entry.WORKSPACE / "runtime"
+        entry.SHARED.mkdir()
+        deployed = entry.SHARED / "sources.json"
+        for scope, name in [("inference", "npu/sources.json"), ("training", "npu_sources.json")]:
+            repo = entry.WORKSPACE / f"{scope}_error_review"
+            source = repo / "tools" / "scan" / name
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b'{"sources":[]}\n')
+            with self.subTest(scope=scope), mock.patch.object(entry, "preflight") as preflight, \
+                 mock.patch("sys.argv", [str(ENTRY), scope]), mock.patch.object(entry.subprocess, "run") as run:
+                deployed.unlink(missing_ok=True)
+                with self.assertRaisesRegex(RuntimeError, "BLOCKED: cannot read NPU registry"):
+                    entry.main()
+                preflight.assert_called_once_with(repo)
+                deployed.write_bytes(source.read_bytes().rstrip())
+                with self.assertRaisesRegex(RuntimeError, "BLOCKED: NPU registry mismatch"):
+                    entry.main()
+                run.assert_not_called()
+                deployed.write_bytes(source.read_bytes())
+                with mock.patch.object(entry, "collector_env", create=True, return_value={}):
+                    entry.main()
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0], entry.collector_command(scope))
+
     def test_command_uses_system_python_shared_cache_and_scope(self):
         cmd = self.entry.collector_command("training")
         self.assertEqual(cmd[0], "/usr/bin/python3")
@@ -59,6 +87,7 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--output-dir") + 1],
                          "/root/.hermes/profiles/third/cache/fault_scan_sources")
         self.assertIn("--registry", cmd)
+        self.assertIn("--allow-restricted-403", cmd)
 
     def test_collector_env_loads_github_token_from_dotenv_without_overriding_explicit(self):
         dotenv = Path(self.tmp.name) / ".env"

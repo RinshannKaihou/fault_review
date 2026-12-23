@@ -42,6 +42,19 @@ def stamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
+def cursor_stamp(value):
+    # 仅批次与消费游标允许微秒，平台请求参数沿用原有秒级格式。
+    return value.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def load_state(root):
+    path = root / 'state.json'
+    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else dict(watermarks={})
+    if 'scope_watermarks' in state:
+        raise FetchError(f'BLOCKED: incompatible scope_watermarks in {path}; use the matching collector or a separate --output-dir')
+    return state
+
+
 def dump(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
@@ -126,6 +139,15 @@ def canonical_url(source, kind, number):
     return source['web_url'].rstrip('/') + segment + number
 
 
+KEYWORDS = (
+    'nan', 'precision', 'accuracy', 'mismatch', 'incorrect', 'overflow', 'crash',
+    'hang', 'deadlock', 'oom', '精度', '溢出', '卡死', '静默', '错误',
+    'golden', 'promote', 'compare_failure', 'dtypepromotionerror', '标杆', '比较器',
+    '误报', '误判', '漏报', '假绿', '容差', '升型', '截断', '舍入', '超差', '误差',
+    '清零', '归零', '错读', '越界', '屏障', '非确定',
+)
+
+
 def normalize(source, item, kind, batch):
     number = number_of(item)
     key = ':'.join([source['platform'], source['repo'], kind, number])
@@ -136,11 +158,12 @@ def normalize(source, item, kind, batch):
         raise FetchError('non-string body')
     created, updated = stamp(moment(item.get('created_at'))), stamp(moment(item.get('updated_at')))
     content = item['title'] + '\n' + body
+    lower = content.lower()
     return dict(key=key, platform=source['platform'], repo=source['repo'], number=number,
                 type=kind, title=item['title'], url=canonical_url(source, kind, number),
                 state=item['state'], created_at=created, updated_at=updated, scopes=source['scopes'],
                 content_digest=hashlib.sha256(content.encode()).hexdigest(),
-                keywords=[k for k in ('nan', 'precision', 'accuracy', 'mismatch', 'incorrect', 'overflow', 'crash', 'hang', 'deadlock', 'oom', '精度', '溢出', '卡死', '静默', '错误') if k in content.lower()],
+                keywords=[k for k in KEYWORDS if k in lower],
                 body_path=str(batch / 'bodies' / (hashlib.sha256(key.encode()).hexdigest() + '.md')))
 
 
@@ -225,16 +248,18 @@ def _seed_legacy_cursor(old_manifest):
     return stamp(moment(old_manifest['generated_at']))
 
 
-def _write_scope_delta(batch, scope, since_ts):
+def _write_scope_delta(batch, scope, since_ts, scope_cursor=None):
     scope_file = batch / (scope + '.jsonl')
     since_dt = moment(since_ts)
+    cursor = moment(scope_cursor) if scope_cursor else since_dt
     delta_lines = []
     if scope_file.exists():
         for line in scope_file.read_text(encoding='utf-8').splitlines():
             if not line.strip():
                 continue
             row = json.loads(line)
-            if moment(row['updated_at']) >= since_dt:
+            if (moment(row['updated_at']) >= since_dt or
+                    (row.get('observed_at') and moment(row['observed_at']) > cursor)):
                 delta_lines.append(line + '\n')
     delta_path = batch / (scope + '_delta.jsonl')
     atomic_write_text(delta_path, ''.join(delta_lines))
@@ -248,7 +273,7 @@ def summary(batch, scope, cached, scope_cursor=None, window_days=7):
         since_ts = stamp(moment(scope_cursor) - timedelta(hours=1))
     else:
         since_ts = stamp((gen_dt - timedelta(days=window_days)).replace(hour=0, minute=0, second=0, microsecond=0))
-    delta_path, delta_count = _write_scope_delta(batch, scope, since_ts)
+    delta_path, delta_count = _write_scope_delta(batch, scope, since_ts, scope_cursor)
     return dict(
         batch=str(batch),
         candidates=str(batch / (scope + '.jsonl')),
@@ -275,12 +300,12 @@ def mark_consumed(scope, until, output, force=False):
     """Advance a single scope's evaluation cursor after a scan run commits & pushes."""
     if scope not in SCOPES:
         raise FetchError('invalid scope: ' + str(scope))
-    valid_until = stamp(moment(until))
+    valid_until = cursor_stamp(moment(until))
     root = output.resolve()
     root.mkdir(parents=True, exist_ok=True)
     with (root / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json.loads((root / 'state.json').read_text(encoding='utf-8')) if (root / 'state.json').exists() else dict(watermarks={})
+        state = load_state(root)
         cursors = dict(state.get('scope_cursors') or {})
         prev = cursors.get(scope)
         if prev and not force and moment(valid_until) < moment(prev):
@@ -305,11 +330,11 @@ def run(scope, only, output, force=False, registry=HERE / 'sources.json', now=No
         raise FetchError('duplicate registry source')
     root = output.resolve() / ('only-' + hashlib.sha256(only.encode()).hexdigest()[:12]) if only else output.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    # 单输出目录全局锁；22 仓共用一个 batch，按 scope_cursors 隔离两个扫描任务的消费水位。
+    # 单输出目录全局锁；所有仓共用一个 batch，按 scope_cursors 隔离两个扫描任务的消费水位。
     with (root / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = now or datetime.now(timezone.utc)
-        state = json.loads((root / 'state.json').read_text(encoding='utf-8')) if (root / 'state.json').exists() else dict(watermarks={})
+        state = load_state(root)
         previous = Path(state['batch']) if state.get('batch') else None
         scope_cursors = dict(state.get('scope_cursors') or {})
         old = json.loads((previous / 'manifest.json').read_text(encoding='utf-8')) if previous and (previous / 'manifest.json').exists() else None
@@ -324,11 +349,19 @@ def run(scope, only, output, force=False, registry=HERE / 'sources.json', now=No
                 state['scope_cursors'] = scope_cursors
                 _save_state(root, state)
 
+        previous_time = moment(old['generated_at']) if old else None
         if old and not force:
-            age = (now - moment(old['generated_at'])).total_seconds()
+            age = (now - previous_time.replace(microsecond=0)).total_seconds()
             if old['complete'] and old['registry_hash'] == registry_hash and 0 <= age < config['cache_hours'] * 3600:
                 return summary(previous, scope, True, scope_cursor=scope_cursors.get(scope), window_days=window_days)
 
+        # 同秒重跑可能补回迟到的旧记录；用锁内独立批次时间区分它和已确认的上一批。
+        batch_time = now.replace(microsecond=0)
+        if previous_time and batch_time < previous_time.replace(microsecond=0):
+            raise FetchError('clock moved backwards since previous batch')
+        if previous_time and batch_time <= previous_time:
+            batch_time = previous_time + timedelta(microseconds=1)
+        generated = cursor_stamp(batch_time)
         stage = Path(tempfile.mkdtemp(prefix='.building-', dir=root))
         final = root / ('batch-' + now.strftime('%Y%m%dT%H%M%S%f') + '-' + stage.name.removeprefix('.building-'))
         rows, coverage, failures = {}, [], []
@@ -342,9 +375,16 @@ def run(scope, only, output, force=False, registry=HERE / 'sources.json', now=No
                     row['url'] = canonical_url(source, row['type'], row['number'])
                     rows[row['key']] = row  # 不丢弃尚未由另一 scope 评估的历史候选；正文仍引用不可变旧 batch。
         watermarks = state['watermarks'].copy()
+        # 新来源首次采集失败时还没有水位，重试沿用首次起点，避免连续 403 导致窗口滑走。
+        pending = {c['platform'] + ':' + c['repo']: c['since']
+                   for c in (old or {}).get('coverage', []) if not c['complete'] and c.get('since')}
         for source in sources:
             source_key = source['platform'] + ':' + source['repo']
-            start = stamp(moment(watermarks[source_key]) - timedelta(hours=1)) if source_key in watermarks else stamp((now.astimezone(timezone.utc) - timedelta(days=window_days)).replace(hour=0, minute=0, second=0, microsecond=0))
+            if source_key in watermarks:
+                start = stamp(moment(watermarks[source_key]) - timedelta(hours=1))
+            else:
+                start = pending.get(source_key) or stamp((now.astimezone(timezone.utc) - timedelta(
+                    days=window_days)).replace(hour=0, minute=0, second=0, microsecond=0))
             end, progress, pages, fetched = stamp(now), {}, [], 0
             raw_dir = stage / 'raw' / source['platform'] / source['repo']
             complete = False
@@ -354,6 +394,12 @@ def run(scope, only, output, force=False, registry=HERE / 'sources.json', now=No
                     for item in fetch_list(source, endpoint, start, end, raw_dir, progress):
                         kind = 'pr' if endpoint == 'pulls' or 'pull_request' in item else 'issue'
                         row = normalize(source, item, kind, final)
+                        # 首次接入或恢复后发现的旧更新也必须交给两个 scope；重叠窗口重取不重置。
+                        prior = rows.get(row['key'])
+                        if prior and all(prior.get(k) == row[k] for k in ('updated_at', 'content_digest', 'state')):
+                            row['observed_at'] = prior.get('observed_at', prior['updated_at'])
+                        else:
+                            row['observed_at'] = generated
                         body_path = stage / Path(row['body_path']).relative_to(final)
                         body_path.parent.mkdir(parents=True, exist_ok=True)
                         body_path.write_text(item.get('body') or '', encoding='utf-8')
@@ -363,6 +409,10 @@ def run(scope, only, output, force=False, registry=HERE / 'sources.json', now=No
                 complete = True
                 watermarks[source_key] = end
             except ERRORS + (FetchError,) as exc:
+                if isinstance(exc, urllib.error.HTTPError):
+                    progress['http_status'] = exc.code
+                    if exc.code == 403 and source.get('allow_partial_on_403') is True:
+                        progress['access_restricted'] = True
                 failures.append(dict(platform=source['platform'], repo=source['repo'],
                                      error=type(exc).__name__, message=str(exc), **progress))
             coverage.append(dict(platform=source['platform'], repo=source['repo'], complete=complete,
@@ -374,15 +424,13 @@ def run(scope, only, output, force=False, registry=HERE / 'sources.json', now=No
             selected = [r for r in ordered if view == 'normalized' or view in r['scopes']]
             (stage / (view + '.jsonl')).write_text(''.join(json.dumps(r, ensure_ascii=False, separators=(',', ':')) + '\n' for r in selected), encoding='utf-8')
             counts[view] = len(selected)
-        manifest = dict(complete=not failures, generated_at=stamp(now), registry_hash=registry_hash,
+        manifest = dict(complete=not failures, generated_at=generated, registry_hash=registry_hash,
                         coverage=coverage, failures=failures, counts=counts,
                         registry_sources=len(config['sources']), selected_sources=len(sources))
         dump(stage / 'manifest.json', manifest)
         os.replace(stage, final)
-        next_state = dict(batch=str(final), watermarks=watermarks)
-        if not only and scope_cursors:
-            next_state['scope_cursors'] = scope_cursors
-        _save_state(root, next_state)
+        state.update(batch=str(final), watermarks=watermarks, scope_cursors=scope_cursors)
+        _save_state(root, state)
         return summary(final, scope, False, scope_cursor=scope_cursors.get(scope), window_days=window_days)
 
 
@@ -477,6 +525,8 @@ def main(argv=None):
     parser.add_argument('--until', help='mark-consumed 确认已评估完成的截止时间（ISO8601 UTC）')
     parser.add_argument('--only', help='隔离采集单仓，不修改正式全仓缓存/水位')
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--allow-restricted-403', action='store_true',
+                        help='仅供全仓前置任务在指定仓 403 时交付部分批次，保留完整失败记录')
     parser.add_argument('--registry', type=Path, default=HERE / 'sources.json')
     parser.add_argument('--output-dir', type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args(argv)
@@ -497,8 +547,13 @@ def main(argv=None):
             result = run(args.scope, args.only, args.output_dir, args.force, args.registry)
     except ERRORS + (FetchError,) as exc:
         result = dict(complete=False, error=type(exc).__name__, message=str(exc))
+    failures = result.get('failures') or []
+    if (args.allow_restricted_403 and not args.command and not args.only
+            and failures and all(f.get('access_restricted') for f in failures)
+            and any(c['complete'] for c in result.get('coverage', []))):
+        result['partial'] = True
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
-    return 0 if result['complete'] else 2
+    return 0 if result['complete'] or result.get('partial') else 2
 
 
 if __name__ == '__main__':

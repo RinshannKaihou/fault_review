@@ -8,6 +8,7 @@ import shlex
 import subprocess
 
 PROFILE = Path("/root/.hermes/profiles/third")
+WORKSPACE = Path("/workspace")
 SHARED = PROFILE / "scripts" / "fault_scan_sources"
 CACHE = PROFILE / "cache" / "fault_scan_sources"
 DOTENV = PROFILE / ".env"
@@ -57,16 +58,29 @@ def preflight(repo):
         raise RuntimeError(f"BLOCKED: {repo}: HEAD differs from origin/main")
 
 
+def check_registry(repo, scope):
+    upstream = repo / "tools" / "scan" / ("npu/sources.json" if scope == "inference" else "npu_sources.json")
+    deployed = SHARED / "sources.json"
+    try:
+        if upstream.read_bytes() != deployed.read_bytes():
+            raise RuntimeError(f"BLOCKED: NPU registry mismatch: {upstream} != {deployed}")
+    except OSError as exc:
+        raise RuntimeError(f"BLOCKED: cannot read NPU registry: {exc}") from exc
+
+
 def collector_command(scope):
     return ["/usr/bin/python3", str(SHARED / "collect.py"), "--scope", scope,
-            "--registry", str(SHARED / "sources.json"), "--output-dir", str(CACHE)]
+            "--registry", str(SHARED / "sources.json"), "--output-dir", str(CACHE),
+            "--allow-restricted-403"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scope", choices=["inference", "training"])
     args = parser.parse_args()
-    preflight(Path("/workspace") / f"{args.scope}_error_review")
+    repo = WORKSPACE / f"{args.scope}_error_review"
+    preflight(repo)
+    check_registry(repo, args.scope)
     subprocess.run(collector_command(args.scope), env=collector_env(), check=True)
 
 
