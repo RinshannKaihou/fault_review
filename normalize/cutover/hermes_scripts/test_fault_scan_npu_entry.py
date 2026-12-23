@@ -33,6 +33,46 @@ class EntryTest(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env,
                               check=True, capture_output=True, text=True).stdout
 
+    def peer(self):
+        peer = Path(self.tmp.name) / "peer"
+        self.git("clone", "-b", "main", str(peer.parent / "remote.git"), str(peer))
+        (peer / "incoming").write_text("external PR")
+        self.git("add", "incoming", cwd=peer)
+        self.git("commit", "-m", "external", cwd=peer)
+        self.git("push", cwd=peer)
+        return self.git("rev-parse", "HEAD", cwd=peer)
+
+    def test_fast_forward(self):
+        sha = self.peer()
+        self.entry.preflight(self.repo)
+        self.assertEqual(self.git("rev-parse", "HEAD"), sha)
+        self.assertEqual(self.git("status", "--porcelain", "-uall"), "")
+
+    def test_diverged(self):
+        self.peer()
+        self.git("commit", "--allow-empty", "-m", "local")
+        sha = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(RuntimeError, "diverged"):
+            self.entry.preflight(self.repo)
+        self.assertEqual(self.git("rev-parse", "HEAD"), sha)
+
+    def test_ignored_collision(self):
+        self.peer()
+        (self.repo / ".git/info/exclude").write_text("incoming\n")
+        (self.repo / "incoming").write_text("local")
+        with self.assertRaises(RuntimeError):
+            self.entry.preflight(self.repo)
+        self.assertEqual((self.repo / "incoming").read_text(), "local")
+
+    def test_wrong_tracking_and_failed_fetch(self):
+        self.git("branch", "--unset-upstream")
+        with self.assertRaisesRegex(RuntimeError, "upstream"):
+            self.entry.preflight(self.repo)
+        self.git("branch", "-u", "origin/main")
+        self.git("remote", "set-url", "origin", "../missing")
+        with self.assertRaisesRegex(RuntimeError, "fetch"):
+            self.entry.preflight(self.repo)
+
     def test_clean_main_and_matching_remote_pass(self):
         self.entry.preflight(self.repo)
 

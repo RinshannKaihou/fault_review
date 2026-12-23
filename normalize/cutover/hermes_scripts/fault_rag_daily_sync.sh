@@ -4,6 +4,12 @@
 # read-only LLM retrievability/link QA, atomically update RAG index + push, and route follow-ups.
 # Install as ~/.hermes/profiles/third/scripts/fault_rag_daily_sync.sh; stdout is delivered verbatim (Feishu).
 set -uo pipefail
+# Audit can outlast the 90-minute gap. Do not snapshot between the two audits.
+cache="${HERMES_HOME:-/root/.hermes/profiles/third}/cache"
+export TMPDIR="${TMPDIR:-$cache/scratch}"
+mkdir -p "$cache" "$TMPDIR" || exit 1
+exec 8>>"$cache/fault-audit-sync.lock" || exit 1
+flock -w 5400 8 || { echo "BLOCKED: audit/sync lock timeout"; exit 1; }
 
 read_rc_var() {
   local name="$1"

@@ -28,6 +28,7 @@ for _mod in ("yaml", "numpy", "jieba"):
 import argparse
 import datetime as dt
 import fcntl
+from contextlib import ExitStack
 import hashlib
 import json
 import pwd
@@ -130,15 +131,24 @@ def publish_worktree_commit(wt_dir: Path, rag_root: Path, *, push: bool) -> tupl
     and strand local HEAD and data/ behind origin/main).
     """
     wt_sha = git(wt_dir, "rev-parse", "HEAD").stdout.strip()
+    if (git(rag_root, "status", "--porcelain", "-uall").stdout.strip()
+            or git(rag_root, "symbolic-ref", "HEAD").stdout.strip() != "refs/heads/main"
+            or git(rag_root, "rev-parse", "HEAD").stdout != git(wt_dir, "rev-parse", "HEAD^").stdout):
+        return False, "发布期间本地 main 或工作区改变"
     if push:
         push_res = git(wt_dir, "push", "-q", "origin", "HEAD:main", check=False, timeout=180)
         if push_res.returncode != 0:
             return False, push_res.stderr.strip()[:250]
-    git(rag_root, "merge", "--ff-only", "--quiet", wt_sha)
+    git(rag_root, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--quiet", wt_sha)
+    if (git(rag_root, "rev-parse", "HEAD").stdout.strip() != wt_sha
+            or git(rag_root, "status", "--porcelain", "-uall").stdout.strip()):
+        return False, "发布后本地 HEAD 或工作区异常"
     if push:
         remote_ref = git(rag_root, "rev-parse", "origin/main", check=False)
         if remote_ref.returncode != 0 or remote_ref.stdout.strip() != wt_sha:
-            git(rag_root, "fetch", "--quiet", "origin", "main", check=False)
+            git(rag_root, "fetch", "--quiet", "origin", "main")
+        if git(rag_root, "rev-parse", "origin/main").stdout.strip() != wt_sha:
+            return False, "推送后 origin/main 已变化"
     return True, wt_sha
 
 
@@ -1323,9 +1333,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     (rag_root / "data").mkdir(parents=True, exist_ok=True)
     lock_file = rag_root / "data" / ".sync.lock"
-    with lock_file.open("a") as lk:
+    with lock_file.open("a") as lk, ExitStack() as locks:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        return _run_sync_locked(args, rag_root, src_inf, src_tr, feedback_dir)
+        return _run_sync_locked(args, rag_root, src_inf, src_tr, feedback_dir, locks)
 
 
 def _run_sync_locked(
@@ -1334,6 +1344,7 @@ def _run_sync_locked(
     src_inf: Path,
     src_tr: Path,
     feedback_dir: Path,
+    locks: ExitStack | None = None,
 ) -> int:
     day = utc_now().strftime("%Y-%m-%d")
 
@@ -1342,6 +1353,10 @@ def _run_sync_locked(
         branch = git(rag_root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         if branch != "main":
             print(f"❌ RAG 每日同步阻塞：{rag_root} 当前分支为 {branch}（非 main）")
+            return 1
+        upstream = git(rag_root, "rev-parse", "--symbolic-full-name", "@{upstream}", check=False)
+        if upstream.returncode or upstream.stdout.strip() != "refs/remotes/origin/main":
+            print("❌ RAG 每日同步阻塞：main 必须跟踪 origin/main")
             return 1
         dirty = git(rag_root, "status", "--porcelain", "-uall").stdout.strip()
         if dirty:
@@ -1365,6 +1380,11 @@ def _run_sync_locked(
             print("❌ 重启期间 HEAD 已变化，请重试")
             return 1
         remote_sha = git(rag_root, "rev-parse", "origin/main").stdout.strip()
+        if (git(rag_root, "rev-parse", "FETCH_HEAD").stdout.strip() != remote_sha
+                or git(rag_root, "status", "--porcelain", "-uall").stdout.strip()
+                or git(rag_root, "symbolic-ref", "HEAD").stdout.strip() != "refs/heads/main"):
+            print("❌ RAG 每日同步阻塞：fetch 后引用或工作区异常")
+            return 1
         if head_sha != remote_sha:
             if restarted or expected:
                 print("❌ 重启期间远端再次更新，请重试")
@@ -1377,6 +1397,7 @@ def _run_sync_locked(
             ff = git(rag_root, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore",
                      remote_sha, check=False)
             if (ff.returncode or git(rag_root, "rev-parse", "HEAD").stdout.strip() != remote_sha
+                    or git(rag_root, "rev-parse", "origin/main").stdout.strip() != remote_sha
                     or git(rag_root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() != "main"
                     or git(rag_root, "status", "--porcelain", "-uall").stdout.strip()):
                 print(f"❌ RAG 每日同步阻塞：快进或复核失败 {ff.stderr[:200]}")
@@ -1400,12 +1421,24 @@ def _run_sync_locked(
             print(f"❌ RAG 每日同步阻塞：无法读取上游目录 {p}")
             return 1
 
+    # Hold both checkout locks across staging, retries, attribution and publish.
+    if not args.dry_run and locks is not None:
+        helper = rag_root / "normalize/cutover/hermes_scripts/fault_sync_main.sh"
+        for src in dict.fromkeys((src_inf, src_tr)):
+            path = git(src, "rev-parse", "--git-path", "fault-catalog.lock").stdout.strip()
+            lock = locks.enter_context((src / path).open("a"))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if subprocess.run(["bash", str(helper)], cwd=src, timeout=120).returncode:
+                print(f"❌ RAG 每日同步阻塞：上游 {src} Git 检查失败")
+                return 1
+
     human_store = load_pending_human(rag_root)
     quarantined = active_quarantined_ids(human_store)
 
     # 2. Create isolated temporary git worktree
     tmp_parent = Path(tempfile.mkdtemp(prefix="fault_rag_sync_wt_"))
     wt_dir = tmp_parent / "wt"
+    preserve = False
     try:
         git(rag_root, "worktree", "add", "--quiet", "--detach", str(wt_dir), worktree_sha)
         prepare_worktree_links(rag_root, wt_dir)
@@ -1656,12 +1689,14 @@ def _run_sync_locked(
             print(f"❌ RAG 每日同步失败：索引元数据空白符检查未通过\n{ws_chk.stdout[:300]}")
             return 1
 
+        preserve = True  # retain even the staged tree if commit/push fails
         git(wt_dir, "commit", "-q", "-m", commit_msg)
         ok_pub, pub_info = publish_worktree_commit(wt_dir, rag_root, push=not args.no_push)
         if not ok_pub:
-            print(f"❌ RAG 每日同步失败：git push origin HEAD:main 失败（{pub_info}）")
+            print(f"❌ RAG 每日同步失败：发布或复核失败（{pub_info}）")
             return 1
 
+        preserve = False
         # Atomic swap of data/ artifacts (embeddings.npy FIRST, rewriting wt_dir paths to rag_root)
         publish_index_artifacts(wt_dir, rag_root)
 
@@ -1709,8 +1744,17 @@ def _run_sync_locked(
         print("\n".join(lines))
         return 0
     finally:
-        git(rag_root, "worktree", "remove", "--force", str(wt_dir), check=False)
-        shutil.rmtree(tmp_parent, ignore_errors=True)
+        if preserve:
+            sha = git(wt_dir, "rev-parse", "HEAD", check=False).stdout.strip()
+            print(f"⚠️ 已保留发布现场 {wt_dir} HEAD={sha}，请人工核对，勿强推")
+            # Scratch worktrees may expire: keep the unpublished commit reachable.
+            if sha and sha != worktree_sha:
+                ref = f"refs/fault-sync/recovery/{sha}"
+                git(rag_root, "update-ref", ref, sha)
+                print(f"本地恢复引用：{ref}")
+        else:
+            git(rag_root, "worktree", "remove", "--force", str(wt_dir), check=False)
+            shutil.rmtree(tmp_parent, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------

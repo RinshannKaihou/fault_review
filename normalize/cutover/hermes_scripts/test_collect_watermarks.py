@@ -237,6 +237,18 @@ class CollectWatermarkTests(unittest.TestCase):
         self.assertEqual(run('inference', '2026-12-31')[1], [])
         self.assertEqual(run('training', '2026-12-31')[1], [restricted['repo']])
 
+    def test_no_restricted_exception_for_rate_limits_or_other_repos(self):
+        c = self.mod
+        source = dict(platform='gitcode', repo='opencann/operator-artifacts', allow_partial_on_403=True)
+        for repo, headers, reason in [
+            ('cann/ops-cv', {}, 'Forbidden'),
+            (source['repo'], {'Retry-After': '30'}, 'Forbidden'),
+            (source['repo'], {}, 'Rate limit exceeded'),
+            (source['repo'], {}, 'Invalid token'),
+        ]:
+            error = urllib.error.HTTPError('https://api.gitcode.com/', 403, reason, headers, None)
+            self.assertFalse(c.restricted_access(dict(source, repo=repo), error))
+
     def test_partial_exit_requires_explicit_flag_and_only_restricted_failures(self):
         from io import StringIO
         c = self.mod
@@ -247,6 +259,7 @@ class CollectWatermarkTests(unittest.TestCase):
             (opts, [restricted], True, 0),
             (opts, [restricted], False, 2),
             (opts, [restricted, dict(http_status=503)], True, 2),
+            (opts, [restricted, restricted], True, 2),
             (opts, [dict(http_status=403)], True, 2),
             (opts + ['--only', 'opencann/operator-artifacts'], [restricted], False, 2),
         ]:

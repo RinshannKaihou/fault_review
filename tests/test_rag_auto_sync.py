@@ -77,6 +77,8 @@ class RagAutoSyncTests(unittest.TestCase):
                     return RAS._run_sync_locked(args, root, root, root, root)
             RAS.git(root, 'branch', '-M', 'main')
             RAS.git(root, 'remote', 'add', 'origin', str(root))
+            RAS.git(root, 'fetch', '-q', 'origin', 'main')
+            RAS.git(root, 'branch', '-u', 'origin/main')
             (root/'.git/info/exclude').write_text('/data/\n/catalog/\n')
             with patch.object(RAS, 'run_worktree_gates', return_value={'passed': False, 'failures': ['test']}) as gates:
                 self.assertEqual(idle(), 1)
@@ -238,6 +240,8 @@ class RagAutoSyncTests(unittest.TestCase):
             RAS.git(root, 'add', '.')
             RAS.git(root, 'commit', '-qm', 'base')
             RAS.git(root, 'remote', 'add', 'origin', str(root))
+            RAS.git(root, 'fetch', '-q', 'origin', 'main')
+            RAS.git(root, 'branch', '-u', 'origin/main')
             (root/'catalog/entries').mkdir(parents=True)
             data = root/'data'
             data.mkdir()
@@ -311,6 +315,9 @@ class RagAutoSyncTests(unittest.TestCase):
                     RAS._run_sync_locked(args, root, root, root, root)
                 return out.getvalue()
             self.assertIn('无法读取上游', sync())
+            RAS.git(root, 'branch', '--unset-upstream')
+            self.assertIn('跟踪', sync())
+            RAS.git(root, 'branch', '-u', 'origin/main')
             RAS.git(remote, 'commit', '--allow-empty', '-qm', 'next')
             dirty = root/'untracked'
             dirty.touch()
@@ -496,7 +503,11 @@ class RagAutoSyncTests(unittest.TestCase):
 
         def git(cwd, command, *args, **kwargs):
             output = ""
-            if command == "rev-parse":
+            if command == "symbolic-ref":
+                output = "refs/heads/main"
+            elif "@{upstream}" in args:
+                output = "refs/remotes/origin/main"
+            elif command == "rev-parse":
                 output = "main" if "--abbrev-ref" in args else "same-sha"
             elif command == "status" and cwd != root:
                 output = next(changes)
@@ -611,7 +622,12 @@ class RagAutoSyncTests(unittest.TestCase):
                 return dict(added_ids={repo: ids, 'training': []}, modified_ids={repo: [], 'training': []})
 
             def git(cwd, command, *args, **kwargs):
-                return subprocess.CompletedProcess(args, 0, stdout='main' if command == 'rev-parse' else '')
+                output = 'main' if command == 'rev-parse' else ''
+                if command == 'symbolic-ref':
+                    output = 'refs/heads/main'
+                if '@{upstream}' in args:
+                    output = 'refs/remotes/origin/main'
+                return subprocess.CompletedProcess(args, 0, stdout=output)
 
             args = RAS.build_parser().parse_args(['sync', '--no-push', '--force'])
             failed = {'passed': False, 'failures': ['topology: unknown term']}

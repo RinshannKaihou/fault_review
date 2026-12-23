@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""两条故障扫描共用的 NPU 采集前置入口；不写编目、不处理存量 Git。"""
+"""两条故障扫描共用的 NPU 采集前置入口；仅干净 main 可快进，不写编目。"""
 import argparse
 import os
 from pathlib import Path
@@ -44,18 +44,13 @@ def collector_env(base_env=None, env_file=DOTENV):
 
 
 def preflight(repo):
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=repo, text=True, timeout=90).strip()
-
-    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
-        raise RuntimeError(f"BLOCKED: {repo}: not on main")
-    if git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}") != "origin/main":
-        raise RuntimeError(f"BLOCKED: {repo}: upstream is not origin/main")
-    if git("status", "--porcelain", "-uall"):
-        raise RuntimeError(f"BLOCKED: {repo}: dirty worktree; existing files untouched")
-    subprocess.run(["git", "fetch", "--quiet", "origin", "main"], cwd=repo, check=True, timeout=90)
-    if git("rev-parse", "HEAD") != git("rev-parse", "origin/main"):
-        raise RuntimeError(f"BLOCKED: {repo}: HEAD differs from origin/main")
+    helper = Path(__file__).resolve().parent / "fault_sync_main.sh"
+    lock = subprocess.check_output(["git", "rev-parse", "--git-path", "fault-catalog.lock"],
+                                   cwd=repo, text=True, timeout=10).strip()
+    proc = subprocess.run(["flock", "-n", lock, "bash", str(helper)], cwd=repo,
+                          text=True, capture_output=True, timeout=120)
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.strip() or f"BLOCKED: {repo}: catalog lock busy")
 
 
 def check_registry(repo, scope):

@@ -2,6 +2,12 @@
 # hermes cron (--no-agent) job: audit entries the daily scans wrote, in both catalog repos.
 # Install as ~/.hermes/profiles/third/scripts/fault_catalog_daily_audit.sh; stdout is delivered verbatim (Feishu).
 set -uo pipefail
+# Audit can outlast the 90-minute gap. Do not snapshot between the two audits.
+cache="${HERMES_HOME:-/root/.hermes/profiles/third}/cache"
+export TMPDIR="${TMPDIR:-$cache/scratch}"
+mkdir -p "$cache" "$TMPDIR" || exit 1
+exec 8>>"$cache/fault-audit-sync.lock" || exit 1
+flock -w 5400 8 || { echo "BLOCKED: audit/sync lock timeout"; exit 1; }
 # Read JUDGE_API_KEY and JUDGE_API_URL safely without eval-ing shell lines.
 # Under Hermes profile isolation, $HOME may be ~/.hermes/profiles/<name>/home rather than ~root,
 # so check both $HOME/.bashrc and ~root/.bashrc (/root/.bashrc).
@@ -40,6 +46,7 @@ export JUDGE_API_URL="${JUDGE_API_URL:-$(read_rc_var JUDGE_API_URL)}"
 
 ROOT="${CATALOG_REPOS_ROOT:-/workspace}"   # override only for sandbox tests
 echo "📋 故障编目每日审计 — $(date -u +%F) UTC"
+failed=0
 for repo in inference_error_review training_error_review; do
   log=$(mktemp)
   bash "$ROOT/$repo/tools/daily_audit.sh" > "$log" 2>&1
@@ -59,6 +66,7 @@ EOF
   last=$(grep -E "Z (OK|FAILED|BLOCKED|nothing pending|no changes)" "$log" | tail -n 1 | sed -E 's/^[0-9T:-]+Z //')
   [ $code -eq 0 ] && mark="✅" || mark="❌"
   echo "$mark ${repo%_error_review}：${last:-无输出}${stats:+；$stats}"
-  [ $code -eq 0 ] || tail -n 15 "$log"
+  if [ "$code" -ne 0 ]; then failed=1; tail -n 15 "$log"; fi
   rm -f "$log"
 done
+exit "$failed"

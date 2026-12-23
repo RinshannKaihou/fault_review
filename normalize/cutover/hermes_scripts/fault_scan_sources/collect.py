@@ -181,6 +181,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # 不向重定向目标泄露 Authorization，也不隐式换源。
 
 
+def restricted_access(source, exc):
+    if (exc.code != 403 or source.get('allow_partial_on_403') is not True
+            or source['platform'] != 'gitcode' or source['repo'] != 'opencann/operator-artifacts'):
+        return False
+    headers = {k.lower(): v for k, v in (exc.headers or {}).items()}
+    reason = str(exc.reason) + ' ' + getattr(exc, 'response_hint', '')
+    return ('retry-after' not in headers and headers.get('x-ratelimit-remaining') != '0'
+            and not re.search(r'rate[ _-]?limit|too many|quota|token|credential|authentication|限流|频繁|令牌|认证',
+                              reason, re.I))
+
+
 def request(url, raw):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     raw.parent.mkdir(parents=True, exist_ok=True)
@@ -192,7 +203,9 @@ def request(url, raw):
             metadata.update(status=response.status, headers=headers)
             body = response.read()
     except urllib.error.HTTPError as exc:
-        raw.with_suffix('.body').write_bytes(exc.read())
+        body = exc.read()
+        raw.with_suffix('.body').write_bytes(body)
+        setattr(exc, 'response_hint', body[:4096].decode('utf-8', errors='replace'))  # never log response text
         dump(raw.with_suffix('.json'), dict(metadata, status=exc.code, error='HTTPError'))
         raise
     except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
@@ -411,7 +424,7 @@ def run(scope, only, output, force=False, registry=HERE / 'sources.json', now=No
             except ERRORS + (FetchError,) as exc:
                 if isinstance(exc, urllib.error.HTTPError):
                     progress['http_status'] = exc.code
-                    if exc.code == 403 and source.get('allow_partial_on_403') is True:
+                    if restricted_access(source, exc):
                         progress['access_restricted'] = True
                 failures.append(dict(platform=source['platform'], repo=source['repo'],
                                      error=type(exc).__name__, message=str(exc), **progress))
@@ -549,7 +562,7 @@ def main(argv=None):
         result = dict(complete=False, error=type(exc).__name__, message=str(exc))
     failures = result.get('failures') or []
     if (args.allow_restricted_403 and not args.command and not args.only
-            and failures and all(f.get('access_restricted') for f in failures)
+            and isinstance(failures, list) and len(failures) == 1 and failures[0].get('access_restricted')
             and any(c['complete'] for c in result.get('coverage', []))):
         result['partial'] = True
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
