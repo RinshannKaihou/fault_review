@@ -1,0 +1,54 @@
+id: TRN-1170
+legacy_ids: []
+slug: deepspeed_fp32_zero0_clip_writes_nan_weight
+aliases: []
+title: DeepSpeed FP32 ZeRO-0 报 Inf 范数仍写 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: deepspeed
+    component: engine FP32 裁剪步进
+  behavior: FP32 ZeRO-0+AutoTP 下 clip_grad_norm_ 对 Inf 范数算裁剪系数 0，Inf*0=NaN；_take_model_step 只记录范数仍执行 optimizer.step，复制权重被写 NaN
+effect:
+  objects:
+  - 模型权重
+  - 优化器状态
+  detail: 2 rank 第 2 步注入 Inf 后两 rank grad_norm=Inf、skipped_steps=0，rank1 GPTBigCode c_attn K/V 权重变 NaN、rank0 仍有限；SGD lr=0.2/clip=0.1
+  visibility: 数值异常
+mitigation:
+  detect: 2 rank CPU/Gloo FP32 ZeRO-0 AutoTP2 + gradient_clipping，第 2 步 backward 后对 rank1 参数注入 Inf，检查 grad_norm/skipped_steps/K-V 权重
+  fix: 待定（#9392 open；issue 讨论非有限范数时显式报错或一致跳步的兼容性）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-24'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9392
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'deepspeedai/DeepSpeed #9392（open，2026-12-23）：DeepSpeed 0.20.5（5ce1a8720），Ubuntu 26.04，CPU/Gloo 2 rank，FP32、ZeRO stage 0、AutoTP size 2、gradient_clipping=0.1、SGD lr=0.2，GPTBigCode 模型。第 1 步正常；第 2 步 backward 后在 rank1 对 c_attn 权重 grad 注入单个 Inf：两 rank 报告 grad_norm=Inf，engine.skipped_steps=0，optimizer.step 仍执行，rank1 复制 K/V 权重变 NaN，rank0 保持有限；第 1 步范数 2.06671047、权重 0.01845939。issue 定位：clip_grad_norm_（deepspeed/runtime/utils.py L665-671）对 Inf 范数得到裁剪系数 0，Inf*0=NaN；_take_model_step（engine.py L3864-3876）plain FP32 路径只记录 norm 仍进入 optimizer.step。此前 #8661 已暴露 FP32 grad norm，#9325 修 K/V 计数；本问题与 NaN 传播无关，是 Inf 下裁剪与步进处置。AI 辅助复现；GPU 未验证。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9392
+  behavior: 用 DeepSpeed FP32 ZeRO-0（AutoTP、gradient_clipping 开启）训练时，若某 rank 梯度出现 Inf，两个 rank 都会报告 grad_norm=Inf，但引擎既不报错也不跳过更新，optimizer 继续 step，且 Inf×0 裁剪产生 NaN 写进该 rank 的复制 K/V 权重（另一 rank 仍有限）；训练照常继续，模型权重已静默损坏。
+  trigger_surface: DeepSpeed 0.20.5（5ce1a8720），FP32、ZeRO stage 0、AutoTP size 2、gradient_clipping>0、CPU/Gloo（GPU 未验证），backward 后梯度含 Inf
+  discovery: 2026-12-24 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-24'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

@@ -1,0 +1,68 @@
+id: TRN-1107
+legacy_ids: []
+slug: ops_transformer_recurrent_gated_delta_overflow_order
+aliases: []
+title: RecurrentGatedDeltaRule 累加顺序致状态溢出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: RecurrentGatedDeltaRule
+  behavior: kernel 先算 S·k 整体归约再乘 β，或先算异号大数之差再乘 β：有限输入的中间量越过 FP32 上界变 ±Inf，状态更新与输出变 NaN/非有限。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: 910B/CANN 9.3.0：单token单头无门控、Dk=64/Dv=32；β=1/64、key全1：e=122时状态全-Inf、输出全NaN，e=121通过；β=0.5、value=-2^e、S=2^e：e=127时状态第0列-Inf、输出NaN，e=126通过。
+  visibility: 数值异常
+mitigation:
+  detect: 在 910B 上用 FP32 状态 2^121/2^126 与全 1 key 或异号 value 构造单 token 更新，对照 FP64 参考检查状态/输出是否出现 -Inf/NaN，并与先乘 β 的等价写法比对。
+  fix: 待定（#10191/#10192 open，2026-12-22；两 issue 给出 probe 与 arch22 源码行号，未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10191
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/issues/10192
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-3097
+original:
+  mechanism: 'cann/ops-transformer #10191 与 #10192（均 open，2026-12-22，master 851fbac9，attention/recurrent_gated_delta_rule/op_kernel/arch22/recurrent_gated_delta_rule_arch22.h L293/L295）：#10191 对 S·k 先在 FP32 做整行归约（64 元素全 1 时和为 64）再乘 β，而状态每行是 2^121、β=1/64，归约和×β 应先抵消状态，实际中间量溢出为 -Inf，更新后状态全 -Inf、输出全 NaN；Dk=64、Dv=32、单 token 单头无门控、scaleValue=0.125 的 probe 可复现，e=122 立即失败而 e=121 通过。#10192 在乘 β 之前计算异号大数之差：value=-2^e、S=2^e、β=0.5 时本应抵消状态第 0 列，e=127 时差值先溢出 -Inf，更新后该列 -Inf、输出 NaN；e=126 通过。两 issue 均指出正确做法是调整乘 β/归约顺序避免中间溢出。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10191 https://gitcode.com/cann/ops-transformer/issues/10192
+  behavior: 在 Ascend 910B 上训练/使用 RecurrentGatedDeltaRule（线性注意力 Gated DeltaNet 类模型）时，状态或 key/value 数值较大（2^120 以上）且更新应近似抵消的场景下，算子会因中间乘加顺序先溢出成 -Inf，随后状态相关行与输出全变 NaN；正常小数值输入不触发，接口返回成功、无报错，只有对拍或极值回归会发现。
+  trigger_surface: Ascend 910B（arch22）+ CANN 9.3.0 + master 851fbac9；RecurrentGatedDeltaRule，Dk=64、Dv=32、单 token 无门控；FP32 状态 2^121/2^126、β=1/64/0.5
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  updates:
+  - date: '2026-12-23'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 数值异常
+    rewritten:
+    - detail
+    uncertain:
+    - behavior

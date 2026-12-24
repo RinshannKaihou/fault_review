@@ -1,0 +1,58 @@
+id: TRN-1164
+legacy_ids: []
+slug: torchair_gelu_ge_converter_approximate
+aliases: []
+title: torchair 图模式 gelu 忽略 approximate
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torchair
+    component: ge_converter aten/gelu.py
+  behavior: aten.gelu.default 的 ge_converter 忽略 approximate 属性，总下发无该属性的 GE Gelu（精确 erf）；approximate='tanh' 的模型在图模式下被静默编译为精确 GELU
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: Ascend torchair 图模式下，approximate='tanh' 的 gelu 无告警按精确 erf 计算，与 eager 不一致；x=1.0 差 1.53e-4，x=3.0 差 4.12e-4，远超 fp16/bf16/fp32 严格阈值，GPT-2/Gemma 等受影响。
+  visibility: 静默错误
+mitigation:
+  detect: torchair 图模式与 eager 对同一 gelu(approximate='tanh') 输入比对输出；或检查 GE 图是否为 Gelu 而非 GeluV2
+  fix: 修复 PR https://gitcode.com/Ascend/torchair/merge_requests/4365（open，2026-12-23：tanh 下发 GeluV2、非法值抛 ValueError；未发布）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-24'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/torchair/merge_requests/4365
+  kind: gitcode_pr
+relations:
+- kind: var
+  target: TRN-0313
+pattern: PAT-TRN-0113
+original:
+  mechanism: 'Ascend/torchair PR #4365（open，2026-12-23）：python/torchair/_ge_concrete_graph/ge_converter/aten/gelu.py 的 conveter_aten_gelu_default 签名有 approximate 参数但函数体直接 return ge.Gelu(self) 完全忽略该属性；GE auto_generated_ge_raw_ops.py:61752 的 Gelu 算子定义只有输入 x、输出 y，无 approximate 属性，只能算精确 erf 公式，而 PyTorch approximate=''tanh'' 语义为 0.5*x*(1+tanh(sqrt(2/pi)*(x+0.044715*x^3)))。因此图模式下 nn.GELU(approximate=''tanh'')（GPT-2/Gemma 常用）被静默编译成精确 GELU，数值与 eager 不一致：x=1.0 差 1.53e-4，x=2.0 差 9.80e-5，x=3.0 差 4.12e-4，-2.0 差 9.80e-5，远超 fp16/bf16/fp32 严格阈值且无警告。函数签名默认值还写成 ''None'' 与 schema ''none'' 不一致。PR 修复：tanh 时下发 ge.GeluV2(self, approximate=''tanh'')，none 保留 ge.Gelu，非法值抛 ValueError；已核对 GeluV2 定义与仓库内 custom/npu_gelu.py 用法。与训练条目 TRN-0313（torch_npu ATen gelu 分发忽略 approximate，始终 tanh）是同一 approximate 属性丢失机制的图编译侧新实例（反向偏差）。'
+  source: https://gitcode.com/Ascend/torchair/merge_requests/4365
+  behavior: 在 Ascend 上使用 torchair 图模式（torch.compile/GE 图）训练 GPT-2/Gemma 等 gelu approximate='tanh' 的模型时，编译不报错、无告警，但图中 GELU 按精确 erf 公式计算，与 eager 的 tanh 近似结果差异可达 4.12e-4（x=3）、1.53e-4（x=1），远超 fp16/bf16 乃至严格 fp32 比对阈值，前向输出和梯度都会与 eager 不一致。
+  trigger_surface: 'Ascend torchair 图模式，aten.gelu.default 带 approximate=''tanh''（nn.GELU(approximate=''tanh'')），F16/F32，GE Gelu/GeluV2；PR #4365 修复前'
+  discovery: 2026-12-24 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-24'
+  updates:
+  - date: '2026-12-24'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

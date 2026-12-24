@@ -1,0 +1,53 @@
+id: TRN-1118
+legacy_ids: []
+slug: triton_ascend_fuse_transpose_subview_len
+aliases: []
+title: triton-ascend 转置融合扩 subview 有效长
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: hivm transpose fuse pass
+  behavior: hivm-fuse-transpose-into-load 在融合转置时把目标 subview 的有效长度从 10 扩大到 64，tl.load 掩码本应屏蔽的 54 行数据被算进 dot 输出。
+effect:
+  objects:
+  - 数值结果
+  detail: 950DT/CANN 9.1.0/triton-ascend 3.6.0：64×16 输入 T=10、掩码填 0 时输出应全 64.0；把掩码外 x[10:] 从 0 改成 1，输出全变 156.8125（=10+54*exp(1)）；不报错。
+  visibility: 静默错误
+mitigation:
+  detect: 用 tl.dot 前接带 T 掩码的 tl.load 的最小 Triton kernel（num_stages=1），在 950 上分别把掩码外数据填 0 和 1，比较输出是否随被屏蔽数据变化。
+  fix: 待定（#4000 open，2026-12-22；定位 hivm-fuse-transpose-into-load 融合后 subview 有效范围扩大，未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/4000
+  kind: github_issue
+relations:
+- kind: cross
+  target: INF-3108
+original:
+  mechanism: 'triton-lang/triton-ascend #4000（open，2026-12-22，Ascend950DT_9581/CANN 9.1.0/triton-ascend 3.6.0/PyTorch 2.10.0+torch_npu 2.10.0.post7）：最小 kernel 用 tl.arange(0,64) 的 t 轴和带上界 T=10 的掩码 tl.load，再 exp().to(fp16) 后与 64×32 全 1 矩阵做 tl.dot，tl.store 16×32 输出。hivm-fuse-transpose-into-load 把 load 与转置融合时，目标 memref.subview 的有效长度从 10 扩成 64（有效列 8 不变），被掩码屏蔽的 x[10:64] 于是参与计算。预期两次（掩码外 pad=0 与 pad=1）输出均 64.0，实测 pad=0 输出 64.0、pad=1 输出 156.8125 = 10×1 + 54×fp16(exp(1))，即 54 个被屏蔽值全部进入 dot；编译/运行无报错。'
+  source: https://github.com/triton-lang/triton-ascend/issues/4000
+  behavior: 在 Ascend 950 上用 triton-ascend 写带掩码 tl.load + 转置 + tl.dot 的 Triton kernel（如分块注意力/MLP）时，编译无报错，但 hivm-fuse-transpose-into-load 会把被掩码屏蔽区域的有效长度扩大，掩码外的数据也被算进点积，输出随本应忽略的填充值变化（实测 64→156.8）；只有改变掩码外数据做差分对照才会发现。
+  trigger_surface: Ascend950DT_9581 + CANN 9.1.0 + triton-ascend 3.6.0 + PyTorch 2.10.0/torch_npu 2.10.0.post7；tl.load 带 T=10 掩码 + exp + tl.dot，num_stages=1，64×16/64×32 fp16
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

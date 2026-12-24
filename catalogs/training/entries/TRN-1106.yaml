@@ -1,0 +1,59 @@
+id: TRN-1106
+legacy_ids: []
+slug: ops_transformer_block_attn_res_square_overflow_zero
+aliases: []
+title: BlockAttnRes 平方溢出致 logitMax 归零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: BlockAttnRes arch35
+  behavior: Prepare 对 FP32 输入直接平方/点积，2^60 升 2^61 时平方和溢出，单块 logitMax 从 1 变 0；UpdateV2 开启输出 RMSNorm 时把有限常量行（2^61）归一化成 0。
+effect:
+  objects:
+  - 数值结果
+  detail: 950PR/851fbac9：T=N=S=1,D=128，blockRes 全 2^60 得 logitMax=1，2^61 得 0；UpdateV2 关输出 RMSNorm 返回 2^61，开启后 128 通道全 0（2^60 对照得 1）；两段接口返回 0。
+  visibility: 静默错误
+mitigation:
+  detect: 用 FP32 常量 blockRes 2^60/2^61 分别测 BlockAttnResPrepare 的 logitMax 与 UpdateV2 开/关输出 RMSNorm 的输出，检查是否从 2^61 突然归 0。
+  fix: 待定（#10189/#10190 open，2026-12-22；两 issue 均给出 probe 与源码位置，未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10189
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-transformer/issues/10190
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-3100
+original:
+  mechanism: 'cann/ops-transformer #10189 与 #10190（均 open，2026-12-22，master 851fbac9）：#10189 中 BlockAttnResPrepare 的 arch35 VF 对 FP32 blockRes 直接计算平方、点积与均方，输入各通道从 2^60 升到 2^61 时中间平方和溢出，归一化得分本应基本不变，单有效历史块（T=N=S=1,D=128,validBlocks=[1],eps=1e-6,伪 query=[1,0,..]）的 logitMax 却从 1 变成 0；每个元素的平方/点积/均方单独看都是有限 FP32 数。#10190 中 BlockAttnResUpdateV2 在 partialBlockRef 与历史 numerator 均为常量 x=2^e、delta 与伪 query 为 0、logitMax=0、expSum=1 时，关闭输出 RMSNorm（outputNormWeightOptional 空）正确返回 2^61，开启后 128 个通道全输出 0（2^60 对照开启归一化可得 1），两个 eps 均 1e-6。两接口均返回成功，需与 FP64/CPU 参考对拍发现。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10189 https://gitcode.com/cann/ops-transformer/issues/10190
+  behavior: 在 Ascend 950 上训练使用 BlockAttnResPrepare/BlockAttnResUpdateV2 的注意力残差结构时，残差或输入数值稍大（2^60→2^61，仍在 FP32 有限域内）就会触发平方和溢出：Prepare 报出的 logitMax 从 1 静默变 0，UpdateV2 开了输出 RMSNorm 后整行 128 个通道输出被归零；进程无报错、接口返回成功，2^60 及以下正常，只有极值对照或逐元素参考比对才会发现。
+  trigger_surface: Ascend 950PR + CANN 9.3.0 + ops-transformer master 851fbac9；BlockAttnResPrepare/UpdateV2 arch35；FP32 常量输入 2^60/2^61
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  updates:
+  - date: '2026-12-23'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

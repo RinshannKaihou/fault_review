@@ -1,0 +1,75 @@
+id: TRN-1112
+legacy_ids: []
+slug: opsnn_fused_linear_online_maxsum_k0_v7168
+aliases: []
+title: FusedLinearOnlineMaxSum K=0/V>7168 错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: FusedLinearOnlineMaxSum
+  behavior: K==0且batch行数使内部循环走mLoop0>=1时，MatmulInputEmptyProcess主循环误把mLoopNum当清零行数传给MatmulInputEmptyMmOut，每轮只清首行。
+effect:
+  objects:
+  - 数值结果
+  - 训练信号
+  detail: 950PR/CANN 9.3.0：K=0,B=15,V=16 fp16/int32 时 output[5] rows1..7 共112元素未写、残留 1.0（应清零）；非连续输出 213 有限超差+9 NaN；V>7168 槽1 异常；两段接口返回成功。
+  visibility: 静默错误
+mitigation:
+  detect: 对 aclnnFusedLinearOnlineMaxSum 跑 K=0 且 B 使 mLoop0>=1（B=15/17）的用例，检查 output[5] 是否全清零；另测 V>7168 的槽1输出与参考对比。
+  fix: 待定（#13576 open，2026-12-22；根因 L395 误传 mLoopNum，issue 给出逐行 dump 对齐与机制2候选；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13576
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21438
+  kind: gitcode_pr
+relations:
+- kind: cross
+  target: INF-3106
+original:
+  mechanism: 'cann/ops-nn #13576（open，2026-12-22，Ascend950PR_957b/arch35/CANN 9.3.0，基线 c6b0ce2d，两段 ACLNN 返回 SUCCESS）：机制1（已证实内核缺陷）：op_host/fused_linear_online_max_sum_tiling.cpp L116,178-184,289-290 在 hSize_==0 && btSize_>0 时置 matmulInputEmptyFlag_=1，进入 op_kernel/fused_linear_online_max_sum.h L366-409 的 MatmulInputEmptyProcess()；主循环 L395 误把循环次数 mLoopNum（通常 1）当清零行数传给 MatmulInputEmptyMmOut，而应传 initWorkspaceLength_（对照 L406 tail 正确传 mLoopNumTail），每轮只清零首行。实测 B=14 正常，B=15（mCal0=8==initWs=8,mLoop0=1）时 output[5] rows1..7（112 元素）完全未写、残留框架预填 1.0；K==0 且 mLoop0>=1 的 14/14 例 FAIL，mLoop0==0 的 0/9 FAIL；非连续输出时 224 未写元素中 213 有限超差 +9 NaN。机制2：V>7168 时 output[1] 槽严重数值异常（issue 列为高可信同步候选，另有参考精度样本已排除）。'
+  source: https://gitcode.com/cann/ops-nn/issues/13576
+  behavior: 在 Ascend 950 上训练用 FusedLinearOnlineMaxSum（融合线性头/loss）时，若某步 K=0（如空输入/空微批）且 batch 行数使内部循环走 mLoop0≥1，词表并行 logits 输出槽 output[5] 只清首行，其余行保留垃圾预填值或 NaN，而 loss 正常返回成功；V>7168 时另一输出槽数值严重异常。训练信号会在无报错下被这些残留值污染，必须逐槽对照参考才能发现。
+  trigger_surface: Ascend950PR_957b（arch35）+ CANN 9.3.0 + ops-nn 基线 c6b0ce2d；K==0 且 mLoop0>=1（如 B=15,V=16 fp16/int32）；V>7168
+  discovery: 2026-12-23 每日扫描
+  notes:
+  - 2026-12-24 补修复 PR !21438（open）：修 output[5] K=0 清零不完整、V>7168 output[1] 数值异常、整轮边界越界读写与 targetMaskOut padding；950DT 验证 V=14336/19392 重复 10 次误差降至 3.7e-5/8.0e-5，TTK 6/6 通过；未核实发布。
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 损失计算
+        to: 算子/内核
+      effect:
+        from: 训练信号
+        to: 数值结果
+      visibility:
+        from: 数值异常
+        to: 静默错误
+    rewritten:
+    - behavior
+  updates:
+  - date: '2026-12-24'
+    fields:
+    - evidence
+    - original.notes

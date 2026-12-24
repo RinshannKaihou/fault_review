@@ -1,0 +1,64 @@
+id: TRN-1117
+legacy_ids: []
+slug: opsmath_exp_segsum_backward_missing_barrier
+aliases: []
+title: ExpSegsumBackward arch22 缺 PIPE_V 屏障
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: ExpSegsumBackward arch22
+  behavior: arch22 (--cce-auto-sync=off)：ComputeBatches FP16/BF16 Cast 后缺 PipeBarrier<PIPE_V>，下轮 Duplicate 覆写 currentRow 致 UB WAR。
+effect:
+  objects:
+  - 梯度
+  - 训练轨迹
+  detail: Atlas A2 Ascend 910B/arch22、CANN 9.3.0、auto_sync=false编译FP16：racecheck 3轮[1,1,1]跨迭代UB WAR；补PipeBarrier<PIPE_V>()归零；BF16同代码未上板；训练进程无报错，时序命中梯度可能静默错值。
+  visibility: 静默错误
+mitigation:
+  detect: 用 910B4 + CANN 9.3.0 以 auto_sync=false 编译 aclnnExpSegsumBackward，对 FP16 输入跑 mssanitizer racecheck，检查 L335 Cast 后的跨迭代 WAR；补屏障验证归零。
+  fix: '修复 PR https://gitcode.com/cann/ops-math/merge_requests/9862（open，2026-12-23，修复 #6503 的 Cast 后屏障及 #6523 arch22 MODE0；未核实发布）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-math/issues/6503
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-1097
+pattern: PAT-TRN-0112
+original:
+  mechanism: 'cann/ops-math #6503（open，2026-12-22，Atlas A2 Ascend 910B/arch22，CANN 9.3.0，math/exp_segsum_grad/op_kernel/exp_segsum_grad_arch22.h:335）：aclnnExpSegsumBackward 在编译期 auto_sync=false 手动同步模式下，ComputeBatches() 内层循环的 if constexpr (bf16||half) 分支先 Cast(yTensor,currentRow,CAST_RINT,row)，未插入 PipeBarrier<PIPE_V> 就 EnQue 并进入下一轮，由 L312 Duplicate(currentRow,ZERO_FLOAT,slideSize) 覆写 currentRow，形成确定性 PIPE_V 跨迭代 UB WAR。910B FP16 实测 racecheck 3 轮 [1,1,1]，L335 后补一行 PipeBarrier<PIPE_V>() 后 3 轮归零；synccheck/memcheck 均 0；BF16 共享同一代码块但未单独上板；FP32 分支不经该路径不受影响。已核对 9.3.0 与 master 两分支均未修复，出厂 .o 与重建一致。'
+  source: https://gitcode.com/cann/ops-math/issues/6503
+  behavior: 在 Ascend 910B 上训练使用 ExpSegsumBackward（分段指数和注意力/SSM 类反向）的模型且算子以手动同步（auto_sync=false）编译时，FP16/BF16 路径的 Cast 与下一轮缓冲覆写之间缺 PIPE_V 屏障，racecheck 稳定报跨迭代 UB WAR 竞争；训练进程无报错，时序命中时梯度可能静默错值。
+  trigger_surface: Atlas A2 Ascend 910B（arch22）+ CANN 9.3.0；aclnnExpSegsumBackward，auto_sync=false 编译，FP16（BF16 静态同构），mssanitizer racecheck
+  discovery: 2026-12-23 每日扫描
+  notes:
+  - '2026-12-24 回访：PR !9862 open，同 PR 同时修复 #6503 与本轮新收 #6523（arch22 MODE0），保留本条目原 #6503 屏障机制，不重复建条。'
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  updates:
+  - date: '2026-12-23'
+    fields:
+    - pattern
+  - date: '2026-12-24'
+    fields:
+    - mitigation.fix
+    - original.notes
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

@@ -1,0 +1,62 @@
+id: INF-3156
+legacy_ids: []
+slug: fla_kda_chunk32_beta_eff_bf16_roundtrip
+aliases: []
+title: KDA 分块前向过早舍入门控系数使终态超差
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: ChunkKdaFwdFused 32
+  behavior: vec_v_corr 将 sigmoid 后的 beta_eff 从 FP32 压为 BF16，随后升回 FP32 做乘法，提前损失门控系数的有效位。
+effect:
+  objects:
+  - 数值结果
+  - KV状态
+  - 隐状态
+  detail: A5、chunk_size=32 时，原始 3000 例执行成功。17 条单轮超差经复检仅一组持续失败，T=64 的第 150 例 final_state 的 MARE 和 MERE 未通过。
+  visibility: 静默错误
+mitigation:
+  detect: 对 T=64 样本保留逐项终态，按相同形状与输入范围多轮复检，分别比较提前量化和保留 FP32 的结果，并把单轮失败与稳定超差分开统计。
+  fix: FP32 广播加载 beta_eff，减乘后只在 v_corr 写回时转为 BF16。https://github.com/flashserve/flash-linear-attention-npu/pull/1328 于 2026-11-20 合入 main，#1528 于 2026-12-09 同步至 v26.11.0。正式发布范围未核实。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: 原报告用 CANN 9.3.0.B030，修复方用 9.2.0.B120。不能把所有单轮失败归因于该舍入，也不能视为原环境已验证。
+evidence:
+- url: https://github.com/flashserve/flash-linear-attention-npu/issues/1327
+  kind: github_issue
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/1328
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/1528
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/4252fd46011ab43733b347485de0772e8b96ec95/fla/ops/ascendc/kda/chunk_kda_fwd_fused/op_kernel/arch35/chunk_kda_fwd_fused/chunk_kda_fwd_32_vec.h
+  kind: other
+relations: []
+original:
+  mechanism: flashserve/flash-linear-attention-npu，Ascend 950、CANN 9.3.0.B030、fla_npu A5 26.11.0.dev20261118+7b0b1b7，ChunkKdaFwdFused 的 chunk_size=32 路径，T=64。vec_v_corr 在第一次迭代把 sigmoid 后的 FP32 beta_eff 转为 BF16 并写回缓冲区，随后又升回 FP32 计算 (v−kds)×beta_eff。升精无法恢复已经舍去的位。#1328 删除该次量化，改为直接广播 FP32 的系数，仅在写回 v_corr 时转为 BF16。修复方使用 CANN 9.2.0.B120。
+  source: 2026-12-23 历史补查。 https://github.com/flashserve/flash-linear-attention-npu/issues/1327 https://github.com/flashserve/flash-linear-attention-npu/pull/1328 https://github.com/flashserve/flash-linear-attention-npu/pull/1528 https://github.com/flashserve/flash-linear-attention-npu/blob/4252fd46011ab43733b347485de0772e8b96ec95/fla/ops/ascendc/kda/chunk_kda_fwd_fused/op_kernel/arch35/chunk_kda_fwd_fused/chunk_kda_fwd_32_vec.h
+  behavior: 原始 3000 例均执行成功，17 条单轮超差合并为 16 组后复检，只有第 150 例的 final_state 持续失败。该例形状 [1,1,64,128]，MARE 和 MERE 未通过，MERE 中位数 1.0445，RMSE 已通过。修复方报告同例 500 轮复检 MERE 中位数 0.9331，各项通过。全量仍有 13 条单轮未过，聚合为 12 组后多轮复检均通过。
+  trigger_surface: Ascend 950、CANN 9.3.0.B030、fla_npu A5 26.11.0.dev20261118+7b0b1b7，ChunkKdaFwdFused 的 chunk_size=32 路径，T=64
+  discovery: 2026-12-23 NPU 历史补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: KV状态
+        to: 数值结果

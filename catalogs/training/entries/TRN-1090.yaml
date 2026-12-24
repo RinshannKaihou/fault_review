@@ -1,0 +1,56 @@
+id: TRN-1090
+legacy_ids: []
+slug: torch_npu_inductor_cpp_wrapper_foreach_grid
+aliases: []
+title: triton_experimental foreach_add_ 漏更新尾张量
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: torch_npu
+    component: TE C++ wrapper
+  behavior: 生成的C++ wrapper把顺序组合核逻辑网格大小设为向量核数64；torch._foreach_add_两输入共需65个逻辑块（首占0..63，尾需64）时，编号64分支没有执行。
+effect:
+  objects:
+  - 数值结果
+  - 模型权重
+  detail: 950DT/torch_npu 2.14.0+triton-ascend 3.6.0.post3：torch._foreach_add_(xs,1.0) sizes (65536,1) 编译后第二张量仍 0.0（应1.0），无异常；列表总逻辑块数>64。
+  visibility: 静默错误
+mitigation:
+  detect: 在 950DT 用 triton_experimental+cpp_wrapper 编译 torch._foreach_add_，张量列表尺寸使总逻辑块数刚超过向量核数，检查列表尾部张量是否被更新。
+  fix: 修复 PR https://gitcode.com/Ascend/pytorch/pull/52144 （open，2026-12-21）：preserve the logical grid for sequential foreach kernels；未合入/未发布
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-22'
+remarks: ''
+evidence:
+- url: https://gitcode.com/Ascend/pytorch/issues/7053
+  kind: gitcode_issue
+- url: https://gitcode.com/Ascend/pytorch/pull/52144
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: 'Ascend/pytorch #7053（open，2026-12-21，Ascend 950DT、Python 3.12.13、CANN 9.3.0.P253、triton-ascend 3.6.0.post3、torch 2.14.0+cpu、torch_npu 2.14.0+git78ee372，覆盖 torch_npu/_inductor 等源码）：TORCHINDUCTOR_NPU_BACKEND=triton_experimental、cpp_wrapper=True、triton.autotune_at_compile_time=True 下，torch.compile 一个调用 torch._foreach_add_(xs, 1.0) 的函数，输入 xs 为 (65536,) 和 (1,) 两个全零张量，编译结果第一个张量更新为 1、第二个仍为 0.0 且无异常。定位：生成的顺序组合核 XBLOCK=1024，第一个张量占逻辑程序编号 0..63，第二个张量需要编号 64；生成的 C++ wrapper 把逻辑网格大小设为向量核数 64，编号 64 的分支没有执行，而物理发射仍可限制在 64 核内。修复 PR !52144 保留逻辑网格。'
+  source: https://gitcode.com/Ascend/pytorch/issues/7053 （修复 PR https://gitcode.com/Ascend/pytorch/pull/52144）
+  behavior: 在 Ascend 950DT 上用 torch.compile + triton_experimental 后端、开启 C++ wrapper 编译含 torch._foreach_add_ 的函数时，如果张量列表的总逻辑块数超过 64（例如一个 65536 元素张量加一个 1 元素张量，共 65 块），编译后的函数正常返回但列表尾部张量完全没被更新（保持旧值 0，预期 1.0）；优化器更新或梯度累加用 foreach 时，尾部参数/状态会静默漏更新，无任何报错。
+  trigger_surface: Ascend 950DT + CANN 9.3.0.P253 + torch_npu 2.14.0 / triton-ascend 3.6.0.post3；TORCHINDUCTOR_NPU_BACKEND=triton_experimental + cpp_wrapper=True + triton.autotune_at_compile_time=True；torch._foreach_add_ 列表总块数 >64
+  discovery: 2026-12-22 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-22'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

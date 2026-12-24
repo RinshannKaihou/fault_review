@@ -1,0 +1,63 @@
+id: TRN-1102
+legacy_ids: []
+slug: deepspeed_layernorm_backward2_fp16_intermediate
+aliases: []
+title: DeepSpeed LayerNorm 反向 FP16 中间溢出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: deepspeed
+    component: normalize_kernels FP16 反向
+  behavior: __half2 算 vals_hat*vals*h2sqrt(var_reg)，|vals_hat*vals|>65504 溢出 +inf；xu_grad 使 FP32 sum 降为 half，小 xu/大方差时下溢 0。
+effect:
+  objects:
+  - 梯度
+  - 训练轨迹
+  detail: FP16 反向：vals_hat=vals=300、var=0.01（精确乘积 9000）在 half 内溢出，sum 被污染为 +inf、整行 inp_grad 变 -inf/NaN；var=1e-4、xu=±0.01 时方差梯度项 -0.020007 被算成 0。
+  visibility: 数值异常
+mitigation:
+  detect: 用 FP16 跑 LayerNorm backward 对照 FP32 参考，覆盖大激活乘小方差与大方差小梯度两组：检查是否出现 inf/NaN 与方差梯度项被清零。
+  fix: 待定（#9377 open，2026-12-22；建议中间乘除先升 float 再 cast；未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9377
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0621
+pattern: PAT-TRN-0068
+original:
+  mechanism: 'deepspeedai/DeepSpeed #9377（open，2026-12-22，commit d7a8aa5665）：csrc/transformer/normalize_kernels.cu 中 LayerNormBackward2（L921-954、L1227-1260）与 LayerNormBackward2_fused_add（L1663-1696）的行归约 sum 和 vals_arr_f 已是 FP32，但中间表达式先写 __half2 result_h = (vals_hat_arr[i] * vals_arr[i] * h2sqrt(var_reg)) 再转 float2；左结合乘法在 half 内完成，|vals_hat*vals|>65504 时溢出 +inf 污染整行 sum，使 inp_grad 全 -inf/NaN（如 vals_hat=vals=300、var=0.01，正确乘积 9000）。第二处 __half2 xu_grad = ((-sum_h * xu[i] * h2rsqrt(var_reg)) / var_reg) 把 FP32 sum 降为 half，再乘小 xu 时下溢 0，整个方差梯度修正项丢失（var=1e-4、xu=±0.01、out_grad=±2e-4，sum=2e-6，-sum_h*xu=-2e-8 低于 half 最小次正规 5.96e-8，实测 xu_grad=0 而正确 -0.020007）。非 merged 输入也走同核。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9377
+  behavior: 用 FP16 训练经过 DeepSpeed LayerNormBackward2（或 fused_add 版本）时，输入激活较大而方差较小时，反向会出现 inf/NaN 或整行梯度被污染；方差较大而输出梯度较小时，方差梯度修正项被静默清零，梯度只剩缩放项、数值看似有限但方向错误。FP32 参考对拍才能发现，常规 loss 曲线短跑未必暴露。
+  trigger_surface: DeepSpeed 0.20.3/master d7a8aa5665；csrc/transformer/normalize_kernels.cu LayerNormBackward2/LayerNormBackward2_fused_add；FP16 输入，|vals_hat*vals|>65504 或小 xu/大方差组合
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  updates:
+  - date: '2026-12-23'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior
+    uncertain:
+    - detail

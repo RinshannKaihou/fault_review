@@ -1,0 +1,60 @@
+id: INF-3147
+legacy_ids: []
+slug: fla_kda_prepare_reduce_selection_unstable
+aliases: []
+title: KDA 分级归约后同一输入的块逆矩阵不稳定
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: KDA Prepare 归约
+  behavior: arch22 的两轮 WholeReduceMax 之间只等待异步写回，第二轮可能提前读到旧的分组最大值，令求逆分支判定不稳定。
+effect:
+  objects:
+  - 数值结果
+  detail: 算子返回成功。修复前第一组 6 次调用出现 6 种 Akk 尾行字节摘要。仅增加 VBarrier 后，同脚本连续 600 次只有一种摘要。
+  visibility: 不可复现
+mitigation:
+  detect: 固定输入和分段，同流重复提交并比较 Akk 尾行字节。对照高精度参考，核对 1/32 临界值两侧选中的求逆路径及相同请求的 logprob。
+  fix: '在首轮 WholeReduceMax 后插入 PipeBarrier<PIPE_V>()。#1415 合入 main，#1416 和 #1627 分别回移至 v26.10.0、v26.11.0。部署时另核实 wheel 源提交。'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: 与幂链舍入失稳分别记录。此处为相同输入的非确定性，没有声称已确认所有变动都来自求逆分支。
+evidence:
+- url: https://github.com/flashserve/flash-linear-attention-npu/issues/1567
+  kind: github_issue
+- url: https://github.com/flashserve/flash-linear-attention-npu/issues/1410
+  kind: github_issue
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/1415
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/1416
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/1627
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/1559caa2e12077e345f15051784ffed22419897d/fla/ops/ascendc/kda/chunk_kda_fwd_prepare/op_kernel/arch22/chunk_kda_fwd_prepare_vector.h
+  kind: other
+relations: []
+original:
+  mechanism: flashserve/flash-linear-attention-npu，A3。#1410 将差异定位到 arch22 同时启用 Q/K L2 归一化和内核门控的 LowerAndAqk。第一轮 WholeReduceMax 将分组最大值写入 small_，异步 Aqk 写回只建立 V→MTE3 依赖。第二轮归约缺少 V→V 等待，可能读到旧值，导致比较结果跨过 1/32 的求逆分支阈值。#1567 独立对照在首轮后插入向量屏障，尾行差异消失。该报告的 26.10.0+feature 包未注明源提交，无法确认是否含上游修复。
+  source: 2026-12-23 历史补查。 https://github.com/flashserve/flash-linear-attention-npu/issues/1567 https://github.com/flashserve/flash-linear-attention-npu/issues/1410 https://github.com/flashserve/flash-linear-attention-npu/pull/1415 https://github.com/flashserve/flash-linear-attention-npu/pull/1416 https://github.com/flashserve/flash-linear-attention-npu/pull/1627 https://github.com/flashserve/flash-linear-attention-npu/blob/1559caa2e12077e345f15051784ffed22419897d/fla/ops/ascendc/kda/chunk_kda_fwd_prepare/op_kernel/arch22/chunk_kda_fwd_prepare_vector.h
+  behavior: '算子返回成功。修复前第一组 6 次调用出现 6 种 Akk 尾行字节摘要。仅增加 VBarrier 后，同脚本连续 600 次只有一种摘要。这是 #1567 的 A3 单流对照，不能由样本数推断发生率。#1410 在 GLM5.3-Flash 的相同请求上观察到生成 token 相同而 logprob 不同，最先发现差异的中间量是 Akk。稳定复现同一个结果仍需对照正确分支。'
+  trigger_surface: A3 Ascend910_9382，CANN 9.2.1，26.10.0+feature，NTD，2 头，T=8192，维度 128，块长 64
+  discovery: 2026-12-23 NPU 历史补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

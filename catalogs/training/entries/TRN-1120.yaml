@@ -1,0 +1,55 @@
+id: TRN-1120
+legacy_ids: []
+slug: triton_ascend_index_select_simd_no_clamp
+aliases: []
+title: index_select_simd 越界读不截断到 src_shape
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 编译器
+    stack: triton-ascend
+    component: IndexSelectSimdConverter
+  behavior: offset+read_shape 超 src_shape 应截断，但 IndexSelectSimdConverter 按 readShape 建 subview，未按 srcShape-offset clamp，越界读下一行/守卫区。
+effect:
+  objects:
+  - 数值结果
+  detail: 950PR/triton-ascend 3.6.0+dev：src [8,16] FP32、offset [-1,8]、read_shape [-1,16] 时每行多读 8 元素：非末行读下一行、末行读守卫区 129..136；放置 16 个守卫元素才不物理越界；静态/动态均复现。
+  visibility: 静默错误
+mitigation:
+  detect: 对 al.index_select_simd 用 read_shape 故意超出 src_shape 的静态与动态用例，在源张量后放守卫区并检查是否被读取/是否越界；对照文档的自动截断承诺。
+  fix: 待定（#4005 open，2026-12-22；定位 IndexSelectSimdConverter 未按 srcShape 截断，未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/4005
+  kind: github_issue
+relations:
+- kind: cross
+  target: INF-3110
+original:
+  mechanism: 'triton-lang/triton-ascend #4005（open，2026-12-22，Ascend 950PR/triton-ascend 3.6.0+dev20261221）：al.index_select_simd 在 third_party/ascend/language/cann/extension/mem_ops.py 文档声明 src_offset + read_shape 超过 src_shape 时自动截断到边界；实际 TritonToLinalg lowering 的 IndexSelectSimdConverter::matchAndRewrite 直接用 readShape 构建 memref.subview，未对 srcShape - srcOffset 做 clamp。复现：src [8,16] FP32、src_offset=[-1,8]、read_shape=[-1,16]（8+16=24>16），每行只剩 8 个元素，应只读 cols 8..15；实际非末行（row 0/3/5）多读 8 个元素到下一行，末行 row 7 多读 8 个到逻辑边界外的守卫区 129..136。复现器特意在张量后分配 16 个守卫元素避免物理越界，无守卫时会读出已分配张量；静态与动态 oversized 用例均复现。'
+  source: https://github.com/triton-lang/triton-ascend/issues/4005
+  behavior: 在 Ascend 950 上用 triton-ascend 的 al.index_select_simd 做索引 gather/embedding 类操作时，如果 read_shape 跨过源张量行边界（如 offset 在行尾、read_shape 仍为整行），lowering 不会按文档截断，而是读入下一行的数据或越过张量末尾进入守卫区；结果混入错误元素甚至越界读，编译运行无报错，只有逐元素对拍或加守卫区检查才看得出。
+  trigger_surface: Ascend 950PR + triton-ascend 3.6.0+dev20261221；al.index_select_simd，src [8,16] FP32、src_offset=[-1,8]、read_shape=[-1,16]（静态与动态 oversized）
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

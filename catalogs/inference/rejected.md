@@ -190,3 +190,1823 @@
 - **R.24.3 留观（根因/影响未闭合、仅单次自述、仅静态或本轮未深读）：** [vllm-ascend #27676](https://github.com/vllm-project/vllm-ascend/pull/27676)（selected logit=-inf 时 vocab padding lane 抬高 rank，仅 rank 变化）、[#27682](https://github.com/vllm-project/vllm-ascend/issues/27682) / [#27675](https://github.com/vllm-project/vllm-ascend/pull/27675)（MRV2 draft PCP capture 覆写，启动失败）、[#27718](https://github.com/vllm-project/vllm-ascend/issues/27718) / [#27749](https://github.com/vllm-project/vllm-ascend/pull/27749)（AscendStore 非整除 TP 键 rank 失配，修后初始化 ValueError）、[#27783](https://github.com/vllm-project/vllm-ascend/issues/27783) / [#27786](https://github.com/vllm-project/vllm-ascend/pull/27786)（layerwise pre-PUT 存在性检查 fail-open）、[#27636](https://github.com/vllm-project/vllm-ascend/issues/27636)（GDN 384 块整数倍 prefix cache 不命中，性能类）；[cann/ops-transformer #10217](https://gitcode.com/cann/ops-transformer/issues/10217) / [!20360](https://gitcode.com/cann/ops-transformer/merge_requests/20360)（HiF4 Decode 输出 NaN，正文无机制/复现细节）、[#10207](https://gitcode.com/cann/ops-transformer/issues/10207)（KvRmsNormRopeCache InferShape 误判 V1/V2 与 kv 尾轴校验）、[#10179](https://gitcode.com/cann/ops-transformer/issues/10179) / [!20327](https://gitcode.com/cann/ops-transformer/merge_requests/20327)（merge_proto REG_OP 静默漏注册）、[#10181](https://gitcode.com/cann/ops-transformer/issues/10181) / [!20330](https://gitcode.com/cann/ops-transformer/merge_requests/20330)（StemIndexer 同时 ERROR 与精度通过）、[#10184](https://gitcode.com/cann/ops-transformer/issues/10184)（部分 offset int32 溢出风险，仅泛述）；[cann/ops-nn #13544](https://gitcode.com/cann/ops-nn/issues/13544)（weight_quant_batch_matmul_v2 ASW B3!=1 仅 5201）、[#13574](https://gitcode.com/cann/ops-nn/issues/13574)（QBMM K>65536 pergroup 精度错，无机制细节）、[#13584](https://gitcode.com/cann/ops-nn/issues/13584)（Embedding SIMT 二维 uint32 索引 >INT32_MAX 回绕，超大 shape 族）、[#13589](https://gitcode.com/cann/ops-nn/issues/13589)（DeepNorm 手动同步缺 PIPE_V 屏障，racecheck 3 轮）、[#13590](https://gitcode.com/cann/ops-nn/issues/13590)（FlatQuant 缺 2 处 UB 同步，racecheck 5 次）、[#13606](https://gitcode.com/cann/ops-nn/issues/13606)（AddRmsNormDynamicQuant cut_d 缺同步 33 ERROR，均未证静默错值）；[Ascend/op-plugin #927](https://gitcode.com/Ascend/op-plugin/issues/927)（AddLayerNorm 多维 gamma 下 mean/rstd shape 少一维）；[cann/ge #1166](https://gitcode.com/cann/ge/issues/1166)（SerializeModelMetaDynamicInfo stoll 尾部非法字符静默截断/未捕获异常）；[cann/hccl #1217](https://gitcode.com/cann/hccl/issues/1217)（LaunchWarmupVOperator 丢弃同步返回并释放缓冲，UAF 风险）、[!5072](https://gitcode.com/cann/hccl/merge_requests/5072)（AllReduce OmniPipe 尾分片提前耗尽跨轮偏移，cherry-pick 未实机验证）；[cann/ops-transformer !20385](https://gitcode.com/cann/ops-transformer/merge_requests/20385)（arch35 FA 全量化 32 位偏移溢出批）；[triton-ascend #4008](https://github.com/triton-lang/triton-ascend/issues/4008)（al.conv2d padding 触发 507015，fail-loud）；[vllm #76692](https://github.com/vllm-project/vllm/pull/76692)（KVBlockZeroer 漏 speculator attn_groups）、[#76830](https://github.com/vllm-project/vllm/pull/76830)（gfx942 DSv4 indexer 0x80 FNUZ NaN 字节，AMD 平台）、[#76893](https://github.com/vllm-project/vllm/pull/76893)（width-one Hadacore 未初始化输出）、[#76940](https://github.com/vllm-project/vllm/pull/76940)（silu_mul_quant_sorted 溢出/NaN 传播）、[#76808](https://github.com/vllm-project/vllm/pull/76808)（Kimi K3 padded draft 负 context length）、[#76936](https://github.com/vllm-project/vllm/pull/76936)（结构化输出前未屏蔽 stop token）、[#76584](https://github.com/vllm-project/vllm/pull/76584)（NaN 计数按 row 误配到请求，指标类）；[sglang #60335](https://github.com/sgl-project/sglang/pull/60335)（MiniMaxM2 serial RMSNorm stride 未传，写越界）、[#60357](https://github.com/sgl-project/sglang/pull/60357)（SM120 nvfp4_moe_lowm 守卫）、[#60444](https://github.com/sgl-project/sglang/pull/60444)（dflash target hidden projection fp16 溢出）、[#60592](https://github.com/sgl-project/sglang/pull/60592)（prefill graph 尾部预填行未清零）、[#60548](https://github.com/sgl-project/sglang/pull/60548)（Mamba L3 storage gap，性能类）、[#60490](https://github.com/sgl-project/sglang/pull/60490)（LRU 部分命中时间戳，性能类）；[NVIDIA/TensorRT-LLM #24491](https://github.com/NVIDIA/TensorRT-LLM/issues/24491)（CacheSender 无界 wait 挂起）、[#24501](https://github.com/NVIDIA/TensorRT-LLM/pull/24501)（Blackwell/Rubin MoE TMEM fence）、[#24532](https://github.com/NVIDIA/TensorRT-LLM/pull/24532)（FP8 MLA decode softmax barrier race）、[#24520](https://github.com/NVIDIA/TensorRT-LLM/pull/24520)（CuTe DSL attention 共享内存复用同步）；[flashinfer #11184](https://github.com/flashinfer-ai/flashinfer/issues/11184)（PDL epilogue 未 griddepcontrol.wait，作者未见过错值）、[#11206](https://github.com/flashinfer-ai/flashinfer/pull/11206)（NVFP4 quantizer 未绑定变量编译失败）、[#11207](https://github.com/flashinfer-ai/flashinfer/issues/11207)（TorchDistBackend.Split 错子组）；[triton #13391](https://github.com/triton-lang/triton/issues/13391)（CompiledKernel.__del__ 在 CUDA graph capture 中卸载模块）。
 - **R.24.4 拒收（fail-loud/崩溃/挂起/纯性能/文档/CI/构建/feature/非法入参/GIGO）：** [vllm-ascend #27763](https://github.com/vllm-project/vllm-ascend/issues/27763)（A3 PD recipe 文档）、[#27659](https://github.com/vllm-project/vllm-ascend/issues/27659) / [#27662](https://github.com/vllm-project/vllm-ascend/issues/27662) / [#27664](https://github.com/vllm-project/vllm-ascend/issues/27664) / [#27666](https://github.com/vllm-project/vllm-ascend/issues/27666)（上游 UT 失败）、[#27684](https://github.com/vllm-project/vllm-ascend/issues/27684) / [#27685](https://github.com/vllm-project/vllm-ascend/issues/27685)（HIXL/Engram 启动失败）、[#27688](https://github.com/vllm-project/vllm-ascend/issues/27688) / [#27699](https://github.com/vllm-project/vllm-ascend/issues/27699) / [#27704](https://github.com/vllm-project/vllm-ascend/issues/27704) / [#27707](https://github.com/vllm-project/vllm-ascend/issues/27707) / [#27712](https://github.com/vllm-project/vllm-ascend/issues/27712) / [#27721](https://github.com/vllm-project/vllm-ascend/issues/27721)（RFC/Roadmap）、[#27798](https://github.com/vllm-project/vllm-ascend/issues/27798) / [#27799](https://github.com/vllm-project/vllm-ascend/issues/27799)（社区适配任务追踪）、[#27751](https://github.com/vllm-project/vllm-ascend/issues/27751)（自检过严启动失败）；[cann/ops-transformer #10199](https://gitcode.com/cann/ops-transformer/issues/10199)（GMM K=0 host 除零崩溃）、[#10204](https://gitcode.com/cann/ops-transformer/issues/10204)（UndGen 属性校验 GIGO）、[#10219](https://gitcode.com/cann/ops-transformer/issues/10219) / [#10225](https://gitcode.com/cann/ops-transformer/issues/10225) / [#10226](https://gitcode.com/cann/ops-transformer/issues/10226) / [#10224](https://gitcode.com/cann/ops-transformer/issues/10224)（文档/参数名）、[#10227](https://gitcode.com/cann/ops-transformer/issues/10227)（三方精度比较需求）、[!20369](https://gitcode.com/cann/ops-transformer/merge_requests/20369)（HiF4 执行超时/L1 超限）、[!20401](https://gitcode.com/cann/ops-transformer/merge_requests/20401) / [!20426](https://gitcode.com/cann/ops-transformer/merge_requests/20426)（校验/断言）；[cann/ops-nn #13545](https://gitcode.com/cann/ops-nn/issues/13545)（conv 参数问题）、[#13548](https://gitcode.com/cann/ops-nn/issues/13548) / [#13555](https://gitcode.com/cann/ops-nn/issues/13555) / [#13542](https://gitcode.com/cann/ops-nn/issues/13542) / [#13534](https://gitcode.com/cann/ops-nn/issues/13534) / [#13562](https://gitcode.com/cann/ops-nn/issues/13562) / [#13577](https://gitcode.com/cann/ops-nn/issues/13577) / [#13581](https://gitcode.com/cann/ops-nn/issues/13581) / [#13582](https://gitcode.com/cann/ops-nn/issues/13582)（文档/Golden 口径）、[#13591](https://gitcode.com/cann/ops-nn/issues/13591) / [#13532](https://gitcode.com/cann/ops-nn/issues/13532) / [#13599](https://gitcode.com/cann/ops-nn/issues/13599)（平台支持/需求/调优）、[#13603](https://gitcode.com/cann/ops-nn/issues/13603)（RmsNormHiF4Quant 非法参数未拒，GIGO）、[#13604](https://gitcode.com/cann/ops-nn/issues/13604)（Topk 输出 shape 校验缺失）、[#13556](https://gitcode.com/cann/ops-nn/issues/13556)（HardShrink golden 二次舍入，测试）；[cann/ops-math #6497](https://gitcode.com/cann/ops-math/issues/6497) / [#6506](https://gitcode.com/cann/ops-math/issues/6506)（文档）、[#6502](https://gitcode.com/cann/ops-math/issues/6502)（DropOutV3 性能重构）、[#6507](https://gitcode.com/cann/ops-math/issues/6507)（erfc golden 需求）；[cann/ge #1161](https://gitcode.com/cann/ge/issues/1161) / [#1162](https://gitcode.com/cann/ge/issues/1162) / [#1164](https://gitcode.com/cann/ge/issues/1164)（覆盖率脚本）、[!7107](https://gitcode.com/cann/ge/merge_requests/7107)（UINT32_MAX 图 ID 仅日志重映射）、[!7101](https://gitcode.com/cann/ge/merge_requests/7101)（融合输入索引校验）；[cann/hcomm #1779](https://gitcode.com/cann/hcomm/issues/1779)（DevMulPorts 异常分支崩溃）、[#1780](https://gitcode.com/cann/hcomm/issues/1780)（目录归属）、[!7981](https://gitcode.com/cann/hcomm/merge_requests/7981)（监听重试）；[Ascend/pytorch #7074](https://gitcode.com/Ascend/pytorch/issues/7074)（bool clamp fail-loud）、[#7076](https://gitcode.com/Ascend/pytorch/issues/7076)（功能接口）、[#7086](https://gitcode.com/Ascend/pytorch/issues/7086)（elapsed_time 计时 0，观测/计时能力）、[#7088](https://gitcode.com/Ascend/pytorch/issues/7088)（规约选块）、[#7090](https://gitcode.com/Ascend/pytorch/issues/7090)（ACL_DEVICE_SYNC_TIMEOUT int32 换算溢出，配置参数）、[#7091](https://gitcode.com/Ascend/pytorch/issues/7091)（profiler tid）、[#7092](https://gitcode.com/Ascend/pytorch/issues/7092)（npu_change_data_ptr 单位混用，GIGO）、[#7096](https://gitcode.com/Ascend/pytorch/issues/7096) / [#7100](https://gitcode.com/Ascend/pytorch/issues/7100)（跨流/inductor 兼容失败）；[Ascend/op-plugin #930](https://gitcode.com/Ascend/op-plugin/issues/930)（文档）、[!6658](https://gitcode.com/Ascend/op-plugin/merge_requests/6658)（SparseAdam 训练优化器）、[!6664](https://gitcode.com/Ascend/op-plugin/merge_requests/6664)（MaxPool1d/2d 位置索引，CV）；[Ascend/msprobe #787](https://gitcode.com/Ascend/msprobe/issues/787)（文档）、[Ascend/mssanitizer #309](https://gitcode.com/Ascend/mssanitizer/issues/309)（指令桩 feature）、[mindspore #30007](https://gitcode.com/mindspore/mindspore/issues/30007)（feature）；[triton-ascend #4006](https://github.com/triton-lang/triton-ascend/issues/4006)（UB 容量查询 feature）、[#4003](https://github.com/triton-lang/triton-ascend/pull/4003) / [#4011](https://github.com/triton-lang/triton-ascend/pull/4011) / [#4012](https://github.com/triton-lang/triton-ascend/pull/4012) / [#4013](https://github.com/triton-lang/triton-ascend/pull/4013)（costmodel/GraphOptimize/TLA 工程）；[vllm #76643](https://github.com/vllm-project/vllm/issues/76643)（Responses 非 Harmony 接受）、[#76644](https://github.com/vllm-project/vllm/issues/76644)（MultiConnector 完成事件错分，资源释放类）、[#76724](https://github.com/vllm-project/vllm/issues/76724) / [#76737](https://github.com/vllm-project/vllm/pull/76737)（CPU MLA block_tables 越界崩溃）、[#76749](https://github.com/vllm-project/vllm/issues/76749) / [#76751](https://github.com/vllm-project/vllm/issues/76751) / [#76759](https://github.com/vllm-project/vllm/issues/76759)（CPU compressor 除零/越界）、[#76772](https://github.com/vllm-project/vllm/issues/76772) / [#76773](https://github.com/vllm-project/vllm/issues/76773) / [#76774](https://github.com/vllm-project/vllm/issues/76774) / [#76776](https://github.com/vllm-project/vllm/issues/76776)（CPU 输出容量未校验）、[#76831](https://github.com/vllm-project/vllm/issues/76831)（fp8 选 FLASHMLA 启动失败）、[#76843](https://github.com/vllm-project/vllm/issues/76843)（KV consumer mm budget 膨胀）、[#76846](https://github.com/vllm-project/vllm/issues/76846)（混合 KV 拷贝掩码程序性能/边界）、[#76868](https://github.com/vllm-project/vllm/issues/76868)（KV offload pinning 未开启，配置类）、[#76898](https://github.com/vllm-project/vllm/pull/76898)（KV lookup 重置性能）、[#76910](https://github.com/vllm-project/vllm/issues/76910) / [#76967](https://github.com/vllm-project/vllm/pull/76967)（Mooncake sleep 未 drain）、[#76920](https://github.com/vllm-project/vllm/issues/76920)（NVFP4 GC 泄漏）；[sglang #60570](https://github.com/sgl-project/sglang/issues/60570) / [#60572](https://github.com/sgl-project/sglang/pull/60572)（不支持的激活形状回退仍崩溃）、[#60374](https://github.com/sgl-project/sglang/pull/60374)（量化 qkv gate）、[#60530](https://github.com/sgl-project/sglang/pull/60530)（padded TP shard 裁剪）、[#60557](https://github.com/sgl-project/sglang/pull/60557)（causal_conv1d 填充行清零）、[#60581](https://github.com/sgl-project/sglang/issues/60581)（HiCache OOM 中止）、[#60628](https://github.com/sgl-project/sglang/pull/60628) / [#60641](https://github.com/sgl-project/sglang/pull/60641) / [#60657](https://github.com/sgl-project/sglang/pull/60657)（AMD/零 token 量化路径）；[NVIDIA/TensorRT-LLM #24469](https://github.com/NVIDIA/TensorRT-LLM/pull/24469) / [#24509](https://github.com/NVIDIA/TensorRT-LLM/pull/24509) / [#24541](https://github.com/NVIDIA/TensorRT-LLM/pull/24541)（错误刷新/workspace/准确率保护）；[flashinfer #11205](https://github.com/flashinfer-ai/flashinfer/pull/11205)（global_scale 校验）；[tenstorrent/tt-metal #71049](https://github.com/tenstorrent/tt-metal/pull/71049) / [#71068](https://github.com/tenstorrent/tt-metal/pull/71068) / [#71077](https://github.com/tenstorrent/tt-metal/pull/71077) / [#71182](https://github.com/tenstorrent/tt-metal/pull/71182) / [#71223](https://github.com/tenstorrent/tt-metal/issues/71223) / [#71253](https://github.com/tenstorrent/tt-metal/pull/71253)（测试/golden/断言）；[huggingface/transformers #52309](https://github.com/huggingface/transformers/pull/52309)（SAM-HQ 视觉 mask，非 LLM）。
 - **R.24.5 沿用既有/未覆盖：** NPU 批次 `complete=false`：`Ascend/pytorch` pulls 第 2 页、`Ascend/torchair` pulls 第 2 页因分页总数在遍历中变化未取全（`fetched=172/111`，见第 2 节），这两仓窗口内 50/14 条新候选仅按索引/标题判定，未补页；其余 20 源 `complete=true`。窗口内新建 922 条（issue 286 / PR 636），深读约 70 条，其余 docs/perf/CI/feature/refactor 仅标题筛除，未逐条记录。GitHub 七仓 821 条新建（vllm 232、sglang 215、tt-metal 209、TRT-LLM 97、flashinfer 34、triton 18、transformers 16），多数查询受 200 条分页上限（见第 6 节），仅对标题/关键词高信号候选深读约 45 条，其余未逐条判定。
+
+## 留观 · A5 GDN FwdH 在 V=256 尾块出现高列状态丢失和不确定性（2026-12-23）
+
+[flashserve/flash-linear-attention-npu #1555](https://github.com/flashserve/flash-linear-attention-npu/issues/1555)。A5 复现同输入多次结果不同及高列增量异常。源码可见清零后复制 L1B，原作者将缺 PIPE_MTE2 屏障列为首要假设。 错误现象可信，具体时序因果未闭合。按未定位根因者留观规则优先跟进，不写成已确认漏屏障。
+
+对清零和 DMA 顺序、屏障、输出同步分别做单开关试验，记录 V=256 尾列复跑差异。 [维护者回复](https://github.com/flashserve/flash-linear-attention-npu/issues/1555#issuecomment-7976591700) · [源码 L395-L457](https://github.com/flashserve/flash-linear-attention-npu/blob/f589e5b4f8bbd2c5f2cc51d8b33128eceb22e4bf/fla/ops/ascendc/common/kernel_utils/block/block_mmad_pingpong_tla_multi.hpp#L395-L457) · [源码 L672-L701](https://github.com/flashserve/flash-linear-attention-npu/blob/f589e5b4f8bbd2c5f2cc51d8b33128eceb22e4bf/fla/ops/ascendc/common/kernel_utils/block/block_mmad_pingpong_tla_multi.hpp#L672-L701)
+
+## 留观 · KDA Fwd C64 V2 的终态与 FP64 参考有偏差（2026-12-23）
+
+[flashserve/flash-linear-attention-npu #1570](https://github.com/flashserve/flash-linear-attention-npu/issues/1570)。A5 上 T=15、g=0 的复测对 FP64 参考为 5470/16384（33.39%），对分阶段 BF16 写回及 FP32 累加参考为 100%，最大绝差约 1.49e-8。报告方另有 33 个长链或弱衰减用例离线对齐后仍未通过。 已复测的单例可由分阶段舍入解释，暂无额外算子异常证据。不能概括其余全部样本，也不能由 FP32 容器推定全程 FP32 计算。
+
+多块弱衰减用例改用分阶段参考复测，并明确终态精度契约。 [维护者回复](https://github.com/flashserve/flash-linear-attention-npu/issues/1570#issuecomment-7976812780) · [源码 L175-L198](https://github.com/flashserve/flash-linear-attention-npu/blob/f589e5b4f8bbd2c5f2cc51d8b33128eceb22e4bf/fla/ops/ascendc/kda/chunk_kda_fwd/op_host/op_api/chunk_kda_fwd_v2.cpp#L175-L198)
+
+## 留观 · KDA Fwd V1 的输入形状及计分 dtype 需要分别核验（2026-12-23）
+
+[flashserve/flash-linear-attention-npu #1571](https://github.com/flashserve/flash-linear-attention-npu/issues/1571)。维护者将 dt_bias 从 [65,128] 展平为接口要求的 [8320]，A5 对 FP16 两参考匹配率 99.9984% 与 99.9996%，BF16 为 84.30% 与 99.29%。源码明示 SCORE_T 选择 BF16 是出于指数跨度。 形状前提不一致，FP16 大面积失败未复现。BF16 差异尚不能定为非预期。
+
+核对归档输入和调用前预处理，再对比同一入参的高精及分阶段参考。 [维护者回复](https://github.com/flashserve/flash-linear-attention-npu/issues/1571#issuecomment-7976804819) · [源码 L846-L861](https://github.com/flashserve/flash-linear-attention-npu/blob/f589e5b4f8bbd2c5f2cc51d8b33128eceb22e4bf/fla/ops/ascendc/kda/chunk_kda_fwd/op_kernel/arch35/chunk_kda_fwd_prepare.h#L846-L861)
+
+## 不收录 · KdaGateCumsum 强相消用例与同序 FP32 参考一致（2026-12-23）
+
+[flashserve/flash-linear-attention-npu #1574](https://github.com/flashserve/flash-linear-attention-npu/issues/1574)。Case 430 从独立接口迁移到融合接口后，gk 仍对 FP64 参考不达 99%，但两路径与同序 FP32 参考逐元素一致。基线为顺序 Add 累加。 现有证据支持有限精度顺序累加差异，未见精度契约冲突或模型最终输出损坏。仅作精度改进建议保留。
+
+出现下游模型影响或精度契约新证据时再评估。 [维护者回复](https://github.com/flashserve/flash-linear-attention-npu/issues/1574#issuecomment-7977956061) · [源码 L537-L567](https://github.com/flashserve/flash-linear-attention-npu/blob/f589e5b4f8bbd2c5f2cc51d8b33128eceb22e4bf/fla/ops/ascendc/kda/kda_gate_cumsum/op_kernel/kda_gate_cumsum_kernel.h#L537-L567)
+
+## 不收录 · Ascend 950PR PixelDirect 重算闭边重心坐标时 FP32 顺序减法产生微负权重（2026-12-23）
+
+[cann/ops-cv #2661](https://gitcode.com/cann/ops-cv/issues/2661)。Ascend 950PR arch35，全正 w 三角形闭边。Stage 1 覆盖正确，Stage 2 在除以 clipW 前以 FP32 计算 (1−β)−γ，导致 4 个前景 α 为微负，findicesOut 保持正确。维护方真机复现，!3820 记载定向 6/9 升至 9/9，另 300 例回归通过。 该问题有复现和修复证据，现有材料仅涉及传统光栅化。缺少大模型训练或推理调用证据，按当前范围不收录。issue 仍 open。!3688 closed 且 merged_at 为空。!3820 于 2026-12-17 合入 master，未核实包含该修复的正式发布版本。
+
+有模型调用证据时再复评。核查包含 !3820 的发布版本。 [MR !3688](https://gitcode.com/cann/ops-cv/merge_requests/3688) · [MR !3820](https://gitcode.com/cann/ops-cv/merge_requests/3820) · [源码 L576-L585](https://gitcode.com/cann/ops-cv/blob/b0cf3a509ad7866d34e38a7f90bdf3efa0fde91a/image/rasterizer/op_kernel/arch35/rasterizer_kernel.h#L576-L585)
+
+## 不收录 · Ascend 910B4 在闭边判定前先除后减，导致前景漏覆盖和重心权重归零（2026-12-23）
+
+[cann/ops-cv #2671](https://gitcode.com/cann/ops-cv/issues/2671)。报告方给出 Ascend 910B4 arch22 正式轮 974/1000 通过、26 失败，其中 21 例归于内核漏边，另 5 例归于 golden 误报。c0070 在 (17,21) 的面号和重心权重同时为零。维护方仅要求补齐模板与证据，未见独立复现结论。 报告涉及传统图形光栅化，缺少大模型调用及影响证据。issue open。报告方补充说明当时无关联修复 PR，当前材料未提供合入或发布证据。
+
+分别统计真实漏边和标杆误报。在出现大模型调用证据后复核影响。 [源码 L317-L355](https://gitcode.com/cann/ops-cv/blob/0cee39f40014924c587efacfd0f9845ed9bc0c8c/image/rasterizer/op_kernel/rasterizer.h#L317-L355)
+
+## 留观 · Qwen3-VL 高分辨率输入出现 NaN 日志与错误回答（2026-12-23）
+
+报告称昇腾 910B2、CANN 8.5.0 上处理 1920×1080 图片时，视觉编码器偶发 NaN，日志同时显示回退 CPU。同一问题重试回答改变。 跟进要求指明 ops-cv 算子，公开讨论未提供可定位调用栈、故障张量与最终输出之间的联系或修复。已关闭，不能据此归因给 patch embedding 或认定静默传播。
+
+固定图片、解码种子与模型权重，跟踪视觉特征、CPU 回退后的实际输出及首个分歧算子。
+
+[ops-cv #265](https://gitcode.com/cann/ops-cv/issues/265)
+
+## 留观 · 仅含表头的精度报告在独立检查函数中被判通过（2026-12-23）
+
+维护者确认用手工 CSV 直接调用精度检查函数会返回 0。!3562 已关闭。公开跟进指出缺乏真实 ST 全程零结果仍成功的证据。 测试条数与成功条数都为零会满足全量成功条件，但尚不能据此认定生产流程漏检。
+
+核对实际执行退出状态、发现的测试数及结果行数，检查上游是否已阻断零样本。
+
+[ops-cv #2640](https://gitcode.com/cann/ops-cv/issues/2640) · [ops-cv !3562](https://gitcode.com/cann/ops-cv/merge_requests/3562)
+
+## 留观 · 普通比较器在数值运算之前异常中断（2026-12-23）
+
+#153 的非连续输出经 !227 改为先连续化，#256 的 cosine 使用不存在的属性，维护者确认 !393 已修正。 属于无法验证，未证明错误数值已经通过。
+
+比较相同的连续、非连续输入，确认真实计算并生成指标。
+
+[ops-test-kit #153](https://gitcode.com/cann/ops-test-kit/issues/153) · [ops-test-kit #256](https://gitcode.com/cann/ops-test-kit/issues/256) · [ops-test-kit !227](https://gitcode.com/cann/ops-test-kit/merge_requests/227) · [ops-test-kit !339](https://gitcode.com/cann/ops-test-kit/merge_requests/339) · [ops-test-kit !393](https://gitcode.com/cann/ops-test-kit/merge_requests/393)
+
+## 留观 · 高精度真值超出 FP32 表示范围时的仲裁待确认（2026-12-23）
+
+#174 讨论真值超出 FP32 上限的输入，维护者要求对照新版精度标准的多轮复检口径。 尚缺明确应当放行的判例，不能直接认定工具错误。
+
+用饱和与溢出策略分组复核。
+
+[ops-test-kit #174](https://gitcode.com/cann/ops-test-kit/issues/174)
+
+## 留观 · 扁平精度容差的负数曾仅告警放行（2026-12-23）
+
+#199 的负值在扁平格式下继续解析，维护者称 !393 已统一报错。 非法声明可能影响旧结果，未证明合法用例受到影响。
+
+用嵌套和扁平两种格式检查负值均被拒绝。
+
+[ops-test-kit #199](https://gitcode.com/cann/ops-test-kit/issues/199) · [ops-test-kit !296](https://gitcode.com/cann/ops-test-kit/merge_requests/296) · [ops-test-kit !393](https://gitcode.com/cann/ops-test-kit/merge_requests/393)
+
+## 留观 · 手工输入和标杆文件未装载或无法回读（2026-12-23）
+
+#201、#266 的 ACLNN 装载分支未读取文件，!393 已补齐。#479 的 E5M2 文件写出 uint8 后读入失败，由 !554 修正。 已证实回放中断，尚无静默通过证据。
+
+逐文件回环检查实际输入、参考的类型、形状和内容。
+
+[ops-test-kit #201](https://gitcode.com/cann/ops-test-kit/issues/201) · [ops-test-kit #266](https://gitcode.com/cann/ops-test-kit/issues/266) · [ops-test-kit #479](https://gitcode.com/cann/ops-test-kit/issues/479) · [ops-test-kit !294](https://gitcode.com/cann/ops-test-kit/merge_requests/294) · [ops-test-kit !347](https://gitcode.com/cann/ops-test-kit/merge_requests/347) · [ops-test-kit !554](https://gitcode.com/cann/ops-test-kit/merge_requests/554) · [ops-test-kit !393](https://gitcode.com/cann/ops-test-kit/merge_requests/393)
+
+## 留观 · 精度汇总未包含确定性或批一致性判断（2026-12-23）
+
+#362、#404 维护者确认明细可失败而精度汇总和进程状态仍通过，后者属于已有文档约定。 精度和一致性分开报送，是否强制联合失败取决于流程要求。
+
+消费汇总的任务必须分别读取确定性和批一致性结果。
+
+[ops-test-kit #362](https://gitcode.com/cann/ops-test-kit/issues/362) · [ops-test-kit #404](https://gitcode.com/cann/ops-test-kit/issues/404) · [ops-test-kit !454](https://gitcode.com/cann/ops-test-kit/merge_requests/454)
+
+## 留观 · 极端 float64 向量的余弦平方和上下溢（2026-12-23）
+
+#421 维护者复现极小正交向量通过、极大相同向量失败，但指出样本为合成极值。 已知比较器边界，实际算子可达性尚无公开样本。
+
+在能输出这些量级的正式用例中，用归一化余弦作对照。
+
+[ops-test-kit #421](https://gitcode.com/cann/ops-test-kit/issues/421) · [ops-test-kit !513](https://gitcode.com/cann/ops-test-kit/merge_requests/513)
+
+## 留观 · AscendQuantV2 示例参考没有计算非零 offset（2026-12-23）
+
+#434 的 x=[0,1,−1]、scale=1、offset=3 应得 [3,4,2]。#438 是同一问题的需求单，维护者限定为示例。 只有复用示例并传非零 offset 才受影响，缺乏生产测试集复用证据。
+
+检查实际标杆是否取第三个输入，对照非零偏移和饱和边界。
+
+[ops-test-kit #434](https://gitcode.com/cann/ops-test-kit/issues/434) · [ops-test-kit #438](https://gitcode.com/cann/ops-test-kit/issues/438)
+
+## 留观 · Conv2D 示例把非对称 padding 左右对调（2026-12-23）
+
+#436 指出 GE 的上下左右传给 torch.pad 时被排列成右左上下。维护者限定为示例。 只在复制该示例且左右补齐不一致时适用。
+
+用仅左侧非零的输入对照手算输出位置。
+
+[ops-test-kit #436](https://gitcode.com/cann/ops-test-kit/issues/436)
+
+## 留观 · DynamicQuantUpdateScatterV2 示例的第三方参考复用 CPU 计算（2026-12-23）
+
+#440 指出所谓第三方路径把输入转为 NumPy，调用同一 CPU Golden 再送回设备。维护者仅将其视为框架示例。 与 INF-1760 同属参考独立性不足，尚未证实已被真实测试使用。
+
+核对参与计算的实际设备和实现，注入单侧参考偏差验证独立性。
+
+[ops-test-kit #440](https://gitcode.com/cann/ops-test-kit/issues/440)
+
+## 留观 · 批一致性脚本未识别目录式输出文件（2026-12-23）
+
+#469 的脚本只识别平铺文件，!541 已兼容 eager 子目录。 样本结果存在但无法读取，属证据链中断。
+
+用相同结果分别按两种布局归档，验证配对数一致。
+
+[ops-test-kit #469](https://gitcode.com/cann/ops-test-kit/issues/469) · [ops-test-kit !541](https://gitcode.com/cann/ops-test-kit/merge_requests/541)
+
+## 留观 · MX 参考舍入先加半单位会把 0.5 的前驱提前进位（2026-12-23）
+
+#480 和 !555 报告半单位两侧的 CPU 边界测试，尚无设备验证。 参考算法对恰好一半和前一个可表示值未作区分。
+
+比较正负 0.5、两侧相邻值与有符号零，保持原输入精度。
+
+[ops-test-kit #480](https://gitcode.com/cann/ops-test-kit/issues/480) · [ops-test-kit !555](https://gitcode.com/cann/ops-test-kit/merge_requests/555)
+
+## 留观 · 转置低精度输入在搬运到设备或 NPU 标杆时失败（2026-12-23）
+
+#486 涉及 FP4 转置权重，#671 的 NPU Golden 直接搬运 MXFP8 和 E8M0 转置视图触发 507018。!806 提议保留视图。 目前表现为显式搬运失败，不能判为内核精度错误。
+
+分别对照连续基底和转置视图，先核验输入是否实际送达。
+
+[ops-test-kit #486](https://gitcode.com/cann/ops-test-kit/issues/486) · [ops-test-kit #671](https://gitcode.com/cann/ops-test-kit/issues/671) · [ops-test-kit !623](https://gitcode.com/cann/ops-test-kit/merge_requests/623) · [ops-test-kit !627](https://gitcode.com/cann/ops-test-kit/merge_requests/627) · [ops-test-kit !806](https://gitcode.com/cann/ops-test-kit/merge_requests/806)
+
+## 留观 · TND 和分页 KV 需要按逻辑样本映射做批一致性检查（2026-12-23）
+
+#497、!583 说明按物理坐标切 token 或压缩输出可能错位，提出按序列长度、页表和压缩关系定位。 属于映射能力扩展，尚不足以确认线上漏检。
+
+先用已知对应的样本对检查有效行，再交换物理页验证逻辑等价。
+
+[ops-test-kit #497](https://gitcode.com/cann/ops-test-kit/issues/497) · [ops-test-kit !583](https://gitcode.com/cann/ops-test-kit/merge_requests/583)
+
+## 留观 · 确定性检查覆盖未定义区域，可能引入无关差异（2026-12-23）
+
+#514 描述 Compressor 实际只定义部分容量，精度插件使用 mask，确定性检查却处理整块输出。 尚无充足的真实误判日志。
+
+只改未定义区域，观察有效样本判定能否保持稳定。
+
+[ops-test-kit #514](https://gitcode.com/cann/ops-test-kit/issues/514)
+
+## 留观 · cosine 未隔离特殊值，相同输入也得到 NaN 相似度（2026-12-23）
+
+#552 的同位 NaN 或 Inf 直接污染点积和平方和，!652 提出复用特殊位规则。 维护者确认纯 CPU 合成样本，正式算子触发证据不足，已关闭。
+
+覆盖双方同位、单侧和异号无穷，独立验证剩余有限位。
+
+[ops-test-kit #552](https://gitcode.com/cann/ops-test-kit/issues/552) · [ops-test-kit !652](https://gitcode.com/cann/ops-test-kit/merge_requests/652)
+
+## 留观 · 标杆文件不能区分同一存储类型下的不同计算精度（2026-12-23）
+
+#563 维护者确认命名只有存储类型，普通计算与 Promote 计算可能同名。 有实际来源歧义，单凭命名不能证明已经误用某个标杆。
+
+在同一目录分别生成普通和升精度文件，核查回放选择及元数据。
+
+[ops-test-kit #563](https://gitcode.com/cann/ops-test-kit/issues/563)
+
+## 留观 · uint1 将 uint8 所有非零值压成 1 导致偏置（2026-12-23）
+
+#582、#583 为同一复现，维护者指出只有主机合成证据，!689 提出均衡抽样。 生成器层存在偏置，未见真实算子遗漏分支的证据。
+
+在实际掩码用例上核对打包前和解包后的比特分布。
+
+[ops-test-kit #582](https://gitcode.com/cann/ops-test-kit/issues/582) · [ops-test-kit #583](https://gitcode.com/cann/ops-test-kit/issues/583) · [ops-test-kit !689](https://gitcode.com/cann/ops-test-kit/merge_requests/689)
+
+## 留观 · 按单维基底克隆转置权重可能使设备侧误认方向（2026-12-23）
+
+!582 说明非连续视图恢复出的基底形状不匹配，A16W4 权重可能误判 K 维。已合并但提交说明未做设备验证。 主机结构证据充分，尚缺真实设备前后对照。
+
+比较克隆前后基底描述、转置判定及相同权重的实际输出。
+
+[ops-test-kit !582](https://gitcode.com/cann/ops-test-kit/merge_requests/582)
+
+## 留观 · UniqueSpec 示例错误地将两路实测彼此配对（2026-12-23）
+
+#600 中实际输出在前、参考在后，示例按相邻项比较，两个实际输出都错也可能通过。!695 提出改为前后半段对应配对。 维护者明确该示例不进入安装和执行链，保留复用风险。
+
+令两个实测完全相同但均错误，确保与对应参考逐一比较。
+
+[ops-test-kit #600](https://gitcode.com/cann/ops-test-kit/issues/600) · [ops-test-kit !695](https://gitcode.com/cann/ops-test-kit/merge_requests/695)
+
+## 留观 · TF 图签名未还原 TensorList 层级（2026-12-23）
+
+#621、#644 的 AccumulateNV2 等在图模式参数绑定失败，!782 已按嵌套签名恢复。 显式阻断用例，无假通过证据。
+
+验证单成员、多成员列表在 eager、静态图和动态图的绑定一致。
+
+[ops-test-kit #621](https://gitcode.com/cann/ops-test-kit/issues/621) · [ops-test-kit #644](https://gitcode.com/cann/ops-test-kit/issues/644) · [ops-test-kit !782](https://gitcode.com/cann/ops-test-kit/merge_requests/782)
+
+## 留观 · 正态分布整数采样会越过小数边界（2026-12-23）
+
+#695 的 256 个 INT32 样本中有 135 个越出唯一合法整数。维护者复现但建议使用有实际宽度的整数区间，不计划修复。 与均匀采样处理不同，限于这个备数配置，尚无支持契约。
+
+先声明有采样宽度的整数范围，核对 normal 和 uniform 的区间外样本数。
+
+[ops-test-kit #695](https://gitcode.com/cann/ops-test-kit/issues/695) · [ops-test-kit !823](https://gitcode.com/cann/ops-test-kit/merge_requests/823)
+
+## 留观 · 三方特殊值互异时硬失败与待复核的标准差异（2026-12-23）
+
+#702 提出标准和实现不一致，!835、!846 都提议转为待复核，尚未合并。 三方互异缺少可信多数，不能据此确认设备错误或认定通过。
+
+区分同号无穷、异号无穷、NaN 与有限值，核验标准和最终状态。
+
+[ops-test-kit #702](https://gitcode.com/cann/ops-test-kit/issues/702) · [ops-test-kit !835](https://gitcode.com/cann/ops-test-kit/merge_requests/835) · [ops-test-kit !846](https://gitcode.com/cann/ops-test-kit/merge_requests/846)
+
+## 留观 · Host tiling 测试容量未按具体产物声明设置（2026-12-23）
+
+#704 指出 Host 使用默认容量而非 opParaSize，!838、!839 提议传递实际容量。 可能漏测产物容量约束，未见真实算子错误通过的直接证据。
+
+核对产物声明和测试上下文容量，记录约束检查是否触发。
+
+[ops-test-kit #704](https://gitcode.com/cann/ops-test-kit/issues/704) · [ops-test-kit !838](https://gitcode.com/cann/ops-test-kit/merge_requests/838) · [ops-test-kit !839](https://gitcode.com/cann/ops-test-kit/merge_requests/839)
+
+## 留观 · 相邻 FP64 端点生成正态样本时标准差归零（2026-12-23）
+
+#706 给出中点贴到上界和次正规区间下溢两种触发，!844 提议修复。 当前可证备数中断，尚无错误结果被判通过的证据。
+
+以相邻可表示值做上下界，检查退化分布和显式错误。
+
+[ops-test-kit #706](https://gitcode.com/cann/ops-test-kit/issues/706) · [ops-test-kit !844](https://gitcode.com/cann/ops-test-kit/merge_requests/844)
+
+## 留观 · MC2 参考工具中的类型字符串映射错误（2026-12-23）
+
+!848 指出 getStrDtype 的重复键使 float32 映射为 fp16，int8 映射为 int16，缺失 float16。 目前只有映射层测试，暂无正式比较受影响的样例。
+
+从实际参考调用核对输入类型、导出的字符串和消费端解释。
+
+[ops-test-kit !848](https://gitcode.com/cann/ops-test-kit/merge_requests/848)
+
+## 留观 · GDN FwdH 的 v_new 出现非有限值（2026-12-23）
+
+910B、CANN 9.0.0、BF16，B=1、T=64、H=4，报告给出全零与省略初态两种调用，称 v_new 出现 NaN。 缺少两种调用的逐项实测、版本定位和修复，不能套用 A5 的 #236。
+
+固定输入检查各阶段有限性，分别保存初态为空和为零的 h、v_new，与逐块参考对照。
+
+[flash-linear-attention-npu #39](https://github.com/flashserve/flash-linear-attention-npu/issues/39)
+
+## 留观 · 分段 KDA 的中间结果依赖未明确表达（2026-12-23）
+
+开放 PR 为后续阶段新增 Aqk、Akk、w、u 等显式输入槽位，case16384_bnsd 修订方案报告 o 最大绝对误差约 2.15e−4。 缺少同一输入修改前的失败记录，不能把通过的单次结果视为依赖缺失已导致可复现错算。
+
+比较原版和仅补显式输入版本，重复检查阶段间产物与最终输出。
+
+[flash-linear-attention-npu PR #163](https://github.com/flashserve/flash-linear-attention-npu/pull/163)
+
+## 留观 · KKT 开发版尾块与写回宽度不一致（2026-12-23）
+
+#319 说明在 #283 的 Catlass 开发路径上，尾块有效列数小于 Fixpipe 处理宽度时出现 NaN 或错位。改为固定 BT 后由 AIV 屏蔽无效列。 旧版 #283 未合入，#319 连同修正一起合入，未证明有缺陷的版本曾出现在上游主线。
+
+比较 #283 与 #319 的部分尾块及变长读回值，并与后续 #475 的有效长度搬运分开。
+
+[flash-linear-attention-npu PR #283](https://github.com/flashserve/flash-linear-attention-npu/pull/283) · [flash-linear-attention-npu PR #319](https://github.com/flashserve/flash-linear-attention-npu/pull/319)
+
+## 留观 · A2 多个混合尾长用例出现成片非有限值（2026-12-23）
+
+测试 PR 报告 A2 的 mixed-tail 在 1K、1.5K、2K、4K、8K 两种重算模式共 10 例出现非有限值，1K 留存结果复核时两份 CPU 参考均有限。 缺少定位根因的独立修复。与 #440 等 KDA 尾块问题症状重叠，未建立一一映射。
+
+在已合入尾块修复的版本复用原始矩阵，分析首个异常阶段及重算开关差异。
+
+[flash-linear-attention-npu PR #297](https://github.com/flashserve/flash-linear-attention-npu/pull/297)
+
+## 留观 · KKT 尾块读取超出有效列（2026-12-23）
+
+#324 报告 Ascend 950 变长末块按 BT 搬运触发 507015。#475 和 #476 限制列数、清零 L1 补齐区并修正 GM 到 UB 行步长，上游给出内存检查 7/7 和 200/200。 内存检查通过不能证明此前已经发生数值错误。两条已合入 PR 明示精度和确定性未验证。
+
+对尾长 1、15、16、BT−1 分别检查内存和每行结果，与 CPU 参考比较。
+
+[flash-linear-attention-npu PR #324](https://github.com/flashserve/flash-linear-attention-npu/pull/324) · [flash-linear-attention-npu PR #475](https://github.com/flashserve/flash-linear-attention-npu/pull/475) · [flash-linear-attention-npu PR #476](https://github.com/flashserve/flash-linear-attention-npu/pull/476)
+
+## 留观 · KDA 单尾块递推与多阶段同步争议（2026-12-23）
+
+两个开放 PR 均关联 #325。维护者在后续主线对 T=63 的单尾块与同步边界复测，两个确定性用例各 50 轮通过。 原报告混合多个问题，后续主线未复现，未见单项修复前后隔离对照。
+
+固定原始版本、初态与变长元数据，分别对照尾块的递推恒等式和同步状态。
+
+[flash-linear-attention-npu #325](https://github.com/flashserve/flash-linear-attention-npu/issues/325) · [flash-linear-attention-npu PR #306](https://github.com/flashserve/flash-linear-attention-npu/pull/306) · [flash-linear-attention-npu PR #430](https://github.com/flashserve/flash-linear-attention-npu/pull/430) · [#325 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/325#issuecomment-5757551908)
+
+## 留观 · A5 KDA 短尾块重复运行输出位模式变化（2026-12-23）
+
+Ascend 950PR、CANN 9.2.0、主线 0d30f60e3，T=15、非零随机初态时 attn_out 偶发差异。开放 PR 同时调整 Finalize 事件和 Post-WU 别名处理，报告 A2、A5 各 52/52 通过。 Post-WU 与 #440 的工作区别名问题相关，系数事件未提供单独消融，尚不能单列独立根因。
+
+在 #440 修复后基线上逐项切换 Finalize 事件修正，重复检查零和非零初态。
+
+[flash-linear-attention-npu #349](https://github.com/flashserve/flash-linear-attention-npu/issues/349) · [flash-linear-attention-npu PR #350](https://github.com/flashserve/flash-linear-attention-npu/pull/350)
+
+## 留观 · FwdO 空子块仍构造指针和执行搬运（2026-12-23）
+
+仅余 1 个 token 时第二个 AIV 子块无有效行，修复后提前退出。作者报告 A2、A5 的 200 条 ATK 验证通过。 改动前描述的是卡住或访问异常风险，未给出有效输出行被污染的对照。
+
+在尾长 1 与 2 下比较有效行输出并行做内存检查。
+
+[flash-linear-attention-npu PR #359](https://github.com/flashserve/flash-linear-attention-npu/pull/359)
+
+## 留观 · KKT 重复调用时事件可能重复初始化（2026-12-23）
+
+#360 报告 A5 MMAD 硬事件复用风险。#361 关闭未合，#514、#546 仍开放，其 A5 精度矩阵修改前后都为 600/600。 事件风险存在，现有对照未呈现数值退化。
+
+固定输入反复调用并交替不同形状，分别比对结果和事件检查。
+
+[flash-linear-attention-npu #360](https://github.com/flashserve/flash-linear-attention-npu/issues/360) · [flash-linear-attention-npu PR #361](https://github.com/flashserve/flash-linear-attention-npu/pull/361) · [flash-linear-attention-npu PR #514](https://github.com/flashserve/flash-linear-attention-npu/pull/514) · [flash-linear-attention-npu PR #546](https://github.com/flashserve/flash-linear-attention-npu/pull/546) · [#360 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/360#issuecomment-5748236831)
+
+## 留观 · GDN 变长短尾块仅终态误差明显升高（2026-12-23）
+
+910B3、CANN 8.5.1，复现来自 yjmyl 的 chw 分支 e0fb894。尾长 1 至 15 的 final_state 最大绝对误差约 0.03 至 0.05，o 约为 3.05e−5。 增加子块屏障未改善，报告没有确定根因。未证明上游 #468 就是对此问题的修复。
+
+在原分支与上游同输入扫尾长 1、15、16、17，分别检查 o 和终态，对照 BF16 与 FP32 初态。
+
+[flash-linear-attention-npu #407](https://github.com/flashserve/flash-linear-attention-npu/issues/407)
+
+## 留观 · A5 KDA 短尾与常规路径有 63 条终态未过精度（2026-12-23）
+
+提案记录 200 个用例均执行，137 个通过，跨 key1 和 key2 仍有 63 个 final_state 失败。 解决 launch 卡住或通过确定性检查，均不足以说明已解决终态偏差。报告缺少逐例归因。
+
+保留原 63 个用例并核对修复后结果，分别检查初态、分块更新和终态。
+
+[flash-linear-attention-npu #428](https://github.com/flashserve/flash-linear-attention-npu/issues/428)
+
+## 留观 · 递推 KDA 在 K=128 时调整片上状态缓冲（2026-12-23）
+
+主线和 v26.9.0 补丁涉及 recurrent_kda 工作区和状态输出处理。 未给出调整前后同一输入的数值偏差或现场故障记录。
+
+核对 K=128 下状态输入输出与非连续步长，并检查缓冲区使用。
+
+[flash-linear-attention-npu PR #463](https://github.com/flashserve/flash-linear-attention-npu/pull/463) · [flash-linear-attention-npu PR #484](https://github.com/flashserve/flash-linear-attention-npu/pull/484)
+
+## 留观 · GDN 省略可选 A 时路径选择及多阶段写回风险（2026-12-23）
+
+旧实现将 A 为空视为 Prepare 条件，使自然指数推理进入要求 exp2 和归一化的路径。PR 还改动流水依赖和输出，完整双标杆两模式各 500/500。 多项修复共同验证，未显示旧路由返回了错误数值还是拒绝执行。
+
+固定合法自然指数输入，仅切换可选 A 和 cumsum，比较路径选择、状态及主输出。
+
+[flash-linear-attention-npu PR #518](https://github.com/flashserve/flash-linear-attention-npu/pull/518)
+
+## 留观 · 融合 GDN 私有 tiling 与公开实现可能冲突（2026-12-23）
+
+#542 隔离私有 WU、H、O tiling 与 FwdH 注册，作者明示特定 shape 的访问异常未复现。 不能把结构隔离改动认定为该形状的已证实修复。
+
+固定安装包和加载顺序，核对实际 tiling 类型、形状与输出差异。
+
+[flash-linear-attention-npu PR #542](https://github.com/flashserve/flash-linear-attention-npu/pull/542)
+
+## 留观 · MindSpore 调用 SolveTri 后返回空结果（2026-12-23）
+
+维护者用 910B 上的 BF16、TND、变长样例验证 aclnn 入口可执行，建议核对实际 dtype、块长和元数据。 未证实是内核计算问题，类型转换未生效仅为推测。
+
+在入口记录真实 dtype、shape 和调用状态，检查返回张量与有效块元数据。
+
+[flash-linear-attention-npu #550](https://github.com/flashserve/flash-linear-attention-npu/issues/550) · [#550 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/550#issuecomment-5691658384)
+
+## 留观 · SolveTri 部分用例的确定性报告未能复现（2026-12-23）
+
+A2、A3 原报告称部分用例确定性异常。评论给出 50 轮 accuracy_dc 通过记录。 没有同版本同种子的修复前后差异，不能归于 #554。
+
+固定原失败 ID、输入和设备，逐轮保留输出位模式与形状信息。
+
+[flash-linear-attention-npu #555](https://github.com/flashserve/flash-linear-attention-npu/issues/555) · [#555 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/555#issuecomment-5724557489)
+
+## 留观 · A5 FwdO 的 Stage5 缩放顺序与 Triton 不同（2026-12-23）
+
+旧路径先加后乘，开放 PR 改为各项先乘再加，称已在 T=348 的形状与 GPU 对照。 缺少前后误差、门限及通过结果。问题由管理规则关闭。
+
+冻结两项中间值，比较两种浮点运算顺序的误差及最终输出。
+
+[flash-linear-attention-npu #563](https://github.com/flashserve/flash-linear-attention-npu/issues/563) · [flash-linear-attention-npu PR #564](https://github.com/flashserve/flash-linear-attention-npu/pull/564) · [#563 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/563#issuecomment-7430939444)
+
+## 留观 · KDA 门控暂存区缺少读完后再写的依赖（2026-12-23）
+
+#575 的 racecheck 检出 UB 读后写风险。#700 为标量暂存复用补同步，原告警消失，#776 回移到 v26.9.1。 可证实的是竞争告警，未给出由此导致的有效输出偏差，不能据此确认 #325 的症状。
+
+同时运行竞争检查及重复输入数值对照，逐项核对门控前缀和及尾块。
+
+[flash-linear-attention-npu #575](https://github.com/flashserve/flash-linear-attention-npu/issues/575) · [flash-linear-attention-npu PR #700](https://github.com/flashserve/flash-linear-attention-npu/pull/700) · [flash-linear-attention-npu PR #776](https://github.com/flashserve/flash-linear-attention-npu/pull/776) · [#575 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/575#issuecomment-5776768748)
+
+## 留观 · GDN 前向精度复检原始失败集未完整对齐（2026-12-23）
+
+首次 CT 复检 10 例中 7 例失败。评论指定 #522、#650 的前缀和及测试改动，后续日志仅显示 5 例全部通过。 复测未列出与原失败用例逐一对应的证据，无法断言原 7 例全部修复或归因于单一算法。
+
+按原 10 个用例 ID 和量化输入重跑，分开比较 cumsum、其他中间输出和主输出。
+
+[flash-linear-attention-npu #731](https://github.com/flashserve/flash-linear-attention-npu/issues/731) · [flash-linear-attention-npu PR #522](https://github.com/flashserve/flash-linear-attention-npu/pull/522) · [flash-linear-attention-npu PR #650](https://github.com/flashserve/flash-linear-attention-npu/pull/650) · [#731 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/731#issuecomment-5806330872) · [#731 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/731#issuecomment-5809218499)
+
+## 留观 · A5 KDA 多组精度异常的统计口径不一致（2026-12-23）
+
+报告列出 286 条精度失败和 2150 条超时，但下文仅 h=4、t=1 一组便声称 577 条失败。分组数字与 #872 重合。 分组计数超过该报告精度失败总量。没有逐例记录证明与其他平台的调度、工作区或尾块问题同因。
+
+按设备、布局、头数、序列长度重新导出失败样本，区分超时和数值异常后分别复现。
+
+[flash-linear-attention-npu #875](https://github.com/flashserve/flash-linear-attention-npu/issues/875)
+
+## 留观 · GDN 输出与掩码阶段复用局部缓冲区的竞争待分离（2026-12-23）
+
+A2 V=256 变长 case 1162 在性能优化期间的探针复现 60/60。旧差异中 Muls 在 MTE3_V 等待前，新版本把等待提前，作者记录整组回归通过。 探针所属版本与上游基线的对照不足，且同一 PR 同时改写掩码分片和流水。尚不能确认已发布版本存在相同竞争。
+
+在上游父提交、引入分片的中间提交、仅移动等待点的版本固定种子逐一回放。
+
+[flash-linear-attention-npu PR #941](https://github.com/flashserve/flash-linear-attention-npu/pull/941) · [代码 block_epilogue_gdn_fwdo_output.hpp](https://github.com/flashserve/flash-linear-attention-npu/blob/d8fa4876b3013948dd3ebdeb5f278f699a099f02/fla/ops/ascendc/gdn/chunk_gdn_fwd/chunk_fwd_o/op_kernel/epilogue/block/block_epilogue_gdn_fwdo_output.hpp)
+
+## 留观 · Triton KKT 在不同进程中间歇返回有限错误值（2026-12-23）
+
+Ascend 910C、26.9.1、CANN 9.2.1。报告给出的两组种子各 8/8 次出错，最大绝差分别为 7.73 和 8.51。AscendC 对照在其中一组为 0/1000。较早进程也曾连续通过。 多节点复现支持现象存在，尚无责任代码和单独修复对照。与 AscendC 的 CPU 标杆争议分开处理。
+
+保存相同输入和中间张量，在新进程及同进程多轮复测，按后端独立比对。
+
+[flash-linear-attention-npu #1165](https://github.com/flashserve/flash-linear-attention-npu/issues/1165)
+
+## 留观 · KDA chunk32 单 token 用例重复运行时精度判定不稳定（2026-12-23）
+
+A5 135 条中 134 条通过。第 112 例带初态，T=1，output_0 平均相对误差比例 1.740736，阈值 1.5，复跑三次依次失败、通过、失败。 PR 清理实现格式，作者未将超差归因于该变更。同输入和同环境的原版对照不足。
+
+冻结输入、标杆和种子，保存每轮输出，对照原实现和清理后的实现。
+
+[flash-linear-attention-npu PR #1203](https://github.com/flashserve/flash-linear-attention-npu/pull/1203)
+
+## 留观 · GDN Preload 等待信号的环形队列索引变更待验证（2026-12-23）
+
+两份已合入补丁均把 vec2Done 的下标从循环序号 i 改为基于 runningQ.head 取模的 streamId。标题称发生计算溢出，正文缺少触发输入与修复前后数值。 代码可确认修改了同步目标，但无法从标题推断是算术溢出、非有限值还是其他表现。
+
+构造队头非零和回绕场景，逐流记录等待对象及状态输出，和串行版本对照。
+
+[flash-linear-attention-npu PR #1204](https://github.com/flashserve/flash-linear-attention-npu/pull/1204) · [flash-linear-attention-npu PR #1205](https://github.com/flashserve/flash-linear-attention-npu/pull/1205) · [代码 gdn_fwd_h_kernel_preload.hpp](https://github.com/flashserve/flash-linear-attention-npu/blob/eae49eac38666ee8718f6c6606c4d71521555ac7/fla/ops/ascendc/gdn/chunk_gdn_fwd/chunk_gated_delta_rule_fwd_h/op_kernel/gemm/kernel/gdn_fwd_h_kernel_preload.hpp)
+
+## 留观 · GDN 分块前向终态与中间态超差，调度归因缺乏版本对照（2026-12-23）
+
+A5 35b8c19 的 ATK 失败槽按执行器顺序为 final_state 和 h。跟进称旧 packed 路径仅按序列分核，但 #1435 旧代码外层按 headBegin_ 和 aicNum_ 分头，内层循环序列。新代码展平两维，后续两个版本的 16 条均通过。 旧实现与评论中的根因描述矛盾。原例未展示 packed 元数据，缺少相同输入对旧版的回放。非零缩放与零缩放哨兵问题应分开。
+
+固定执行器、样本和输入，比较 35b8c19 与 00e7284e 的定长和 packed 路径，逐头追踪 h、final_state。
+
+[flash-linear-attention-npu #1207](https://github.com/flashserve/flash-linear-attention-npu/issues/1207) · [flash-linear-attention-npu PR #1435](https://github.com/flashserve/flash-linear-attention-npu/pull/1435) · [#1207 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/1207#issuecomment-7642136431) · [代码 chunk_gated_delta_rule_fwd_32.h](https://github.com/flashserve/flash-linear-attention-npu/blob/a9f103db312b5a4a531228bc606726d0e25d16b3/fla/ops/ascendc/gdn/chunk_gdn_fwd/chunk_gated_delta_rule_fwd/op_kernel/internal/arch35/chunk_gated_delta_rule_fwd_chunk32/chunk_gated_delta_rule_fwd_32.h)
+
+## 留观 · GDN Preload 的双重衰减描述缺少旧版本实现佐证（2026-12-23）
+
+两个合入补丁的旧版更新路径均只看到一次 Muls。新代码的两处调用分属互斥的 FP32 递推分支。作者称双重衰减对应 140 条失败，又单独说明尾块广播范围问题对应 2 条失败。 不能确认所谓双重衰减存在于修复前的上游版本，可能来自开发中间态。广播分段和 FP32 递推属于不同变更，整组 5600 例通过不能拆分为各项独立证据。
+
+保留旧版本、开发中间提交和最终提交，在固定门控下核对每步衰减次数，并独立开关尾块广播分段。
+
+[flash-linear-attention-npu PR #1413](https://github.com/flashserve/flash-linear-attention-npu/pull/1413) · [flash-linear-attention-npu PR #1414](https://github.com/flashserve/flash-linear-attention-npu/pull/1414) · [代码 block_epilogue_gdn_fwdh_update_preload.hpp](https://github.com/flashserve/flash-linear-attention-npu/blob/0d1a919a0e0b49c588ecb8aa58002343cef97a59/fla/ops/ascendc/gdn/chunk_gdn_fwd/chunk_gated_delta_rule_fwd_h/op_kernel/epilogue/block/block_epilogue_gdn_fwdh_update_preload.hpp) · [代码 block_epilogue_gdn_fwdh_update_preload.hpp](https://github.com/flashserve/flash-linear-attention-npu/blob/ad1e2a9ab22ba9e6bb13dd5560ae871190a77002/fla/ops/ascendc/gdn/chunk_gdn_fwd/chunk_gated_delta_rule_fwd_h/op_kernel/epilogue/block/block_epilogue_gdn_fwdh_update_preload.hpp)
+
+## 留观 · Kimi Linear 实际预填输入的逐 token 输出偏差仍待定位（2026-12-23）
+
+Ascend950DT、vllm-ascend v0.32.0rc1 的 T=17 输入，报告称 chunk_kda 终态最大差约 0.00105，而逐 token 输出最大差约 0.074。维护者只核实 26.9.1 的 recurrent_kda 单段上限为 8，v26.11.0 重跑该递推路径正常。 两个入口的支持范围和输出问题不同。递推入口超规格可解释其自身失败，不能据此判断分块前向偏差已解决。
+
+在各版本支持的输入范围内分开回放两条路径，分别比对逐 token 输出、终态及块内外贡献。
+
+[flash-linear-attention-npu #1419](https://github.com/flashserve/flash-linear-attention-npu/issues/1419) · [#1419 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/1419#issuecomment-7272842843)
+
+## 留观 · KDA C64 的 K128 BF16 路径调整缺少单项故障对照（2026-12-23）
+
+PR 同时扩展尺寸、输入 dtype、空序列及 BF16 数值路径，报告给出集成候选的精度与性能验证，关闭未合入。 缺少可独立复核的旧版失败样本与单一变更对应关系。
+
+固定 K128 和原输入，逐项切换 gate 与中间状态精度，保留第一次差异的位置。
+
+[flash-linear-attention-npu PR #1496](https://github.com/flashserve/flash-linear-attention-npu/pull/1496)
+
+## 留观 · KDA C64 集成修复中的前向门控变化缺少独立故障对照（2026-12-23）
+
+集成 PR 以补偿公式保留 softplus 负尾，另含状态导出、梯度和校验变更。作者注明测试取自集成候选，另有反向 dg 超差随参考侧 WY 写回改变。 缺少前向旧版、仅替换尾部公式后的同输入输出对照。反向参考差异无法证明前向内核出错。
+
+独立固定负尾输入和 gate 放大倍率，分别记录激活值、状态与输出，再对照高精度参考。
+
+[flash-linear-attention-npu PR #1599](https://github.com/flashserve/flash-linear-attention-npu/pull/1599)
+
+## 留观 · KDA KV64 的 BF16 输出在门控输入适配前已超差（2026-12-23）
+
+T=65、H=3、seed 101 时，KV64 的 20 条 BF16 样本误差比为 0.005005 至 0.005090，均超过 0.005。原基线手工转换输入也得到相同结果。 FP16 门控输入适配无法解释基线偏差。尚不能确认和非方形规格或其他门控舍入同因。
+
+固定输入与初态分开比较 KV64、KV128 的首个误差位置和独立递推参考。
+
+[flash-linear-attention-npu PR #1630](https://github.com/flashserve/flash-linear-attention-npu/pull/1630)
+
+## 留观 · KDA BF16 非方形前向超差仍需区分参考误差与实现问题（2026-12-23）
+
+64×32、seed 101、H=3、T=65 的 SAVE 和重算路径均报告误差比 0.0050066，稍高于 0.005。独立补零到 64×64 后再裁剪的基线与该结果逐位一致。 现有证据不能归因为新增规格处理。#1634 明确历史差异尚待对当前包复测。
+
+保留阈值和种子，比较原生、补零裁剪、独立高精度递推三组结果。
+
+[flash-linear-attention-npu PR #1632](https://github.com/flashserve/flash-linear-attention-npu/pull/1632) · [flash-linear-attention-npu PR #1634](https://github.com/flashserve/flash-linear-attention-npu/pull/1634)
+
+## 留观 · 显式传入负一的卷积缓存更新异常缺少可复现输入（2026-12-23）
+
+CANN 9.3.0、main 报告 causal_conv1d_update 传 null_block_id=-1 时异常。关联开放 PR 只描述调整适配层，对应报告未给出状态索引或误差。 与 #1036 中 None 被错误转为 0 的证据不同。直接传入负值时究竟哪些行发生异常仍未确认。
+
+分别用省略参数、None、-1、0 及混合状态索引，保存更新前后逐行值并核对实参。
+
+[flash-linear-attention-npu #1666](https://github.com/flashserve/flash-linear-attention-npu/issues/1666) · [flash-linear-attention-npu PR #1664](https://github.com/flashserve/flash-linear-attention-npu/pull/1664)
+
+## 留观 · AscendC KKT 严格下三角比对集中失败（2026-12-23）
+
+Ascend 950、26.9.1 的 ATK 共 55 例，3 条执行失败，52 条完成但均未通过比较，匹配率约 0.51 至 0.57。维护者回复迁移计划，未给出根因。 高占比零元素会影响全矩阵统计。其他版本测试代码存在 beta 广播方向争议，尚未核实本次执行器版本及其参考实现。
+
+核对真实形状而非占位字段，用独立标量公式按行施加 beta，分别比较下三角非零区及其余零区。
+
+[flash-linear-attention-npu #1693](https://github.com/flashserve/flash-linear-attention-npu/issues/1693) · [#1693 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/1693#issuecomment-7829001455)
+
+## 留观 · A2 ChunkFwdH 矩阵流水复用 L0C 的写序风险（2026-12-23）
+
+#1726 在 C2 到下一轮 C1 之间补矩阵流水屏障。修复方报告 30 条 mssanitizer 测试通过，#1729 为 v26.12.0 回合提案。 跨核信号和矩阵流水的排序范围不同。旧版竞争告警未附带实际数值偏差。
+
+沿相同几何重复执行，逐块比较状态并对照有无矩阵流水屏障的结果。
+
+[flash-linear-attention-npu PR #1726](https://github.com/flashserve/flash-linear-attention-npu/pull/1726) · [flash-linear-attention-npu PR #1729](https://github.com/flashserve/flash-linear-attention-npu/pull/1729) · [代码 chunk_fwd_h_utils.h](https://github.com/flashserve/flash-linear-attention-npu/blob/1fbd299ef1ddcc54b552fc94bacdf63c76a3c0fd/fla/ops/ascendc/gdn/chunk_gdn_fwd/chunk_fwd_h/op_kernel/arch22/chunk_fwd_h_utils.h)
+
+## 留观 · A6 卷积原地更新跨窗口时可能重读上一窗口输出（2026-12-23）
+
+#1737 指出显式 out=x 后若从全局内存重取历史行，第一窗口的输出可能被当成第二窗口的输入。#1697 跟进显示默认原地变更已移除，报告 24 条 update 与 4 条 ESL 跨窗回归通过。 尚缺修复前上游版本在显式别名条件下的逐项错误对照。报告另列 varlen-qsl 在两版完全相同的偏差，不能归于本问题。
+
+在相同输入下比较 out=x 与独立输出缓冲，逐窗核对原始历史行、输出和 conv_state。
+
+[flash-linear-attention-npu #1737](https://github.com/flashserve/flash-linear-attention-npu/issues/1737) · [flash-linear-attention-npu PR #1697](https://github.com/flashserve/flash-linear-attention-npu/pull/1697) · [#1697 讨论](https://github.com/flashserve/flash-linear-attention-npu/pull/1697#issuecomment-7859858804)
+
+## 不收录 · 传统光栅化深度离散化导致近邻面排序丢失（2026-12-23）
+
+两份报告描述 arch22 先对深度乘 262144 再截断，小于量化步长的差值可能被当作平局。!2195 已合入，另两份提案关闭。 几何绘制的面排序误差。现有材料没有把这一输入条件与大模型推理结果关联，不能只凭仓库支持混元 3D 纳入主库。
+
+需要实际模型的可追踪调用和输出影响证据。
+
+[ops-cv #1109](https://gitcode.com/cann/ops-cv/issues/1109) · [ops-cv #2132](https://gitcode.com/cann/ops-cv/issues/2132) · [ops-cv !1857](https://gitcode.com/cann/ops-cv/merge_requests/1857) · [ops-cv !2195](https://gitcode.com/cann/ops-cv/merge_requests/2195) · [ops-cv !3012](https://gitcode.com/cann/ops-cv/merge_requests/3012)
+
+## 不收录 · 确定性选项咨询、性能采样和批比较能力需求（2026-12-23）
+
+#18 后续指出已有命令行设置方式，#429 讨论性能重复次数，#462 要求增强用例表达和批比较。 这些记录本身不证明精度误判。
+
+以实际运行记录为依据评估相关缺陷。
+
+[ops-test-kit #18](https://gitcode.com/cann/ops-test-kit/issues/18) · [ops-test-kit #429](https://gitcode.com/cann/ops-test-kit/issues/429) · [ops-test-kit #462](https://gitcode.com/cann/ops-test-kit/issues/462)
+
+## 不收录 · 报告展示、校验退出方式和空目录回退缺少精度错判证据（2026-12-23）
+
+#39 是指标显示约定，#315 由校验表报告无效，#491 允许空目录时重新生成，#502 对比的日志与 CSV 算子名不同。 各项无法证明数值比较出错。
+
+核对同一用例、同一执行通路的实际输出和判据。
+
+[ops-test-kit #39](https://gitcode.com/cann/ops-test-kit/issues/39) · [ops-test-kit #315](https://gitcode.com/cann/ops-test-kit/issues/315) · [ops-test-kit #491](https://gitcode.com/cann/ops-test-kit/issues/491) · [ops-test-kit #502](https://gitcode.com/cann/ops-test-kit/issues/502)
+
+## 不收录 · 静态审查提出的潜在异常仍缺复现路径（2026-12-23）
+
+#53、#56 的回复要求补充日志或具体用例，#55 描述测试管理代码问题。 尚不足以证明目标算子的测试结论失真。
+
+需要正式用例、输入及被错误判定的输出。
+
+[ops-test-kit #53](https://gitcode.com/cann/ops-test-kit/issues/53) · [ops-test-kit #55](https://gitcode.com/cann/ops-test-kit/issues/55) · [ops-test-kit #56](https://gitcode.com/cann/ops-test-kit/issues/56)
+
+## 不收录 · 同元素数的不同 shape 通过数值比较属于约定（2026-12-23）
+
+#233、#439 维护者说明数值层比较元素数和数值，shape 校验由上游契约承担。 单独调用展平比较器不能证明真实执行漏检。输出数目不一致另行核查。
+
+需在正式入口复现错误形状绕过契约，或单列 shape 断言。
+
+[ops-test-kit #95](https://gitcode.com/cann/ops-test-kit/issues/95) · [ops-test-kit #233](https://gitcode.com/cann/ops-test-kit/issues/233) · [ops-test-kit #439](https://gitcode.com/cann/ops-test-kit/issues/439) · [ops-test-kit !112](https://gitcode.com/cann/ops-test-kit/merge_requests/112) · [ops-test-kit !321](https://gitcode.com/cann/ops-test-kit/merge_requests/321)
+
+## 不收录 · 声明、支持范围或复现材料不足（2026-12-23）
+
+#180 报告者认同需调整自定义 golden，#420 信息不足，#483 尚缺独立判据证据。#580 的复数判据缺标准，#630 的 TF 未支持 complex32。 不能据此推定正式路径存在数值错误。
+
+补齐受支持的 dtype、精度标准、同一版本的原始比对记录。
+
+[ops-test-kit #180](https://gitcode.com/cann/ops-test-kit/issues/180) · [ops-test-kit #420](https://gitcode.com/cann/ops-test-kit/issues/420) · [ops-test-kit #483](https://gitcode.com/cann/ops-test-kit/issues/483) · [ops-test-kit #580](https://gitcode.com/cann/ops-test-kit/issues/580) · [ops-test-kit #630](https://gitcode.com/cann/ops-test-kit/issues/630)
+
+## 不收录 · 整数和布尔输出绕过正式路由直测浮点判据（2026-12-23）
+
+#246 和 #338 维护者复核确认，整数或布尔输出被强制路由到 binary_equal。 直接调用 stat_rel_err 或 isclose 的极值反例未进入正式执行路径。
+
+保留 CLI、Spec 与默认路由的断言，实际路由变化时再评估。
+
+[ops-test-kit #246](https://gitcode.com/cann/ops-test-kit/issues/246) · [ops-test-kit #338](https://gitcode.com/cann/ops-test-kit/issues/338) · [ops-test-kit !330](https://gitcode.com/cann/ops-test-kit/merge_requests/330) · [ops-test-kit !425](https://gitcode.com/cann/ops-test-kit/merge_requests/425)
+
+## 不收录 · 独立调用批一致性脚本时空结果和零字节样本可通过（2026-12-23）
+
+#314、#365 维护者复现，但确认正式流水线只会对含有效行和输出字节的结果运行第二阶段。 脱离实际调用约束的合成样例暂不作为已发生漏检。
+
+若独立使用脚本，额外断言非空记录和有效输出。
+
+[ops-test-kit #314](https://gitcode.com/cann/ops-test-kit/issues/314) · [ops-test-kit #365](https://gitcode.com/cann/ops-test-kit/issues/365) · [ops-test-kit !403](https://gitcode.com/cann/ops-test-kit/merge_requests/403) · [ops-test-kit !457](https://gitcode.com/cann/ops-test-kit/merge_requests/457)
+
+## 不收录 · 双侧同位 NaN 允许不同载荷（2026-12-23）
+
+#323 的维护者确认 binary 目前有意豁免同位 NaN 的载荷差异。 只改变载荷不能证明数值语义错误。
+
+需要逐位一致性时另行核验载荷，复数另一分量仍须单独比较。
+
+[ops-test-kit #323](https://gitcode.com/cann/ops-test-kit/issues/323) · [ops-test-kit !411](https://gitcode.com/cann/ops-test-kit/merge_requests/411)
+
+## 不收录 · 空 worker 或不合规 TensorList 直接调用反例缺正式入口（2026-12-23）
+
+#343、#328、#471 维护者分别说明正常出口有回执、入口会查长度、实际槽位不会由空变为有值。 直接调用内部工具暴露的防御性空缺未证实在真实链路可达。
+
+先提供正式用例和实际入口调用栈。
+
+[ops-test-kit #343](https://gitcode.com/cann/ops-test-kit/issues/343) · [ops-test-kit #328](https://gitcode.com/cann/ops-test-kit/issues/328) · [ops-test-kit #471](https://gitcode.com/cann/ops-test-kit/issues/471) · [ops-test-kit !432](https://gitcode.com/cann/ops-test-kit/merge_requests/432) · [ops-test-kit !412](https://gitcode.com/cann/ops-test-kit/merge_requests/412) · [ops-test-kit !544](https://gitcode.com/cann/ops-test-kit/merge_requests/544)
+
+## 不收录 · MatMulV3 的性能示例缺数值参考（2026-12-23）
+
+#437 明确已有用例为仅测性能，诉求是增加数值 Golden。 没有将未比较报告为通过的证据。
+
+按新增测试覆盖需求处理。
+
+[ops-test-kit #437](https://gitcode.com/cann/ops-test-kit/issues/437)
+
+## 不收录 · 随机抽取用例未承诺受输入生成种子控制（2026-12-23）
+
+#442 维护者说明 --seed 约束备数，--tc 的抽样独立。 选择集合不同与同一条备数不可复现是两种问题。
+
+用固定 ID 对照输入一致性。
+
+[ops-test-kit #442](https://gitcode.com/cann/ops-test-kit/issues/442) · [ops-test-kit !527](https://gitcode.com/cann/ops-test-kit/merge_requests/527)
+
+## 不收录 · 越界整数固定值在 NumPy 1.x 回绕（2026-12-23）
+
+#517 中 int8 固定 300 变成 44，维护者说明固定值本身与类型冲突，NumPy 2.x 已显式报错。 错误用例声明无法作为合法输入的验证结论。
+
+生成前校验固定整数是否属于目标 dtype。
+
+[ops-test-kit #517](https://gitcode.com/cann/ops-test-kit/issues/517) · [ops-test-kit !605](https://gitcode.com/cann/ops-test-kit/merge_requests/605)
+
+## 不收录 · 未支持的格式别名、假设分支和缺省属性需求（2026-12-23）
+
+#560 按约定需用 FRACTAL_NZ 全名，#599 没有实际触发用例，#651 建议新增显式属性透传开关。 缺乏既有支持契约下的错误结论。
+
+先用合法格式和显式属性核对正式入口。
+
+[ops-test-kit #560](https://gitcode.com/cann/ops-test-kit/issues/560) · [ops-test-kit #599](https://gitcode.com/cann/ops-test-kit/issues/599) · [ops-test-kit #651](https://gitcode.com/cann/ops-test-kit/issues/651) · [ops-test-kit !663](https://gitcode.com/cann/ops-test-kit/merge_requests/663) · [ops-test-kit !772](https://gitcode.com/cann/ops-test-kit/merge_requests/772)
+
+## 不收录 · 辅助输出按设计省略参考，原报告撤回（2026-12-23）
+
+#569 作者复核 RandomUniformIntV2 的 offset 为可豁免辅助输出，主动撤回。#570 为重复，!675 未合并。 此复现不能证明正常数值槽漏检。
+
+与 #597 的强制数值输出区分，按 TestSpec 确认槽位用途。
+
+[ops-test-kit #569](https://gitcode.com/cann/ops-test-kit/issues/569) · [ops-test-kit #570](https://gitcode.com/cann/ops-test-kit/issues/570) · [ops-test-kit !675](https://gitcode.com/cann/ops-test-kit/merge_requests/675)
+
+## 不收录 · 未自动将确定性等级传给参考插件属于契约范围（2026-12-23）
+
+#577 维护者说明 --dl 目前只设置执行侧，参考插件可用显式 attributes 传值。 自动透传是功能建议，尚无实际错判。
+
+对依赖等级的插件显式声明对应参数。
+
+[ops-test-kit #577](https://gitcode.com/cann/ops-test-kit/issues/577)
+
+## 不收录 · requant 低精度减法把略大于 1 的差值舍入到 1（2026-12-23）
+
+#684 与 !814 给出边界两侧浮点数导致超差漏报的复现和修正方案。 维护者复现后说明普通浮点显式指定 requant 不属于当前支持场景，已关闭。
+
+穷举差值等于 1 和刚刚大于 1 的双向样例，与加宽参考对照。
+
+[ops-test-kit #684](https://gitcode.com/cann/ops-test-kit/issues/684) · [ops-test-kit !814](https://gitcode.com/cann/ops-test-kit/merge_requests/814)
+
+## 不收录 · CausalConv1D 修正 head_num 参数透传（2026-12-23）
+
+两个分支的接口与用例同步调整 head_num 传递方式。 缺少旧版在合法调用下的输出错误对照。
+
+检查头数实参和设备端收到的属性是否一致。
+
+[flash-linear-attention-npu PR #108](https://github.com/flashserve/flash-linear-attention-npu/pull/108) · [flash-linear-attention-npu PR #110](https://github.com/flashserve/flash-linear-attention-npu/pull/110)
+
+## 不收录 · KDA 尾块计算性能优化（2026-12-23）
+
+PR 针对随机变长尾块减少标量回退与 AIC 等待。 没有独立错算证据。
+
+仅在同输入输出不等价时重审。
+
+[flash-linear-attention-npu PR #152](https://github.com/flashserve/flash-linear-attention-npu/pull/152)
+
+## 不收录 · KDA 前向补充导出项（2026-12-23）
+
+增加 g 及初态预留输出以对齐 API。 接口扩展未给出错误计算样本。
+
+核对输出项顺序、形状和数值。
+
+[flash-linear-attention-npu PR #157](https://github.com/flashserve/flash-linear-attention-npu/pull/157)
+
+## 不收录 · KDA 安全门控分支改为模板分派（2026-12-23）
+
+按 dtype 和 safe_gate 分派，删除对 tiling key 的依赖。 本项记录的是执行方式调整，未证明独立的错误累加。
+
+对照两种门控开关下相同输入的累加结果。
+
+[flash-linear-attention-npu PR #178](https://github.com/flashserve/flash-linear-attention-npu/pull/178)
+
+## 不收录 · 补充 KDA FP16 中间输出路径（2026-12-23）
+
+PR 目标是未传初态且请求中间结果时接入 fwd_h，已关闭未合并。 说明对应能力补充，缺少合法执行后的错误值。
+
+检查中间结果可用性及与参考的逐项差异。
+
+[flash-linear-attention-npu PR #181](https://github.com/flashserve/flash-linear-attention-npu/pull/181)
+
+## 不收录 · GDN 示例切换到 AscendC 的局部前缀和（2026-12-23）
+
+PR 调整示例和前缀和路径，未给出旧版错误数据或明确失败用例。 实现切换本身不能证明历史数值错误。
+
+在相同分块和变长边界下比较各实现。
+
+[flash-linear-attention-npu PR #216](https://github.com/flashserve/flash-linear-attention-npu/pull/216)
+
+## 不收录 · A3 算子验证进程异常退出（2026-12-23）
+
+A3 与 CANN 9.0.0 的日志显示 std::bad_alloc 后终止。 没有产出可比较的数值。
+
+复测安装版本、内存及进程状态后另作数值验证。
+
+[flash-linear-attention-npu #234](https://github.com/flashserve/flash-linear-attention-npu/issues/234) · [#234 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/234#issuecomment-5056276371) · [#234 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/234#issuecomment-5568532206)
+
+## 不收录 · GDN 输出阶段的矩阵乘优化（2026-12-23）
+
+描述 L0C 到 UB、RegBase 和复用 Q 的优化。 未见具体数值故障或错误结果。
+
+回归核对输出矩阵和性能即可。
+
+[flash-linear-attention-npu PR #240](https://github.com/flashserve/flash-linear-attention-npu/pull/240)
+
+## 不收录 · 异步 ctypes 调用未及时释放工作区（2026-12-23）
+
+连续调用长期持有 aclnn 工作区，#259 修复释放时机。 属于资源生命周期问题，未证实错误结果。
+
+同步完成后记录长循环的工作区占用。
+
+[flash-linear-attention-npu #258](https://github.com/flashserve/flash-linear-attention-npu/issues/258) · [flash-linear-attention-npu PR #259](https://github.com/flashserve/flash-linear-attention-npu/pull/259) · [#258 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/258#issuecomment-5141899916)
+
+## 不收录 · A5 KDA 多块执行超时（2026-12-23）
+
+#337 报告多块执行可能超时，#338 合入同步修复。 日志证据指向执行中断，未见输出错误。
+
+分开检查同步超时和已完成调用的正确性。
+
+[flash-linear-attention-npu #337](https://github.com/flashserve/flash-linear-attention-npu/issues/337) · [flash-linear-attention-npu PR #338](https://github.com/flashserve/flash-linear-attention-npu/pull/338)
+
+## 不收录 · 独立 FwdH 的模板与测试交付（2026-12-23）
+
+对 V 维做编译期分派并补充 ATK 资产。 缺少错算记录。
+
+确认各有效 V 分支的结果通过回归。
+
+[flash-linear-attention-npu PR #422](https://github.com/flashserve/flash-linear-attention-npu/pull/422)
+
+## 不收录 · GDN 前向未透传可选分块状态输出（2026-12-23）
+
+Torch ctypes 原先总向 hOutOptional 传空，#495 补路径选择和请求分块状态的参数。 接口缺项，未给出已返回的 o 或 h 错算。
+
+分别启用和关闭可选 h，检查返回项和状态布局。
+
+[flash-linear-attention-npu PR #495](https://github.com/flashserve/flash-linear-attention-npu/pull/495) · [flash-linear-attention-npu #521](https://github.com/flashserve/flash-linear-attention-npu/issues/521)
+
+## 不收录 · RecomputeWUFwd 对非法输入返回不同错误码（2026-12-23）
+
+调用方构造空必选输入和不支持的形状，实际与期望的两类错误码相反。 属于非法参数反馈，未涉及有效输入的计算结果。
+
+分别断言空指针和类型、形状错误码。
+
+[flash-linear-attention-npu #515](https://github.com/flashserve/flash-linear-attention-npu/issues/515)
+
+## 不收录 · A5 GDN 拼接路径扩展指数与归一化开关（2026-12-23）
+
+#540 支持 use_exp2=False 和关闭 QK L2Norm，并引入 #522 的调整。 主要是支持范围扩展，没有证据表明原已支持配置返回错误结果。
+
+核对各开关组合与独立阶段的输出和布局。
+
+[flash-linear-attention-npu #539](https://github.com/flashserve/flash-linear-attention-npu/issues/539) · [flash-linear-attention-npu PR #540](https://github.com/flashserve/flash-linear-attention-npu/pull/540)
+
+## 不收录 · KDA 的 K/V 支持范围曾与文档不符（2026-12-23）
+
+报告指出文档写多个 16 倍数档位，实际调用范围更窄，随后维护者说明已更新。 版本间的参数范围不同，未给出合法成功调用后的数值错误。
+
+按版本对齐公开范围、host 校验和实际支持档位。
+
+[flash-linear-attention-npu #578](https://github.com/flashserve/flash-linear-attention-npu/issues/578) · [#578 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/578#issuecomment-5751937386)
+
+## 不收录 · GDN 混合精度输入与六项输出接口不一致（2026-12-23）
+
+原先拒绝部分混合 dtype 或关键字，调用方仍按四项解包。修正后 A5 自动与显式升精度的 48 组等价性测试通过。 已知现象是参数和解包异常，未证实有效输出存在误差。
+
+分别检查六项返回值与自动、显式升精度的一致性。
+
+[flash-linear-attention-npu #581](https://github.com/flashserve/flash-linear-attention-npu/issues/581) · [flash-linear-attention-npu PR #582](https://github.com/flashserve/flash-linear-attention-npu/pull/582)
+
+## 不收录 · SolveTri 包装层移除布局防护（2026-12-23）
+
+两条 PR 称底层已由 #481 修复，此次仅移除 Python 调用限制。 没有独立的求解故障。#554 的实证限于 A3 NTD，不以这两个标题扩大到其他布局。
+
+对照各版本可达布局与实际 kernel 分派。
+
+[flash-linear-attention-npu PR #748](https://github.com/flashserve/flash-linear-attention-npu/pull/748) · [flash-linear-attention-npu PR #749](https://github.com/flashserve/flash-linear-attention-npu/pull/749)
+
+## 不收录 · KDA 性能优化方向协调（2026-12-23）
+
+公开议题用于优化排期和避免重复开发。 没有实际错算报告。
+
+若出现可复现偏差另行跟踪。
+
+[flash-linear-attention-npu #768](https://github.com/flashserve/flash-linear-attention-npu/issues/768) · [#768 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/768#issuecomment-5905951652)
+
+## 不收录 · GDN 融合前向的 BF16 门控组合在准备阶段报错（2026-12-23）
+
+报告在 v26.9.1 的 910B 和 910_93 上，g 与 beta 同为 BF16 时，工作区查询抛出 169112。 调用显式失败，未返回错误数值。
+
+把 dtype 支持矩阵和接口可执行性单独回归。
+
+[flash-linear-attention-npu PR #887](https://github.com/flashserve/flash-linear-attention-npu/pull/887)
+
+## 不收录 · GDN 跨核前缀表在异步变长执行中触发设备异常（2026-12-23）
+
+#936 为长变长序列下的 507015 异常，关联补丁移除跨核标量前缀表。#1604 在 v26.10.0 的复用路径再次报告异步设备异常并引用 #936。 主要证据是设备执行中止。未取得执行成功却数值错误的独立对照。
+
+按分支检查游标化改动是否覆盖复用内核，对成功运行另作数值回放。
+
+[flash-linear-attention-npu #936](https://github.com/flashserve/flash-linear-attention-npu/issues/936) · [flash-linear-attention-npu PR #1144](https://github.com/flashserve/flash-linear-attention-npu/pull/1144) · [flash-linear-attention-npu PR #1184](https://github.com/flashserve/flash-linear-attention-npu/pull/1184) · [flash-linear-attention-npu PR #1185](https://github.com/flashserve/flash-linear-attention-npu/pull/1185) · [flash-linear-attention-npu #1604](https://github.com/flashserve/flash-linear-attention-npu/issues/1604)
+
+## 不收录 · A5 Merge 的搬运竞争引发明确设备报错（2026-12-23）
+
+PR 记录 tiling 大小调整及 M1 到 Fixpipe 之间增加等待，原报告为 AIC 271、507015 和内存检测告警。 可核实的影响是显式异常，未提供静默错误结果。
+
+区分运行错误、内存告警和精度对比，逐项验收。
+
+[flash-linear-attention-npu PR #937](https://github.com/flashserve/flash-linear-attention-npu/pull/937)
+
+## 不收录 · 张量被直接用作条件导致入口异常（2026-12-23）
+
+Python 包装层在生成分块索引前直接判断多元素 Tensor 的布尔值，报错发生在进入 C++ 或设备代码之前。#1154 修正元数据处理。 显式调用错误，没有错误结果被下游消费的证据。
+
+分别测试列表、Tensor、缺省索引与预计算索引。
+
+[flash-linear-attention-npu #942](https://github.com/flashserve/flash-linear-attention-npu/issues/942) · [flash-linear-attention-npu PR #1154](https://github.com/flashserve/flash-linear-attention-npu/pull/1154)
+
+## 不收录 · GDN 前缀表回合未独立给出错误输出（2026-12-23）
+
+PR 标题为移除 varlen 跨核标量前缀表，正文未补齐独立复现信息，关闭未合入。 没有可单独归因的数值失败证据。
+
+结合实际合入分支和最小失败输入核对。
+
+[flash-linear-attention-npu PR #947](https://github.com/flashserve/flash-linear-attention-npu/pull/947)
+
+## 不收录 · GDN 尾段的空子块仍发起零计数搬运（2026-12-23）
+
+变长末段长度模 64 为 1 时，204 例中 6 条出现内存检查告警，对应空子块。补丁为 vnew 阶段的四处搬运加守卫。 检测记录没有给出有效输出发生偏差的例子。
+
+在长度 64、65、66 时分别检查空子块搬运和有效行输出。
+
+[flash-linear-attention-npu PR #1087](https://github.com/flashserve/flash-linear-attention-npu/pull/1087)
+
+## 不收录 · KDA 因果评分的统一要求源自同一缺陷（2026-12-23）
+
+问题正文引用 #1051 与 #1052，要求固定前缀后改变未来 gate 时，前缀的因果评分和输出保持不变。 该需求把已有问题推广到更多入口，未独立确认其他实现出现同类错误。
+
+在每个入口固定前缀并扰动后缀，独立检查前缀评分。
+
+[flash-linear-attention-npu #1161](https://github.com/flashserve/flash-linear-attention-npu/issues/1161)
+
+## 不收录 · KDA 分块精度套件合并本身未修改数值实现（2026-12-23）
+
+PR 把 chunk32 与 chunk64 的 ATK 用例移到父套件。多任务超时问题另列 #1329。 本次变更范围为测试迁移，缺少可确认的错误输出。
+
+逐项比对迁移前后形状、容差及输出槽。
+
+[flash-linear-attention-npu PR #1209](https://github.com/flashserve/flash-linear-attention-npu/pull/1209)
+
+## 不收录 · GDN 尾窗归一化会读到未填满的临时向量（2026-12-23）
+
+补丁在 Q/K 归一化前初始化全部 8 个 FP32 槽。修复方报告 513 条矩阵、96 条 TilingKey 和 10 条尾窗用例通过。 未写槽位被整向量读取，尚无证据表明这些槽位改变了有效 token 的结果。
+
+用非整窗长度和不同填充值回放，单独核对有效槽。
+
+[flash-linear-attention-npu PR #1211](https://github.com/flashserve/flash-linear-attention-npu/pull/1211) · [代码 recurrent_gated_delta_rule.h](https://github.com/flashserve/flash-linear-attention-npu/blob/dd54e688e4d0a371822f7219656827984910fb43/fla/ops/ascendc/gdn/recurrent_gdn/recurrent_gated_delta_rule/op_kernel/arch22/recurrent_gated_delta_rule.h)
+
+## 不收录 · 前处理内核的调试分支属于静态审查风险（2026-12-23）
+
+代码规范审查提出调试逻辑若误启用可能改写输出或工作区，另有错误信息不充分的反馈。 未证实默认运行路径启用了调试逻辑，也无明确对照表明计算结果受到影响。
+
+在发布构建中核查调试开关和输出对照。
+
+[flash-linear-attention-npu #1240](https://github.com/flashserve/flash-linear-attention-npu/issues/1240)
+
+## 不收录 · 分块累加的静态审查未给出数值异常（2026-12-23）
+
+审查跟踪错误提示、工程结构、接口文档一致性等问题。维护者说明该入口计划移除。 没有标杆算错或有效输入出现错误数值的复现证据。
+
+分别维护接口约束、负例断言和精度回归。
+
+[flash-linear-attention-npu #1254](https://github.com/flashserve/flash-linear-attention-npu/issues/1254)
+
+## 不收录 · KDA 分块融合入口补充一种变长布局（2026-12-23）
+
+需求提出为 B=1 的 BNSD 布局增加变长输入支持，并列出后续验收要求。 属于规格扩展，未给出原有支持范围内的错误结果。
+
+按布局覆盖首尾空段和不同头数，验证接口支持范围。
+
+[flash-linear-attention-npu #1275](https://github.com/flashserve/flash-linear-attention-npu/issues/1275)
+
+## 不收录 · A2 短首块提前舍入初态与已有递推机制重合（2026-12-23）
+
+开放补丁指向 arch22 chunk_fwd_h_utils.h，FP32 初态在首块不足 64 个 token 时经 BF16 的 h 读回。修复提议直接加载初态，报告短段通过。 与 #1307 已归纳的同一路径首块读值、后续块状态传递重叠。没有独立新增机制。
+
+用单 token 和多块样本分开检查初态读取及跨块携带精度。
+
+[flash-linear-attention-npu PR #1276](https://github.com/flashserve/flash-linear-attention-npu/pull/1276) · [代码 chunk_fwd_h_utils.h](https://github.com/flashserve/flash-linear-attention-npu/blob/fb277cea0c1266d502bb9f95c191e8f51a35425b/fla/ops/ascendc/gdn/chunk_gdn_fwd/chunk_fwd_h/op_kernel/arch22/chunk_fwd_h_utils.h)
+
+## 不收录 · KDA 阶段算子按物理形状拒绝合法逻辑视图（2026-12-23）
+
+相同 BNSD 逻辑视图因底层 storage 描述不同，在工作区查询阶段出现不同的接口判定。 执行尚未到达计算内核，未证实成功返回错误值。
+
+保留相同逻辑张量、不同物理形状的输入对照。
+
+[flash-linear-attention-npu #1308](https://github.com/flashserve/flash-linear-attention-npu/issues/1308)
+
+## 不收录 · GDN chunk32 长序列 L1 写后写告警经确认为工具问题（2026-12-23）
+
+报告明确记录 T≥8192 时出现的 L1 WAW 告警，未观察到数值错误。关闭评论确认是工具问题。 已有具体工具误报案例，此处没有给出新的误判机制或修复前后数值差异。
+
+用同一二进制比较检测器版本，独立保存输出。
+
+[flash-linear-attention-npu #1320](https://github.com/flashserve/flash-linear-attention-npu/issues/1320) · [#1320 讨论](https://github.com/flashserve/flash-linear-attention-npu/issues/1320#issuecomment-7612650430)
+
+## 不收录 · KDA 非连续输入适配方案仍在评审（2026-12-23）
+
+草稿提出支持尾轴非连续的 QKV 输入，说明基线落后且需在当前主线重测。 未证实原有合法输入存在静默数值错误。
+
+统一基线后用相同逻辑内容的连续张量和视图互为对照。
+
+[flash-linear-attention-npu PR #1348](https://github.com/flashserve/flash-linear-attention-npu/pull/1348)
+
+## 不收录 · 分块累加的缺省索引及输出类型在包装层被拒绝（2026-12-23）
+
+变长调用缺省索引在工作区查询时出现 161001。其他被拒绝的是文档允许的 output_dtype 拼写，关联方案调整参数归一化。 目前只证实接口拒绝，未提供返回错误数值的样本。
+
+覆盖缺省和显式索引，对照输出 dtype 及实际结果。
+
+[flash-linear-attention-npu #1353](https://github.com/flashserve/flash-linear-attention-npu/issues/1353) · [flash-linear-attention-npu PR #1354](https://github.com/flashserve/flash-linear-attention-npu/pull/1354) · [flash-linear-attention-npu PR #1368](https://github.com/flashserve/flash-linear-attention-npu/pull/1368)
+
+## 不收录 · A2 Prepare 临时描述区复用出现检测告警（2026-12-23）
+
+补丁把 PIPE_V 移到每个头的 Select 之后，应对 KKT 后处理的 WAR 告警。另有空元数据拒绝路径的日志修正。 没有报告成功调用的有效结果发生偏差。
+
+固定多头输入比较同步调整前后输出，分开核查无效输入的报错路径。
+
+[flash-linear-attention-npu PR #1372](https://github.com/flashserve/flash-linear-attention-npu/pull/1372)
+
+## 不收录 · KDA 变长寻址优化的两条单轮超差经重复检查通过（2026-12-23）
+
+游标方案主要减少重复扫描变长前缀。A2 的 Fwd 48 条、Finalize 200 条均通过，Prepare 198 条直接通过，另 2 条经 50 轮双标杆复检通过。 没有确认游标寻址改变有效结果，单轮差异缺少稳定失败证据。
+
+保留首次差异记录和重复检验分布，对照完整索引表与游标寻址。
+
+[flash-linear-attention-npu PR #1380](https://github.com/flashserve/flash-linear-attention-npu/pull/1380)
+
+## 不收录 · GDN ABI 静态自检脚本与实现不同步（2026-12-23）
+
+复现只需 Python，无需 NPU，关联修复删除静态脚本和说明中的过期命令。 现有证据指向静态检查失效，未涉及 CPU 数值标杆或实际输出。
+
+保持接口检查与公开入口一致，单独验证数值测试是否正常运行。
+
+[flash-linear-attention-npu #1406](https://github.com/flashserve/flash-linear-attention-npu/issues/1406) · [flash-linear-attention-npu PR #1407](https://github.com/flashserve/flash-linear-attention-npu/pull/1407)
+
+## 不收录 · CI 分阶段失败报告漏列一个跳过阶段（2026-12-23）
+
+首阶段注入失败后，预期结果漏列最后一个 skipped 阶段。修复只补齐断言。 属于测试调度器的报告结构问题，没有算子精度证据。
+
+用实际阶段清单核对失败和跳过状态。
+
+[flash-linear-attention-npu PR #1427](https://github.com/flashserve/flash-linear-attention-npu/pull/1427)
+
+## 不收录 · GDN packed 调度调整缺少可单独归因的数值样本（2026-12-23）
+
+PR 标题为跨核分配 packed NTD 的 chunk32 序列。背景、关联问题和复现信息未填写。 未给出独立精度证据，不据此推断其他状态超差源于分核错误。
+
+需取得实际布局、提交和逐头结果后再判断。
+
+[flash-linear-attention-npu PR #1434](https://github.com/flashserve/flash-linear-attention-npu/pull/1434)
+
+## 不收录 · GDN 分块前向缩放已有同因记录（2026-12-23）
+
+该方案同时优化分核和修正零缩放，公开说明在 #1435 上继续调整。提案已关闭未合入。 零缩放哨兵问题已在首阶段核查。性能变更不能解释其他输出槽的数值异常。
+
+按原记录分别验证正零、负零和非零缩放下的输出。
+
+[flash-linear-attention-npu PR #1442](https://github.com/flashserve/flash-linear-attention-npu/pull/1442)
+
+## 不收录 · GDN 混合批非法元数据导致设备中止（2026-12-23）
+
+报告出现 507057，作者后来撤回最初关于 host 和 device 长度契约的判断。#1509 的讨论指出非官方重建版本出现的 NaN 在原厂版本未复现。 可确认的是设备异常。重建环境差异不足以支持合法输入下静默数值错误。
+
+在相同官方构建上分别回放合法和非法元数据，明确区分设备异常与结果偏差。
+
+[flash-linear-attention-npu #1508](https://github.com/flashserve/flash-linear-attention-npu/issues/1508) · [flash-linear-attention-npu PR #1509](https://github.com/flashserve/flash-linear-attention-npu/pull/1509)
+
+## 不收录 · A5 守护报告拟允许缺少曾发生超时的 FP16 用例（2026-12-23）
+
+原记录为 A5 的 AI Core 507014 超时，A2 同轮通过。PR 拟允许 A5 报告省略该条，已关闭未合入。 属于覆盖策略提案，未证实错误数值或已生效的漏检。
+
+单独报告必测、豁免与未执行的数量，超时用例保留复跑入口。
+
+[flash-linear-attention-npu PR #1520](https://github.com/flashserve/flash-linear-attention-npu/pull/1520)
+
+## 不收录 · KDA 和 GDN 的直接启动适配未证实输出差异（2026-12-23）
+
+草案以 BF16、K=V=128、C64 实例对照 ACLNN，两平台各 89 个原接口可执行例均精确相等，其余为执行或未支持场景。 提案聚焦启动方式和接口覆盖，未提供成功执行却输出异常的独立样本。
+
+区分未支持、启动失败和两侧执行成功后的结果差异。
+
+[flash-linear-attention-npu PR #1539](https://github.com/flashserve/flash-linear-attention-npu/pull/1539)
+
+## 不收录 · ChunkFwdO 单行尾块的空子块搬运已有历史修复（2026-12-23）
+
+历史补录说明 QK mask 和输出阶段都要跳过空子块。维护者回指 #359 及修复后的 A2、A5 检查。 未给出修复前有效行错误输出的对照。该记录与 GDN vnew 阶段属于不同实现。
+
+对于只有一行的尾块，分别验证两段尾处理均不向空子块分配任务。
+
+[flash-linear-attention-npu #1612](https://github.com/flashserve/flash-linear-attention-npu/issues/1612)
+
+## 不收录 · KDA 空序列逐字节对照拟退出默认检查（2026-12-23）
+
+两个开放 PR 只更改测试清单。作者报告本地运行器单测和命令生成验证，未运行设备侧示例。 未合入的覆盖变更尚无证据表明导致漏检。
+
+核对其余套件是否覆盖首部、内部、连续空段和保留初态。
+
+[flash-linear-attention-npu PR #1672](https://github.com/flashserve/flash-linear-attention-npu/pull/1672) · [flash-linear-attention-npu PR #1673](https://github.com/flashserve/flash-linear-attention-npu/pull/1673)
+
+## 不收录 · KDA 原入口名变更导致 Python 显式失败（2026-12-23）
+
+A2/A3 的多个调用点仍引用原函数名，在进入底层调度前抛出 NameError。恢复入口名称后另有设备回归通过。 可复核的影响是调用无法执行。
+
+覆盖扩展规格与小维度回调，分别检查函数解析和输出。
+
+[flash-linear-attention-npu PR #1675](https://github.com/flashserve/flash-linear-attention-npu/pull/1675)
+
+## 不收录 · KDA V2 遇重复序列边界时回退旧入口（2026-12-23）
+
+Ascend950PR，cu_seqlens=[0,0,19,102,249]，V2 入口要求严格递增，适配层回退至 V1。两个关联 PR 提议允许空段。 报告证明路由限制，未证明 V2 悄然吞掉后续请求。与空段调度流被提前终止的机制不同。
+
+逐段核对初态与终态，并记录实际路由，防止回退路径掩盖覆盖范围。
+
+[flash-linear-attention-npu #1677](https://github.com/flashserve/flash-linear-attention-npu/issues/1677) · [flash-linear-attention-npu PR #1600](https://github.com/flashserve/flash-linear-attention-npu/pull/1600) · [flash-linear-attention-npu PR #1670](https://github.com/flashserve/flash-linear-attention-npu/pull/1670)
+
+## 不收录 · KDA 状态提交的双槽流水属于性能改造（2026-12-23）
+
+提案调整状态池、终态和边界快照的流水并行方式，另有测试构造及参数检查。 没有已支持样本在旧版返回错误值的直接对照。
+
+对同一批请求用独立串行提交比对状态及边界快照。
+
+[flash-linear-attention-npu PR #1733](https://github.com/flashserve/flash-linear-attention-npu/pull/1733)
+
+## 留观 · UpsampleNearest3D 内核单测改换形状后精度对比通过（2026-12-23）
+
+!453 的差异将 FP32 输入从 [1,16,1,1,4] 改为 [1,64,1,1,1]，同时调整输出、核数和 tiling。 用例变更未隔离旧输入失败的原因，无法判断是原始计算、标杆还是手填 tiling 问题。
+
+保留原输入，使用从 Host 导出的 tiling 对照手填值并复测。
+
+[ops-cv #175](https://gitcode.com/cann/ops-cv/issues/175) · [ops-cv !453](https://gitcode.com/cann/ops-cv/merge_requests/453)
+
+## 留观 · 执行计数为零仍有覆盖率（2026-12-23）
+
+原帖列出 Acosh 等算子，讨论另涉及 CropAndResize 的 host 单测未执行。 统计粒度、运行目标和累计覆盖率来源不明，无法证明某次精度验证实际跳过。
+
+清空历史覆盖率后，逐目标核对已注册、执行和通过的用例数。
+
+[ops-cv #203](https://gitcode.com/cann/ops-cv/issues/203)
+
+## 留观 · ROIAlign 两个 ST 执行器重用类名（2026-12-23）
+
+两个不同注册项使用同一 Python 类名，!1896 合入重命名。 后一次定义覆盖模块名称，先注册的对象仍可能保存在注册表内。没有证据证明任一入口错绑。
+
+用不同输入分别调用两个注册名，记录实际执行器、参数和返回类型。
+
+[ops-cv #1146](https://gitcode.com/cann/ops-cv/issues/1146) · [ops-cv !1896](https://gitcode.com/cann/ops-cv/merge_requests/1896)
+
+## 留观 · 最近邻上采样比例取倒数的舍入改变整数边界取点（2026-12-23）
+
+!2260 明确回退 1D 和 2D V2 接口的比例简化。报告中 scale 为 1.7 时，位置 17 可能取第 9 点而非第 10 点。 单精度输入舍入带入倒数并被 floor 放大。不同参考的比例语义须先统一，缺少大模型实例。
+
+比较显式比例与按形状推导的比例，重点核对整数边界前后各一点。
+
+[ops-cv #1403](https://gitcode.com/cann/ops-cv/issues/1403) · [ops-cv !2260](https://gitcode.com/cann/ops-cv/merge_requests/2260)
+
+## 留观 · 光栅化重复运行时偶发漏写重心坐标（2026-12-23）
+
+#1419 在示例输入重复 30 次中有一次漏写命中像素。!2317 与 !2478 均合入，后者报告恢复同步修复并新增 112 个 ST 用例。 多个核共享掩码的读写缺少必要同步。现有材料止于传统光栅化，未证实大模型调用。
+
+固定输入重复运行，逐像素核对面索引和重心坐标，单独标记已命中却未写全的像素。
+
+[ops-cv #1419](https://gitcode.com/cann/ops-cv/issues/1419) · [ops-cv !2317](https://gitcode.com/cann/ops-cv/merge_requests/2317) · [ops-cv #1623](https://gitcode.com/cann/ops-cv/issues/1623) · [ops-cv !2478](https://gitcode.com/cann/ops-cv/merge_requests/2478)
+
+## 留观 · 上采样空空间输入短路，非空输出保留旧内容（2026-12-23）
+
+Bilinear2d、Nearest2dV2 和 NearestExact2d 报告空空间输入与非空输出组合。Nearest2dV2 的 !2360 合入清零修复，其他所列提案关闭。 接口对非法空维的预期可能是拒绝或返回零，不能把单个接口的修复类推到其余接口。未给出大模型路径。
+
+逐接口确认约定，预填非零输出后验证明确报错或完整写零。
+
+[ops-cv #1431](https://gitcode.com/cann/ops-cv/issues/1431) · [ops-cv !2218](https://gitcode.com/cann/ops-cv/merge_requests/2218) · [ops-cv #1432](https://gitcode.com/cann/ops-cv/issues/1432) · [ops-cv !2219](https://gitcode.com/cann/ops-cv/merge_requests/2219) · [ops-cv !2256](https://gitcode.com/cann/ops-cv/merge_requests/2256) · [ops-cv !2360](https://gitcode.com/cann/ops-cv/merge_requests/2360) · [ops-cv #1441](https://gitcode.com/cann/ops-cv/issues/1441) · [ops-cv !2233](https://gitcode.com/cann/ops-cv/merge_requests/2233) · [ops-cv !2246](https://gitcode.com/cann/ops-cv/merge_requests/2246)
+
+## 留观 · GridSampler2D 滑窗字节上限截断，输出变为常量（2026-12-23）
+
+910B 上的 FP32 对照中，C 为 16 时，H 和 W 同为 5792 的结果接近参考，同为 5793 的输出恒为 45。维护者确认整数上限问题，两项提案均已关闭。 4×C×(H×W−1) 超过有符号 32 位范围，窗口上限变负，后续钳位将偏移压为零。未确认大模型使用此尺寸和分支。
+
+对照两档尺寸的坐标和输出分布，确认超过支持范围时明确报错。
+
+[ops-cv #1437](https://gitcode.com/cann/ops-cv/issues/1437) · [ops-cv !2226](https://gitcode.com/cann/ops-cv/merge_requests/2226) · [ops-cv !2232](https://gitcode.com/cann/ops-cv/merge_requests/2232)
+
+## 留观 · GridSample 导入时用输入接口获取输出描述符（2026-12-23）
+
+!2336 合入。旧 ONNX 插件从输入端读取 y 后写回输出，有机会把 FP16 改为默认 FLOAT 并丢失形状。 有描述符错误证据，缺少模型实际导入后静默改变计算结果的验证。
+
+比较导入前后 y 的形状和 dtype，核对设备精度与额外转换节点。
+
+[ops-cv #1510](https://gitcode.com/cann/ops-cv/issues/1510) · [ops-cv !2336](https://gitcode.com/cann/ops-cv/merge_requests/2336)
+
+## 留观 · ResizeD 融合后没有还原 HWNC 输出布局（2026-12-23）
+
+!2453 描述 cubic 分支将输入转成 NCHW，调用 ResizeBicubicV2 后未按 HWNC 还原。该提案已关闭。 图级路径明确，尚无大模型采用该布局与融合分支的证据。
+
+让四个轴长度各异，对照关闭融合和开启融合时的轴顺序及逐元素值。
+
+[ops-cv #1602](https://gitcode.com/cann/ops-cv/issues/1602) · [ops-cv !2453](https://gitcode.com/cann/ops-cv/merge_requests/2453)
+
+## 留观 · 三线性缩放仅改变高或宽时沿用错误通道地址（2026-12-23）
+
+!2634 修正 H-only 和 W-only 的跨通道输入地址计算，已合入。 输入输出通道跨度因缩放而改变，未刷新通道基址会串读。尚无真实大模型触发。
+
+每个通道使用不同常量，分别只缩放高度或宽度，对照通道边界。
+
+[ops-cv #1711](https://gitcode.com/cann/ops-cv/issues/1711) · [ops-cv !2634](https://gitcode.com/cann/ops-cv/merge_requests/2634)
+
+## 留观 · Box 核在支撑边界使用近似相等，混入相邻采样值（2026-12-23）
+
+ScaleAndTranslate 的 !2596 已合入。对输入 [0,100]，平移量 −0.499999 与 −0.500001 时报告约 33.33 和 66.67，应分别得到 0 和 100。 不连续边界两侧的权重不同，近似相等会扩大边界区域。未给出大模型实际预处理路径。
+
+同时检查恰好位于半整数处和左右相邻值，核对权重与参与采样的点。
+
+[ops-cv #1768](https://gitcode.com/cann/ops-cv/issues/1768) · [ops-cv !2596](https://gitcode.com/cann/ops-cv/merge_requests/2596)
+
+## 留观 · AIPP 测试构造与导出像素时可能先按 32 位计算偏移（2026-12-23）
+
+报告指出测试文件的下标变量虽为 size_t，右侧维度链乘仍可能在 32 位完成。 属于测试资产的边界风险，尚未给出发生回绕的实测用例与误判结果。
+
+使用不分配大张量的下标测试，对照宽类型计算首项、最后一项和一过末尾的位置。
+
+[ops-cv #1932](https://gitcode.com/cann/ops-cv/issues/1932)
+
+## 留观 · 多个测试入口从单参考容差改为三方交叉校验（2026-12-23）
+
+DecodeBBoxV2、RotatedFeatureAlignGrad 及 DeformableRoiPool 有切换 cross_check 的已合入提案，后者还调整第三方注册名。 切换判据或注册方式本身尚未证明旧流程已放过具体错误或误拒正常输出。
+
+保存同一批样本在两种判据下的逐项结果，核实第三方服务是否确实参与。
+
+[ops-cv #2084](https://gitcode.com/cann/ops-cv/issues/2084) · [ops-cv !2937](https://gitcode.com/cann/ops-cv/merge_requests/2937) · [ops-cv #2641](https://gitcode.com/cann/ops-cv/issues/2641) · [ops-cv !3563](https://gitcode.com/cann/ops-cv/merge_requests/3563) · [ops-cv !3566](https://gitcode.com/cann/ops-cv/merge_requests/3566) · [ops-cv !3146](https://gitcode.com/cann/ops-cv/merge_requests/3146) · [ops-cv !3148](https://gitcode.com/cann/ops-cv/merge_requests/3148) · [ops-cv !3149](https://gitcode.com/cann/ops-cv/merge_requests/3149)
+
+## 留观 · 构建流程间歇跳过内核编译，生成包缺少内核（2026-12-23）
+
+!3765 已合入，描述目标列表通过管道查找时，读端提前结束导致写端返回非零，脚本据此跳过内核编译。 构建目标探测结果不稳定。未证明下游仍执行了错误包或输出错误精度结论。
+
+对同一平台重复构建，检查每次的目标列表和包内内核清单。
+
+[ops-cv #2731](https://gitcode.com/cann/ops-cv/issues/2731) · [ops-cv !3765](https://gitcode.com/cann/ops-cv/merge_requests/3765)
+
+## 留观 · 投影变换标杆区分浮点容差和整数逐位比较（2026-12-23）
+
+!4023 将浮点比较改为 cross_check 的 L1 标准，整数保留 binary_equal，已合入。 没有原判据导致的具体误过或误拒样本。
+
+保留近阈值浮点样本和单个位不同的整数样本，对照修订前后判定。
+
+[ops-cv !4023](https://gitcode.com/cann/ops-cv/merge_requests/4023)
+
+## 留观 · E2E 只采集显式返回值时可能漏读原地更新的缓存（2026-12-23）
+
+!33 报告 Compressor 的 state_cache 通过入参原地更新，在 eager 通路新增 inplace_input_indexes 逐槽回读。!702 也讨论过 MLA 缓存的回读。 有明确的采集缺口，原始用例是否把错误的缓存状态判作通过尚无对照。
+
+令接口返回值保持相同，只改变缓存内容，检查加入原地回读槽前后的结果明细。
+
+[ops-test-kit !33](https://gitcode.com/cann/ops-test-kit/merge_requests/33) · [ops-test-kit !702](https://gitcode.com/cann/ops-test-kit/merge_requests/702)
+
+## 留观 · 仅填 CSV 容差时默认比较器的选择待核（2026-12-23）
+
+!49 指出未指定 compare_method 或 Spec 标准时可能仍使用 stat_rel_err，提议切换为 isclose。 变更已关闭，未落实默认比较器契约与明确的误判实例。
+
+用同一对数值切换显式判据，对照解析后的 rtol 和 atol。
+
+[ops-test-kit !49](https://gitcode.com/cann/ops-test-kit/merge_requests/49)
+
+## 留观 · 延迟注解的 dataclass 测试规范导入失败（2026-12-23）
+
+#92、!108 的主机最小实例中，动态模块未在执行期间注册，dataclass 解析延迟注解时异常并返回 None。!108 已关闭。 有导入失败证据，缺少真实批跑中比较判据被错误替换的对照。
+
+在同一份规范中切换延迟注解，核查注册、加载返回值和实际的比较函数。
+
+[ops-test-kit #92](https://gitcode.com/cann/ops-test-kit/issues/92) · [ops-test-kit !108](https://gitcode.com/cann/ops-test-kit/merge_requests/108) · [ops-test-kit #363](https://gitcode.com/cann/ops-test-kit/issues/363)
+
+## 留观 · ACLNN 直接按 NZ 物理形状造数的语义待核（2026-12-23）
+
+!99 提议先生成 ND 逻辑矩阵再分块，涉及非对齐、转置与指定 C0。 仅按物理布局随机填充不足以证明参考和设备输入不同，提案未合入。
+
+用有序矩阵核对原始逻辑视图、补齐区和设备解包结果。
+
+[ops-test-kit !99](https://gitcode.com/cann/ops-test-kit/merge_requests/99) · [ops-test-kit #525](https://gitcode.com/cann/ops-test-kit/issues/525)
+
+## 留观 · TBE 平台资源参数中的设备号固定为零（2026-12-23）
+
+#54 与 !119 补丁显示 set_platform_info_res 忽略传入 device_id，提案改为透传。 尚无非零设备实际读取错误平台参数的运行对照。
+
+对两个设备分别设定可区分资源参数，读取 tiling 生效值。
+
+[ops-test-kit !119](https://gitcode.com/cann/ops-test-kit/merge_requests/119) · [ops-test-kit #54](https://gitcode.com/cann/ops-test-kit/issues/54)
+
+## 留观 · AllGather 矩阵乘参考遗漏可选偏置输入（2026-12-23）
+
+!208 报告 npu_all_gather_base_mm 的 E2E Golden 漏加第 2 号槽的 bias，is_bias=1 的用例参考偏低 25%。提案尚未合入，公开接口未返回文件差异。 固定版本仅显示调用外部标杆插件，未能验证插件如何处理 bias 或复核提案中的差异。
+
+用同一输入切换零偏置和可辨认的非零偏置，按 rank 检查参考增量与 bias 是否一致。
+
+[ops-test-kit !208](https://gitcode.com/cann/ops-test-kit/merge_requests/208) · [代码 multi_device.py#L167](https://gitcode.com/cann/ops-test-kit/blob/32e6197ed57f629171604b26d0cbd884a5d18518/ttk/core_modules/framework_api/torch/multi_device.py#L167)
+
+## 留观 · Sequence 注解的 TensorList 被降为单张量（2026-12-23）
+
+#251 说明 typing.Sequence 的运行时 origin 未命中，!423 修复。!335 追加 Optional 等回归。 已验证解析层错误，缺少实际按单张量成功派发的实例。
+
+选取参数名不含列表提示的接口，对照注解、解析布局与实际槽位。
+
+[ops-test-kit !335](https://gitcode.com/cann/ops-test-kit/merge_requests/335) · [ops-test-kit #251](https://gitcode.com/cann/ops-test-kit/issues/251) · [ops-test-kit !423](https://gitcode.com/cann/ops-test-kit/merge_requests/423)
+
+## 留观 · 轴属性别名和输入后缀组合后被遗漏（2026-12-23）
+
+#262 与 !343 展示 axis 对应 axes_in__ 时筛选结果为空，而适配函数可以映射，反向同样发生。 主机函数可复现，缺少完整用例中实参被替换的证据。
+
+设置非默认轴，核对输入分类、名称映射和最终调用值。
+
+[ops-test-kit !343](https://gitcode.com/cann/ops-test-kit/merge_requests/343) · [ops-test-kit #262](https://gitcode.com/cann/ops-test-kit/issues/262)
+
+## 留观 · 向无末尾换行的 CSV 追加结果会粘连记录（2026-12-23）
+
+#346 给出合法的无换行文件，追加后两条记录拼成一行。 可损坏结果，尚缺实际下游报告误判的证据。
+
+验证带和不带末尾换行的多行追加及重读。
+
+[ops-test-kit #346](https://gitcode.com/cann/ops-test-kit/issues/346)
+
+## 留观 · 框架阶段异常和算子拒绝的失败来源难以区分（2026-12-23）
+
+#476 以 AccumulateNV2 对照，启用 Golden 时框架在转换无穷值时异常，禁用时才得到 GE 拒绝，结果均显示失败。!553 提议区分阶段。 错误类别影响负向用例分析，未证实有自动化把两者当成相同的有效拒绝。
+
+核对实际执行阶段、设备错误码和框架错误来源。
+
+[ops-test-kit #476](https://gitcode.com/cann/ops-test-kit/issues/476) · [ops-test-kit !553](https://gitcode.com/cann/ops-test-kit/merge_requests/553)
+
+## 留观 · 三方参考不可用时 cross_check 失败的归因待核（2026-12-23）
+
+#612 报告未取得第三方数据仍记 GOLDEN_FAILURE 和 FAIL。!713 已关闭，!723 提议只将非空输出和标杆缺三方的场景改为 SKIP。 维护者因用例、配置和原始日志不足关闭，尚不能断定精度误报。
+
+保留命令、CSV、插件和结果明细，分别验证三方正常、不可用及空输出的状态。
+
+[ops-test-kit #612](https://gitcode.com/cann/ops-test-kit/issues/612) · [ops-test-kit !713](https://gitcode.com/cann/ops-test-kit/merge_requests/713) · [ops-test-kit !723](https://gitcode.com/cann/ops-test-kit/merge_requests/723)
+
+## 留观 · GEIR 未分开传递 NZ 逻辑和存储形状（2026-12-23）
+
+#678 报告 QuantBatchMatmulV3 的 NZ 场景在静态、动态模式均出现 K 轴不一致，ND 对照正常。!813 提议分开传递逻辑与存储描述。 已有对照指向测试框架，维护者仍待补证，未见运行成功后精度误判。
+
+分别记录 ND、NZ 的逻辑和物理形状，对照图编译与执行描述。
+
+[ops-test-kit #678](https://gitcode.com/cann/ops-test-kit/issues/678) · [ops-test-kit !813](https://gitcode.com/cann/ops-test-kit/merge_requests/813)
+
+## 留观 · TF 自带 BF16 与 ml_dtypes 同名载体导致比较中断（2026-12-23）
+
+维护者确认 #564 属工具问题。!679 记录旧版 TF 返回的 BF16 不能直接 astype 到同名载体，ULP 统计时抛 TypeError 并记为 COMPARE_FAILURE，已合入归一修复。 属于观测指标计算失败，未证明真实的精度失败或误通过。
+
+用同位模式的两种载体验证比较和指标输出。
+
+[ops-test-kit !679](https://gitcode.com/cann/ops-test-kit/merge_requests/679) · [ops-test-kit #564](https://gitcode.com/cann/ops-test-kit/issues/564)
+
+## 留观 · GDN 重算 W/U 在 V=256 时的布局顺序调整（2026-12-23）
+
+此前的 V=128 未暴露该问题，未看到已支持调用的错误结果。 新增 V=256 支持时，U 与 W 的行距不再相同，旧构造参数顺序被修正。
+
+给 U、W 两种不同宽度的样本，按实际行距分别核对输出。
+
+[flash-linear-attention-npu PR #44](https://github.com/flashserve/flash-linear-attention-npu/pull/44)
+
+## 留观 · A5 SolveTril 开发版的 MBH 调试用例未通过（2026-12-23）
+
+未合入的 #54 调试记录中，块长 32、64、128 的样本出现偏差，末次汇总为 4/11 通过。 独立调试输出显示对角块与预期不一致，未定位到已支持算子版本和单一修复。
+
+保留对角输入及求逆参考，分块检查写回结果，确认后续正式实现是否沿用同一逻辑。
+
+[flash-linear-attention-npu PR #54](https://github.com/flashserve/flash-linear-attention-npu/pull/54) · [#54 讨论](https://github.com/flashserve/flash-linear-attention-npu/pull/54#issuecomment-4800260126)
+
+## 留观 · KDA 前向短尾的 beta 向量填充与跨序列写入保护（2026-12-23）
+
+原文列出新路径的通过结果，但没有固定旧版本错误样本或前后数值对照。 尾块优化包含先清零 UB 再写有效 beta、限制 GM 有效行等防护。
+
+用尾长 1、15、63 拼接相邻序列，分别核对尾行和下一序列首行。
+
+[flash-linear-attention-npu PR #150](https://github.com/flashserve/flash-linear-attention-npu/pull/150) · [flash-linear-attention-npu PR #151](https://github.com/flashserve/flash-linear-attention-npu/pull/151)
+
+## 留观 · KDA 前向准备流水的早期长序列非有限值（2026-12-23）
+
+910B 的 BF16、T=16384 长序列做了有限性检查，完整双标杆精度仍待验证。 性能开发过程提及修订后不再出现 NaN 或 Inf，但缺少可追溯的原路径错误输出和单一原因。
+
+固定长序列，用原先顺序执行版和滚动流水版逐块检查 raw 及求解结果。
+
+[flash-linear-attention-npu PR #167](https://github.com/flashserve/flash-linear-attention-npu/pull/167)
+
+## 留观 · A2 的 GDN FwdO 在安装覆盖包前后均有精度失败（2026-12-23）
+
+chunk_fwd_o 完成并写出结果，精度未通过，退出阶段出现 allocator abort。 同提交的完整 wheel 基线也复现，尚未确定输出差异与退出时内存异常的关系。
+
+固定 wheel 和用例，分别保存退出前输出和退出码，核对是否在调用中已出现差异。
+
+[flash-linear-attention-npu PR #388](https://github.com/flashserve/flash-linear-attention-npu/pull/388)
+
+## 留观 · A5 GDN 输出流水在并行负载下出现偶发异常行（2026-12-23）
+
+chunk_fwd_o 性能改动提及跨设备负载下的偶发脏行，未附失败输入、首个差值或基线复现数据。 改动重算同步信用并调整输出缓冲握手，尚不确定哪一项单独解决了问题。
+
+固定输入，交替单设备与多设备负载并逐行核对输出。
+
+[flash-linear-attention-npu PR #492](https://github.com/flashserve/flash-linear-attention-npu/pull/492)
+
+## 留观 · A2 KKT 尾块补零与输入搬运之间的覆盖风险（2026-12-23）
+
+原 A2 分支使用 Matmul API，缺少原有受支持路径上的超差证据。 新启用的 CATLASS 路径在 L1 补零与 GM 搬入之间增加 MTE2 屏障。
+
+在固定输入下重复比较完整块与短尾块的 score，检查补零对有效部分的影响。
+
+[flash-linear-attention-npu PR #630](https://github.com/flashserve/flash-linear-attention-npu/pull/630)
+
+## 留观 · 未执行因果卷积前上游混合投影已含 NaN（2026-12-23）
+
+报告将检查放在调用前，维护者也指出没有涉及算子实际运行。缺少逐层复现和导入副作用的对照。 异常出现在上下文中，未证实算子执行造成数值变化。
+
+固定上游输入与随机种子，依次对比未导入、仅导入、实际调用三种执行。
+
+[flash-linear-attention-npu #636](https://github.com/flashserve/flash-linear-attention-npu/issues/636)
+
+## 留观 · 910B 上 GDN 上下文并行预处理的固定版本偶发差异（2026-12-23）
+
+报告仍在进行长时重复测试，缺少输入、失败输出槽和首次偏差。 开发报告提到 gdn-hy30 在同一二进制自比时也能复现，未给出定位证据。
+
+固定输入与二进制分进程重复比较 h、m，保存第一个差异位置。
+
+[flash-linear-attention-npu PR #824](https://github.com/flashserve/flash-linear-attention-npu/pull/824)
+
+## 留观 · 910B 的 KDA 前向打包 H96 基线出现非有限值（2026-12-23）
+
+48 条前向用例中 42 条通过，254、255、262、263、270、271 出现 NaN 或 Inf。 反向优化的附加检查中原前向基线有 6 条非有限结果，未定位首个偏差。
+
+复用原输入，对照逐序列和打包两种执行，先确认参考能在目标精度表示。
+
+[flash-linear-attention-npu PR #890](https://github.com/flashserve/flash-linear-attention-npu/pull/890)
+
+## 留观 · A2 KDA Prepare 的低精度中转方案出现六组求逆偏差（2026-12-23）
+
+开发方在 key0/1 改用局部 FP32 完成 64 阶求逆，再转 BF16 中转。现有材料不足以确认六例属于修订前主线或已归档的幂链失稳。 上游四个中间量与对照逐位一致，误差定位到 Akk 求逆。
+
+重放六例，记录逐级逆矩阵残差及首个超差位置，按实际精度路径区分已知问题。
+
+[flash-linear-attention-npu PR #994](https://github.com/flashserve/flash-linear-attention-npu/pull/994)
+
+## 留观 · A3 KDA BF16 短尾基线的终态元素通过率不足（2026-12-23）
+
+两侧 final_state 均为 0/21 通过。门限为 rtol=9.77e−4、atol=1.53e−5，要求至少 99% 元素通过。 同一历史 ATK 矩阵上基线和优化版均未通过终态检查，尚不能确定是计算、参考还是容差问题。
+
+逐块保存状态，固定 FP64 递推与分阶段舍入参考，找出首次偏离。
+
+[flash-linear-attention-npu PR #1067](https://github.com/flashserve/flash-linear-attention-npu/pull/1067)
+
+## 留观 · A2 KDA 前向 Prepare 有两条原始数值失败（2026-12-23）
+
+A2 执行 200 条，通过 198 条，失败 ID 为 123、195。A5 对照为 200/200。 修正测试调用关键字后，已有的 A2 精度差异仍未定位。
+
+保留原输入与阈值，分别核对适配层的实际参数、参考和内核中间量。
+
+[flash-linear-attention-npu PR #1069](https://github.com/flashserve/flash-linear-attention-npu/pull/1069) · [#1069 讨论](https://github.com/flashserve/flash-linear-attention-npu/pull/1069#issuecomment-6624680740)
+
+## 留观 · 连续安装增量包后较早的算子实现可能回退到基础版本（2026-12-23）
+
+主线和 v26.11.0 均合入新规则。A2 通过 18 组顺序组合的数值调用，验证包用不同缩放系数辨认实际生效的实现。 旧版仅保留最新的适配层或算子包，安装不同组件后可能丢失先前修改。未见历史生产模型输出偏差的独立对照。
+
+固定输入，分别检查两个安装顺序下的运行版本、入口和输出。将特制的版本识别倍率与真实算子误差分开。
+
+[flash-linear-attention-npu #1277](https://github.com/flashserve/flash-linear-attention-npu/issues/1277) · [flash-linear-attention-npu PR #1279](https://github.com/flashserve/flash-linear-attention-npu/pull/1279) · [flash-linear-attention-npu PR #1280](https://github.com/flashserve/flash-linear-attention-npu/pull/1280)
+
+## 留观 · GDN FP32 状态读取尚未结束时同址搬入新值的风险（2026-12-23）
+
+A2/A3、标量门控、FP32 状态、至少两块且输出终态为评审假设条件，尚无设备错算复现。 评审指出 Muls 后的 Vector 屏障无法保证后续 MTE2 写入等待本次读取完成。
+
+固定两块输入，比较首块写回和次块状态，核对每个缓冲槽的事件配对。
+
+[flash-linear-attention-npu PR #1451](https://github.com/flashserve/flash-linear-attention-npu/pull/1451) · [#1451 讨论](https://github.com/flashserve/flash-linear-attention-npu/pull/1451#issuecomment-7331353064)
+
+## 留观 · MegaKDA 开发版跨块回放衰减量超差（2026-12-23）
+
+历史 A5 MXFP8 随机权重跨块样本记录过首层 BF16 投影差一个 ULP 后 replay_decay 超差，尚无部署版同输入归因。 边界样本的 replay_decay 对上游投影及累加舍入敏感，影响范围仍不清楚。
+
+固定输入和权重，逐块记录首层投影、状态槽和衰减量，同时比较分阶段舍入与高精度参考。
+
+[flash-linear-attention-npu PR #1515](https://github.com/flashserve/flash-linear-attention-npu/pull/1515)
+
+## 留观 · A2 GDN 时间轴并行计算的首块状态写回风险（2026-12-23）
+
+报告列出 200 条验证通过，没有修订前首块状态的错误样本。 新分段调度的提交中提及首块 H 读写竞争和 L0C 事件初始化。
+
+比较串行和分段路径的第一个 H 以及后续各段边界状态，记录首次差异。
+
+[flash-linear-attention-npu PR #1734](https://github.com/flashserve/flash-linear-attention-npu/pull/1734)
+
+## 不收录 · 光栅化固定输入重复运行产生差异（2026-12-23）
+
+报告在 910B 使用同一输入多次运行输出不一致。 没有证明同步是根因，也未提供大模型路径。
+
+若有模型证据，再核对确定性选项及首次差异位置。
+
+[ops-cv #233](https://gitcode.com/cann/ops-cv/issues/233)
+
+## 不收录 · 用例路径和 API 命名规则导致覆盖清单偏差（2026-12-23）
+
+自动扫描提示部分 UT 或样例缺失，#967 说明八个样例已存在，文件名与接口名不对应。 文件清点无法直接说明数值用例是否执行或正确判分。
+
+按实际构建目标和调用的接口复核。
+
+[ops-cv #311](https://gitcode.com/cann/ops-cv/issues/311) · [ops-cv #967](https://gitcode.com/cann/ops-cv/issues/967)
+
+## 不收录 · aclnn ST 占位执行器返回成功（2026-12-23）
+
+维护者确认执行器仅警告后返回 0，但当时仓内 26 个算子使用 atk JSON 加 Python 执行器，发现逻辑匹配的是 TTK CSV。 正常发现流程不会进入该分支，缺少真实误报通过的记录。
+
+分别验证发现零例、占位跳过和实际执行三种结果。
+
+[ops-cv #528](https://gitcode.com/cann/ops-cv/issues/528)
+
+## 不收录 · 未提供内核实现的目录跳过内核单测（2026-12-23）
+
+报告将 CMake 提前返回视为漏测，维护者说明相关算子的内核尚未开源。 无法据此断言已有内核用例未执行。
+
+核对已发布的内核和对应单测目标。
+
+[ops-cv #535](https://gitcode.com/cann/ops-cv/issues/535) · [ops-cv #594](https://gitcode.com/cann/ops-cv/issues/594)
+
+## 不收录 · 单测和样例构建未按目标芯片隔离（2026-12-23）
+
+报告涉及 Resize 子目录递归、AddOpTestCase、RotatedOverlaps 与 build_example.sh。 未过滤的目标可能引起编译或平台适配错误，未证明产生错误精度结论。
+
+按 SoC 对照应选和实选目标。
+
+[ops-cv #562](https://gitcode.com/cann/ops-cv/issues/562) · [ops-cv #807](https://gitcode.com/cann/ops-cv/issues/807) · [ops-cv #832](https://gitcode.com/cann/ops-cv/issues/832) · [ops-cv #969](https://gitcode.com/cann/ops-cv/issues/969)
+
+## 不收录 · Resize ST 同名导入被本地类定义遮蔽（2026-12-23）
+
+两份报告描述同一个未生效的 FunctionApi 导入，!1897 已关闭。 删除未使用导入没有证实任何数值或执行路径变化。
+
+检查最终绑定的类型和调用记录。
+
+[ops-cv #1147](https://gitcode.com/cann/ops-cv/issues/1147) · [ops-cv #1148](https://gitcode.com/cann/ops-cv/issues/1148) · [ops-cv !1897](https://gitcode.com/cann/ops-cv/merge_requests/1897)
+
+## 不收录 · AnchorResponseFlags 步长轴顺序误解来自文档（2026-12-23）
+
+原报告按高、宽顺序理解属性。!1932 关闭，!2019 合入文档修订，并核对上游 mmdet 约定、内核和参考均按宽、高排列。 实际 x 与 y 取值分别除以第一个和第二个步长，符合上游定义。没有证据支持设备和参考共同算错。
+
+非方形特征图使用不同宽高步长，分别核实两个坐标。
+
+[ops-cv #1171](https://gitcode.com/cann/ops-cv/issues/1171) · [ops-cv !1932](https://gitcode.com/cann/ops-cv/merge_requests/1932) · [ops-cv !2019](https://gitcode.com/cann/ops-cv/merge_requests/2019)
+
+## 不收录 · 空输入的接口约束修订（2026-12-23）
+
+!2220 修复 GridSampler3D 未拦截深度为零，!2242 处理 UpsampleNearest2D 批量为零及文档问题。 两条均更新入参约束，没有对应大模型调用和错误传播证据。
+
+分别检查空深度与空批次是否属于允许范围。
+
+[ops-cv #1434](https://gitcode.com/cann/ops-cv/issues/1434) · [ops-cv !2220](https://gitcode.com/cann/ops-cv/merge_requests/2220) · [ops-cv #1401](https://gitcode.com/cann/ops-cv/issues/1401) · [ops-cv !2242](https://gitcode.com/cann/ops-cv/merge_requests/2242)
+
+## 不收录 · ONNX 按错误接口统计节点输入输出数量（2026-12-23）
+
+!2268 修改 ParseParamsByOperatorFn 的输入输出计数来源。 属于构图兼容问题，未给出大模型静默数值错误。
+
+导入含可选输入的模型并核对节点实际端口。
+
+[ops-cv #1486](https://gitcode.com/cann/ops-cv/issues/1486) · [ops-cv !2268](https://gitcode.com/cann/ops-cv/merge_requests/2268)
+
+## 不收录 · BatchNMS 合并与收集结果之间缺少同步（2026-12-23）
+
+!2455 已合入，作者说明只完成静态检查，未在 950 上对照输出。 连续发起两个 VF 调用可能读到旧值，未证明实际错误及大模型触发。
+
+如有模型调用，固定输入多次运行并比较类别、得分和索引。
+
+[ops-cv #1604](https://gitcode.com/cann/ops-cv/issues/1604) · [ops-cv !2455](https://gitcode.com/cann/ops-cv/merge_requests/2455)
+
+## 不收录 · 三线性上采样插值邻点说明补充（2026-12-23）
+
+!2468 修改邻点的文档描述。 没有实际计算错误证据。
+
+文档按现行边界定义核对。
+
+[ops-cv #1614](https://gitcode.com/cann/ops-cv/issues/1614) · [ops-cv !2468](https://gitcode.com/cann/ops-cv/merge_requests/2468)
+
+## 不收录 · Host 编译工具链运行时依赖（2026-12-23）
+
+该需求涉及 opbuild 生成工具的运行库支持。 未描述精度判定或静默错误。
+
+按工具链兼容性问题处理。
+
+[ops-cv #2301](https://gitcode.com/cann/ops-cv/issues/2301)
+
+## 不收录 · 本地显式变更清单未启用全部图和内核单测（2026-12-23）
+
+提交者发现传入 -f 时不初始化目标分支。维护者解释当前图单测未启用强制拦截。 不能把未开启的门禁当成数值比较误判。
+
+核实分支默认值和该分支要求执行的测试范围。
+
+[ops-cv #2706](https://gitcode.com/cann/ops-cv/issues/2706)
+
+## 不收录 · 常量标量输入支持（2026-12-23）
+
+!45 提出 const 输入支持空元组形状。 缺少原始执行结果和错误裁决记录。
+
+复核常量标量传入形状。
+
+[ops-test-kit !45](https://gitcode.com/cann/ops-test-kit/merge_requests/45)
+
+## 不收录 · GEIR 列表属性和无符号类型映射导致编译失败（2026-12-23）
+
+#61、!62 描述 ListInt 单元素 {0} 的重载歧义和缺失的无符号类型映射。 编译中断，缺少已执行的错误数值对照。
+
+核对生成代码重载和类型表。
+
+[ops-test-kit #61](https://gitcode.com/cann/ops-test-kit/issues/61) · [ops-test-kit !62](https://gitcode.com/cann/ops-test-kit/merge_requests/62)
+
+## 不收录 · 非连续视图与分块格式支持需求（2026-12-23）
+
+#68 讨论零步长、偏移等能力，维护者列出 ACLNN 和 E2E 已支持的存储形状与视图字段。 未提供指定视图被实际误测的用例。
+
+按通路核对传入的 shape、stride 与 offset。
+
+[ops-test-kit #68](https://gitcode.com/cann/ops-test-kit/issues/68)
+
+## 不收录 · CSV 顺序在集合去重后改变（2026-12-23）
+
+!78 用列表保留原顺序。 未证明结果绑定了其他用例。
+
+按用例标识比对输入输出。
+
+[ops-test-kit !78](https://gitcode.com/cann/ops-test-kit/merge_requests/78)
+
+## 不收录 · 卷积权重逆格式转换缺少支持（2026-12-23）
+
+#91、!101 为 conv3dv2 新增 FRACTAL_Z_3D 到 NCDHW、NDHWC 和 DHWCN 的转换。 缺少已有转换悄然产生错误张量的证据。
+
+验证各目标格式正反转换。
+
+[ops-test-kit !101](https://gitcode.com/cann/ops-test-kit/merge_requests/101) · [ops-test-kit #91](https://gitcode.com/cann/ops-test-kit/issues/91)
+
+## 不收录 · 签名加载和重载解析阻断参数构建（2026-12-23）
+
+#90 的多行声明与再导出漏读，#93 的 union 无条件兼容导致选错重载，!106、!109 均已关闭。 已知影响为签名缺失和参数构建失败。
+
+对照注册表逐项检查签名和匹配重载。
+
+[ops-test-kit !106](https://gitcode.com/cann/ops-test-kit/merge_requests/106) · [ops-test-kit #90](https://gitcode.com/cann/ops-test-kit/issues/90) · [ops-test-kit !109](https://gitcode.com/cann/ops-test-kit/merge_requests/109) · [ops-test-kit #93](https://gitcode.com/cann/ops-test-kit/issues/93)
+
+## 不收录 · 类型名称与插件预加载问题中断校验（2026-12-23）
+
+!182 修复 GEIR FP4 处理的 NameError、ACLNN E8M0 别名缺失以及插件注册晚于校验引起的 INPUT_COUNT_EXCEEDED。 明确报告流程中断，无接受错误结果的记录。
+
+先检查插件加载时序和 dtype 映射，再确认是否真实进入比较。
+
+[ops-test-kit !182](https://gitcode.com/cann/ops-test-kit/merge_requests/182)
+
+## 不收录 · E2E 广播视图的零步长解析限制（2026-12-23）
+
+#134 的 stride=0 在 E2E 解析时被拒，!195 已合入支持。 输入阶段显式拒绝，未见错误替换步长后继续执行。
+
+对照 ACLNN 与 E2E 的广播视图。
+
+[ops-test-kit !195](https://gitcode.com/cann/ops-test-kit/merge_requests/195) · [ops-test-kit #134](https://gitcode.com/cann/ops-test-kit/issues/134)
+
+## 不收录 · 用例序号从零开始（2026-12-23）
+
+#231 中 --ti=1 选中第二条，维护者确认从零编号。 符合索引约定。
+
+用 0 和 1 对照所选 CSV 行。
+
+[ops-test-kit #231](https://gitcode.com/cann/ops-test-kit/issues/231)
+
+## 不收录 · TF 量化类型与字符串属性无法适配（2026-12-23）
+
+!297 在 Dequantize 复现 quint8 无法作 NumPy dtype、SCALED 无法转换为 Number，并已合入修复。 输入构建或调用直接失败。
+
+检查量化存储和声明类型，核对 mode 原值。
+
+[ops-test-kit !297](https://gitcode.com/cann/ops-test-kit/merge_requests/297)
+
+## 不收录 · GE 属性类型与特殊类型映射阻断执行（2026-12-23）
+
+#229 和 !318 记录 Type 属性的 E29999 编译错误以及 int4、uint1 映射缺口。 无错误结果进入精度汇总的证据。
+
+检查图属性和输入设备类型。
+
+[ops-test-kit !318](https://gitcode.com/cann/ops-test-kit/merge_requests/318) · [ops-test-kit #229](https://gitcode.com/cann/ops-test-kit/issues/229)
+
+## 不收录 · 最长匹配前缀的附加回归（2026-12-23）
+
+!328 声明主线实现已存在，仅保留测试。 缺少影响算子精度验证的实际用例。
+
+验证空候选、无匹配和多前缀。
+
+[ops-test-kit !328](https://gitcode.com/cann/ops-test-kit/merge_requests/328)
+
+## 不收录 · 签名解析误识别必填性和字符串参数界限（2026-12-23）
+
+#258 至 #260 与 !341 涵盖无默认值的关键字参数、字符串内分隔符和可变参数后的传参方式。!431 修正 #258。 原始实例落在参数检查和调用失败。
+
+对照真实函数签名核对必填项、默认值和可按位置传入的边界。
+
+[ops-test-kit !341](https://gitcode.com/cann/ops-test-kit/merge_requests/341) · [ops-test-kit #258](https://gitcode.com/cann/ops-test-kit/issues/258) · [ops-test-kit #259](https://gitcode.com/cann/ops-test-kit/issues/259) · [ops-test-kit #260](https://gitcode.com/cann/ops-test-kit/issues/260) · [ops-test-kit !431](https://gitcode.com/cann/ops-test-kit/merge_requests/431)
+
+## 不收录 · 量化模式 CPU 参考覆盖扩展（2026-12-23）
+
+!365 提议补齐 arch35 用例及标杆。 未提供原标杆判错的输入输出。
+
+用独立参考对齐量化模式。
+
+[ops-test-kit !365](https://gitcode.com/cann/ops-test-kit/merge_requests/365)
+
+## 不收录 · GEIR 非 ASCII 属性转义失真（2026-12-23）
+
+#368、!460 展示非 ASCII 字符经内部配置解析后失真，维护者说明常见枚举为 ASCII，非法值会触发报错。 无受支持属性被替换后继续成功执行的实例。
+
+用有效非 ASCII 枚举核对建图实参。
+
+[ops-test-kit #368](https://gitcode.com/cann/ops-test-kit/issues/368) · [ops-test-kit !460](https://gitcode.com/cann/ops-test-kit/merge_requests/460)
+
+## 不收录 · 内存诊断失败与精度退出状态独立（2026-12-23）
+
+#370、!462 讨论 memory_oob_status=FAIL 时的退出行为。维护者确认以诊断表及错误日志提示，不参与精度裁决。 单独的诊断失败不能证明数值判据误放行。
+
+分别检查诊断行、精度和退出码。
+
+[ops-test-kit #370](https://gitcode.com/cann/ops-test-kit/issues/370) · [ops-test-kit !462](https://gitcode.com/cann/ops-test-kit/merge_requests/462)
+
+## 不收录 · 未执行模式的内存诊断按约定聚合（2026-12-23）
+
+#377 中仅 Dyn 执行且正常，维护者确认汇总为通过。!535 合入后 ACLNN 的 UNKNOWN 显示与 Kernel 一致。 缺少必测模式实际失败被覆盖的证据。
+
+分别验证仅 Dyn、显式 FAIL 与 UNKNOWN 的展示。
+
+[ops-test-kit #377](https://gitcode.com/cann/ops-test-kit/issues/377) · [ops-test-kit #412](https://gitcode.com/cann/ops-test-kit/issues/412) · [ops-test-kit !514](https://gitcode.com/cann/ops-test-kit/merge_requests/514) · [ops-test-kit !535](https://gitcode.com/cann/ops-test-kit/merge_requests/535)
+
+## 不收录 · 融合后的原地更新需要用例声明（2026-12-23）
+
+#379 报告 npu_add_rms_norm 编图预执行改变输入，维护者定位到融合为 InplaceAddRmsNorm，要求在用例声明原地位。 缺少已正确声明仍污染的证据，框架复位问题另见 #47。
+
+明确原地位后逐次核对输入快照。
+
+[ops-test-kit #379](https://gitcode.com/cann/ops-test-kit/issues/379) · [ops-test-kit #47](https://gitcode.com/cann/ops-test-kit/issues/47)
+
+## 不收录 · uint1 纯输出的主机分配失败（2026-12-23）
+
+#329、!413 在 numpy.full 直接传入 uint1 时触发 TypeError，!468 合入打包处理。 错误发生于设备调用前。
+
+核对 0、1、7、8 和 9 个逻辑元素的分配长度与位序。
+
+[ops-test-kit !413](https://gitcode.com/cann/ops-test-kit/merge_requests/413) · [ops-test-kit #329](https://gitcode.com/cann/ops-test-kit/issues/329) · [ops-test-kit !468](https://gitcode.com/cann/ops-test-kit/merge_requests/468)
+
+## 不收录 · 可选输出为空时逐轮确定性摘要构造中断（2026-12-23）
+
+!430 处理 ACLNN 空槽拼接及 Kernel 缓冲区转换问题，--dl=1 在校验前报错。 无完成比较后确定性误放行的记录。
+
+分配部分可选输出并检查逐轮摘要生成。
+
+[ops-test-kit !430](https://gitcode.com/cann/ops-test-kit/merge_requests/430)
+
+## 不收录 · 已登记规范导入异常时按约定回退（2026-12-23）
+
+#363 和 !455 讨论在 SpecLoader 已命中索引、模块导入异常时返回 None。维护者确认记录日志并允许该用例回退是既定容错策略。 退出语义和回退策略符合约定，具体合法规范为何无法导入需单独核查。
+
+检查 spec file load failed 日志和最终调用的标杆函数。
+
+[ops-test-kit !455](https://gitcode.com/cann/ops-test-kit/merge_requests/455) · [ops-test-kit #363](https://gitcode.com/cann/ops-test-kit/issues/363)
+
+## 不收录 · 手工数据回放无法识别保存的类型名称（2026-12-23）
+
+#458、!502 涉及 ml_dtypes 类名和 torch.dtype 的序列化与还原。 类型解析阶段中断，未发现继续按错误精度回放。
+
+分别回放 BF16 的类型对象、规范名称与存储码。
+
+[ops-test-kit #458](https://gitcode.com/cann/ops-test-kit/issues/458) · [ops-test-kit !502](https://gitcode.com/cann/ops-test-kit/merge_requests/502)
+
+## 不收录 · 三级批一致性的退出码变更提案（2026-12-23）
+
+!498 关联 #404，主机回归尝试让哈希不一致传入失败状态，尚未合并。 #362 与 #404 已留观，维护者说明批一致性与精度退出码的现有约定，未见变更落地。
+
+在单例精度全通过时制造跨批哈希差异，分别核对日志、报告与返回值。
+
+[ops-test-kit !498](https://gitcode.com/cann/ops-test-kit/merge_requests/498) · [ops-test-kit #362](https://gitcode.com/cann/ops-test-kit/issues/362) · [ops-test-kit #404](https://gitcode.com/cann/ops-test-kit/issues/404)
+
+## 不收录 · 自定义比较通过时缺少指标（2026-12-23）
+
+#417、!511 涉及通过状态的 precision_metrics 保存。 尚无通过与失败判定改变的证据。
+
+对照同一指标的成功与失败明细。
+
+[ops-test-kit !511](https://gitcode.com/cann/ops-test-kit/merge_requests/511) · [ops-test-kit #417](https://gitcode.com/cann/ops-test-kit/issues/417)
+
+## 不收录 · 未选中的重载误触发必填输出校验（2026-12-23）
+
+!629 说明 npu_stride_copy 因其他 out 重载而报 MISSING_REQUIRED_OUTPUT，变更已合入。 前置校验拒绝，缺少错误精度结论。
+
+分别调用有和无必填输出的重载。
+
+[ops-test-kit !629](https://gitcode.com/cann/ops-test-kit/merge_requests/629)
+
+## 不收录 · MC2 默认列表共享的静态疑点（2026-12-23）
+
+#656 维护者确认三处默认列表和一处追加，缺少调用者省略参数的实际触发记录。 尚无跨用例数据污染证据。
+
+用同进程连续两次真实调用比对列表内容。
+
+[ops-test-kit #656](https://gitcode.com/cann/ops-test-kit/issues/656) · [ops-test-kit !779](https://gitcode.com/cann/ops-test-kit/merge_requests/779)
+
+## 不收录 · TensorList 探针误传裸张量导致图调用冲突（2026-12-23）
+
+!661 描述 foreach 签名的位置边界降为零，图调用因 self 重复绑定中断，已合入修复。 图模式显式 TypeError，未见误判通过。
+
+以列表探针核对可按位置传参的个数。
+
+[ops-test-kit !661](https://gitcode.com/cann/ops-test-kit/merge_requests/661)
+
+## 不收录 · 低比特默认逐位相等判据的放宽建议（2026-12-23）
+
+#679 请求为 FP4 和 E8M0 开放非零容差，维护者核实当前策略使用 binary_equal。 属于标准调整需求。
+
+核对各类型的生效比较器与规范。
+
+[ops-test-kit #679](https://gitcode.com/cann/ops-test-kit/issues/679)
+
+## 不收录 · TF 图模式的 TensorList 层级恢复提案（2026-12-23）
+
+!732 提议按原参数恢复列表，已由 #621 留观。 反映图执行失败，未补充实际算错或比较错误证据。
+
+对照 eager 与图模式的每个列表成员和执行状态。
+
+[ops-test-kit !732](https://gitcode.com/cann/ops-test-kit/merge_requests/732) · [ops-test-kit #621](https://gitcode.com/cann/ops-test-kit/issues/621)
+
+## 不收录 · TF 复数载体扩维导致高秩输入超限（2026-12-23）
+
+!748 报告 complex32 的八维输入经实虚分量扩成九维，触发 AssignVariableOp 编译限制。!753 亦提出折叠末轴。 受控用例能复现编译中断，缺少成功执行后数值错判证据。
+
+分别复测七维、八维和原地操作的逐轮结果。
+
+[ops-test-kit !748](https://gitcode.com/cann/ops-test-kit/merge_requests/748) · [ops-test-kit !753](https://gitcode.com/cann/ops-test-kit/merge_requests/753) · [ops-test-kit #630](https://gitcode.com/cann/ops-test-kit/issues/630)
+
+## 不收录 · LSTM 嵌套状态回读失败（2026-12-23）
+
+#653、!775 的四组实测在同步后直接把嵌套设备张量传给 NumPy，修复已合入。 未能生成有效比较结果。
+
+逐个转回 h_n 与 c_n，检查槽位顺序。
+
+[ops-test-kit !775](https://gitcode.com/cann/ops-test-kit/merge_requests/775) · [ops-test-kit #653](https://gitcode.com/cann/ops-test-kit/issues/653)
+
+## 不收录 · FP4 图模式缺少打包载体适配（2026-12-23）
+
+#530 中 npu_moe_init_routing_v2 的 scale 维度校验失败，!793 已合入按 uint8 载体传入的支持。 接口拒绝输入，无错误数值被接受的证据。
+
+分别核对逻辑 FP4 维度、物理字节维度和 API 类型。
+
+[ops-test-kit !790](https://gitcode.com/cann/ops-test-kit/merge_requests/790) · [ops-test-kit !793](https://gitcode.com/cann/ops-test-kit/merge_requests/793) · [ops-test-kit #530](https://gitcode.com/cann/ops-test-kit/issues/530)
+
+## 不收录 · PyTorch complex32 非连续与零维输出转换失败（2026-12-23）
+
+#691 的转置视图在设备复制或末维步长检查失败，#650 的标量也无法导出。!819 和 !770 已合入修复。 读取结果时显式中止。
+
+验证标量、转置和单例轴的实虚分量顺序。
+
+[ops-test-kit !819](https://gitcode.com/cann/ops-test-kit/merge_requests/819) · [ops-test-kit #691](https://gitcode.com/cann/ops-test-kit/issues/691) · [ops-test-kit #650](https://gitcode.com/cann/ops-test-kit/issues/650) · [ops-test-kit !770](https://gitcode.com/cann/ops-test-kit/merge_requests/770)
+
+## 不收录 · 共轭或取负视图未展开即转为 NumPy（2026-12-23）
+
+#693 的取负参考触发 GOLDEN_FAILURE，#285 的共轭输出存在类似限制。!821、!468 分别处理。 与输入克隆丢标记不同，已知表现为转换中断。
+
+核对导出前的逻辑取负、共轭和负零标记。
+
+[ops-test-kit !821](https://gitcode.com/cann/ops-test-kit/merge_requests/821) · [ops-test-kit #693](https://gitcode.com/cann/ops-test-kit/issues/693) · [ops-test-kit #285](https://gitcode.com/cann/ops-test-kit/issues/285) · [ops-test-kit !369](https://gitcode.com/cann/ops-test-kit/merge_requests/369) · [ops-test-kit !468](https://gitcode.com/cann/ops-test-kit/merge_requests/468)
+
+## 不收录 · 递推 KDA 对未覆盖全长的序列边界校验不足（2026-12-23）
+
+两处评审都基于违反输入约定的边界，缺少合法调用的错算。 输入 [0,T−1] 与实际 token 总数不符，未覆盖的末位置可能未写入。
+
+在 Host 校验末端等于 T，并单测合法多段边界。
+
+[flash-linear-attention-npu PR #265](https://github.com/flashserve/flash-linear-attention-npu/pull/265) · [flash-linear-attention-npu PR #266](https://github.com/flashserve/flash-linear-attention-npu/pull/266)
+
+## 不收录 · A5 KDA 变长前向跨任务复用 MMAD 游标引发自等待（2026-12-23）
+
+报告是设备挂死和超时，未证明已有返回值错误。相关 #875 还涉及其他数值问题。 任务切换后 L1/L0 游标和同步状态没有复位，后续任务等待无法完成。
+
+构造任务数超过核数的单块变长场景，分开检查执行完成率和完成后的值。
+
+[flash-linear-attention-npu PR #986](https://github.com/flashserve/flash-linear-attention-npu/pull/986) · [flash-linear-attention-npu #875](https://github.com/flashserve/flash-linear-attention-npu/issues/875)
+
+## 不收录 · 因果卷积文档的权重时间方向与实现相反（2026-12-23）
+
+#1357 调整文档，未证明部署算子实际计算方向有误。 旧 README 把 weight[0] 标为当前 token，而内核和 Triton 参考都用 weight[W−1]。
+
+用不对称卷积核和单脉冲输入确认各权重的时间方向。
+
+[flash-linear-attention-npu #1355](https://github.com/flashserve/flash-linear-attention-npu/issues/1355) · [flash-linear-attention-npu PR #1357](https://github.com/flashserve/flash-linear-attention-npu/pull/1357)

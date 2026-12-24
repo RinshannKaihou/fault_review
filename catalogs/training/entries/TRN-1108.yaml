@@ -1,0 +1,59 @@
+id: TRN-1108
+legacy_ids: []
+slug: ops_transformer_ffn_worker_batching_invalid_expert
+aliases: []
+title: ffn_worker_batching 越界专家号计为有效
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: cann
+    component: ffn_worker_batching
+  behavior: arch35 NORM/同步接收只判 expert_id<1000000 无下界，越界/负专家号被计入 actualTokenNum 并搬进 y；out_num>session_num 未校验致越界写；V2 不拒非连续 Tensor。
+effect:
+  objects:
+  - 数值结果
+  - 训练样本流
+  - 梯度
+  detail: 950DT/CANN9.3.0：expertNum=8、18token中6个越界/负专家号actualTokenNum=18而golden12，ΣgroupList≠actualTokenNum；out_num>session_num越界写仍成功；V2收stride=2H非连续y返回0按连续写回。
+  visibility: 静默错误
+mitigation:
+  detect: 用 expertNum=8 的调度上下文混入 8/9/999999/-1/-5 专家号跑 ffn_worker_batching，核对 actualTokenNum 与 ΣgroupList；测 out_num>session_num 与非连续 y。
+  fix: '待定（#10208 open，2026-12-22；同问题 A2/A3 已由 #20203 修复，arch35 未修；未见修复 PR）'
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10208
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-3102
+original:
+  mechanism: 'cann/ops-transformer #10208（open，2026-12-22，Ascend 950DT/CANN 9.3.0，arch35 kernel）：ffn_worker_batching 存在三处缺陷，与 A2/A3 上 #8843/#8844/#8846 已由 #20203 修复者同型。1) NORM 与同步接收路径的排序判据只有上界 expert_id<1000000、无下界，专家号落在 [expert_num,1000000) 或负数时仍被计入 actualTokenNum 并搬进 y，groupList 无对应行（或写出越界专家号行），ΣgroupList≠actualTokenNum；实测 expertNum=8、18 token 中 6 个越界/负专家号，actualTokenNum=18 而 golden 12（两条用例 precision FAIL）。2) NORM 模式按 out_num×BS×(topK+1) 处理行但不校验 out_num≤session_num，超出输出容量时越界写 y、索引与 workspace 且返回成功。3) aclnnFfnWorkerBatchingV2GetWorkspaceSize 未做连续性校验，#20203 只补了 V1，V2 收到 stride=2H 的非连续 y 仍返回 0 并按连续布局写回。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10208
+  behavior: Ascend 950 上 MoE 训练用 ffn_worker_batching 分发 token 时，若路由上下文里混入越界或负的专家号，这些 token 会被当成有效 token 计入 actualTokenNum 并写进输出，groupList 与实际 token 数对不上，专家收到本不该有的输入、后续路由/梯度静默错；out_num 大于 session_num 或输出非连续时还会越界写或按错布局写回，接口照样返回成功。
+  trigger_surface: Ascend 950DT（arch35）+ CANN 9.3.0；ffn_worker_batching NORM/同步接收路径，expert_id 越界/负数；out_num>session_num；V2 非连续 y/索引输出
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail
+    uncertain:
+    - subsystem

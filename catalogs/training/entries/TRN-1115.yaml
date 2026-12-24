@@ -1,0 +1,93 @@
+id: TRN-1115
+legacy_ids: []
+slug: opsnn_arch22_manual_sync_missing_barriers
+aliases: []
+title: ops-nn arch22 三算子手动同步缺屏障
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: DeepNorm/FlatQuant/ARNDQ
+  behavior: AUTO_SYNC=false：DeepNorm Adds→Mul 缺 PIPE_V、FlatQuant 缺 S_MTE3/S_V、AddRMSNormDQ cut_d 缺 S_V/S_MTE3，racecheck 2/5/33 条竞争。
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: 910B/CANN 9.2.1-9.3.0：DeepNorm racecheck[2,2,2]补后0；FlatQuant 5条AIV竞争补后0（Cube6条WAW未决）；AddRmsNormDynamicQuant 33 ERROR；训练不报错，时序命中时前向激活/量化尺度/梯度可能静默错值。
+  visibility: 静默错误
+mitigation:
+  detect: 用 --soc=ascend910b --mssanitizer（AUTO_SYNC=false）编译三算子并跑 mssanitizer racecheck，覆盖 DeepNorm FP16/BF16/FP32、FlatQuant 向量核、AddRmsNormDynamicQuant cut_d；单点补屏障确认归零。
+  fix: DeepNorm 修复 !21413 merged；FlatQuant 修复 !21412 open；AddRmsNormDynamicQuant 修复 !21415 open（均未核实发布）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13589
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13590
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13606
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13607
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13608
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13609
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13610
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13611
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/issues/13681
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21416
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21417
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21418
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21419
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-nn/merge_requests/21420
+  kind: gitcode_pr
+relations:
+- kind: var
+  target: TRN-1075
+pattern: PAT-TRN-0111
+original:
+  mechanism: 'cann/ops-nn 2026-12-22 同批三 issue（#13589 closed、#13590 open、#13606 open；Atlas A2 Ascend 910B/arch22，CANN 9.2.1-9.3.0，编译期 AUTO_SYNC=false）：1) #13589 DeepNorm FP16 路径 L491 Adds 写 local_y_fp32 后 L498 EnQue 不保证 PIPE_V 内部串行，L500 Mul 覆写 local_x_fp32 并读 local_y_fp32，racecheck 稳定报 1 WAR+1 RAW（3 轮 [2,2,2]），L499 补 PipeBarrier<PIPE_V> 归零；BF16/FP32 两分支静态同构。2) #13590 FlatQuant 向量核 flat_quant_vec.h：CopyOutQuant 只等 V_MTE3 漏 S_MTE3（2 次 RAW），CalReduceMax 后 GetValue 缺 S_V（3 次 WAR），racecheck 共 5 条 AIV UB 竞争（总告警 11 含 Cube 6 条 WAW 未决）；定点补 S_MTE3/S_V 后 AIV 归 0。3) #13606 AddRmsNormDynamicQuant cut_d：reduce_common.h:167 GetValue 缺 S_V（5 WAR）、cut_d_kernel.h:326 缺 PIPE_S_V（26 WAR）、L111/114 SetValue 后缺 S_MTE3（2 RAW），共 33 ERROR。'
+  source: https://gitcode.com/cann/ops-nn/issues/13589 https://gitcode.com/cann/ops-nn/issues/13590 https://gitcode.com/cann/ops-nn/issues/13606
+  behavior: 在 Ascend 910B（arch22）上训练使用 DeepNorm、FlatQuant、AddRmsNormDynamicQuant 且以 AUTO_SYNC=false 手动同步编译时，这些核的向量指令之间缺 PIPE_V/S_MTE3/S_V 同步，mssanitizer racecheck 能稳定抓到 UB RAW/WAR/WAW 竞争（DeepNorm 2 条、FlatQuant 5 条、AddRmsNormDynamicQuant 33 条），补齐后告警归零；训练进程本身不报错，一旦时序命中，前向激活/量化尺度/梯度可能静默错值。
+  trigger_surface: Atlas A2 Ascend 910B（arch22）+ CANN 9.2.1/9.3.0；--soc=ascend910b --mssanitizer（AUTO_SYNC=false）编译 DeepNorm/FlatQuant/AddRmsNormDynamicQuant；mssanitizer racecheck
+  discovery: 2026-12-23 每日扫描
+  notes:
+  - 2026-12-24 补同仓库 AUTO_SYNC=false 手动同步新实例：#13607 AddLayerNorm 20 条、#13609 AddLayerNormGrad 102 条、#13610 AdaLayerNorm 71 条、#13611 DynamicQuant 74 条、#13608 ForeachNonFiniteCheckAndUnscale 21 条（closed）；#13681 FlatQuantHigh 950PR 4 处 AIV UB RAW（缺 S_MTE3）；修复 PR !21416/!21418/!21419/!21420 open、!21417 merged，发布未核实。
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  updates:
+  - date: '2026-12-23'
+    fields:
+    - pattern
+  - date: '2026-12-24'
+    fields:
+    - evidence
+    - original.notes
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - detail

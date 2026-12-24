@@ -1,0 +1,54 @@
+id: TRN-1169
+legacy_ids: []
+slug: deepspeed_inf_norm_nan_lost_by_rank
+aliases: []
+title: DeepSpeed inf 范数按 rank 静默丢 NaN
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: deepspeed
+    component: runtime.utils 范数归约
+  behavior: 四个分布式 norm/clip 助手把本地最大值送入 MAX collective；NaN 在 MAX 中丢失，NaN 位于 rank1 时有限 peer 的 3.0 胜出，rank0 持 NaN 才返回 -1/NaN
+effect:
+  objects:
+  - 梯度
+  - 优化器状态
+  detail: 2 rank CPU/Gloo：NaN 在 rank0 时 4 助手返回 -1 或 NaN，在 rank1 时全返回 3.0；clip_grad_norm_ 误放行；DeepSpeed 0.20.5（5ce1a8720）
+  visibility: 静默错误
+mitigation:
+  detect: 2 rank Gloo 跑 get_weight_norm/get_flattened_grad_norm/get_global_norm_of_tensors/clip_grad_norm_，交换 NaN 所在 rank 观察返回值
+  fix: '待定（#9391 open；建议本地 NaN 映射 +inf 后再 MAX，参考 ZeRO-3 #9325 口径）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-24'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9391
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'deepspeedai/DeepSpeed #9391（open，2026-12-23）：DeepSpeed 0.20.5（5ce1a8720），Ubuntu 26.04，PyTorch 2.13.0+cu130，2 个 CPU/Gloo 进程，一个 rank 持 [1,2,3]，另一个持 [1,2,NaN]，只交换 NaN 所在 rank：NaN 在 rank0 时 get_weight_norm/get_flattened_grad_norm/get_global_norm_of_tensors 返回 -1、clip_grad_norm_ 返回 NaN；NaN 在 rank1 时四个助手全部返回 3.0（有限 peer 的最大值胜出）。根因见 issue 列出的 deepspeed/runtime/utils.py L591-601 clipping、L694-701 flattened gradient、L800-807 weight、L1196-1216 tensor-list 路径：把本地最大值送入 MAX collective，NaN 在规约中丢失，仅检查规约后的值无法恢复 NaN。#9325 在 ZeRO-3 用本地 NaN 映射 +inf 再 MAX；issue 询问是否统一并测试 ZeRO-1/2。AI 辅助调查与复现；GPU 后端未验证。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9391
+  behavior: 用 DeepSpeed 分布式训练做 inf 范数梯度裁剪时，若坏梯度里的 NaN 出现在某一个 rank 上，四个 norm/clip 助手可能静默给出有限范数：同样把 [1,2,NaN] 放在 rank0 会报 -1/NaN（无效），只把它移到 rank1，get_weight_norm/get_flattened_grad_norm/get_global_norm_of_tensors/clip_grad_norm_ 全部返回 3.0，调用方以为梯度健康、overflow 检测被绕过。
+  trigger_surface: DeepSpeed 0.20.5（5ce1a8720），2 rank CPU/Gloo（GPU 未验证），norm_type=inf，get_weight_norm/get_flattened_grad_norm/get_global_norm_of_tensors/clip_grad_norm_，目标秩持有 NaN
+  discovery: 2026-12-24 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-24'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - effect

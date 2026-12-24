@@ -1,0 +1,58 @@
+id: INF-3152
+legacy_ids: []
+slug: fla_solve_tri_bf16_stage_requantization
+aliases: []
+title: SolveTri 分阶段反复舍入使求逆残差放大
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: SolveTri 64×64 中间结果存储
+  behavior: 矩阵乘加在 FP32 完成后，各轮求逆结果又转为 BF16，舍入误差被后续依赖前序结果的阶段放大。
+effect:
+  objects:
+  - 数值结果
+  detail: 同一量化输入的两版输出均有限，但相对 FP64 的最大绝对误差由旧版约 236 降至新版约 0.00288，求逆最大残差由约 321.59 降至约 0.00457。
+  visibility: 静默错误
+mitigation:
+  detect: 在首个 16×16 子块的严格下三角填入 1.45，其余置零。以量化后的 BF16 值 1.453125 构造 FP64 参考，分别检查阶段舍入仿真、求逆误差及 (I+X)Y−I 的最大绝对残差。
+  fix: 在分阶段求逆过程中使用 FP32 工作区和矩阵乘法，关闭 HF32，最后再转换输出。#341 已合入 main，#511 的验收规范提案仍开放。正式发布范围待核。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: '单算子固定输入的历史对照。与 #1192 的 KDA 前向幂链非有限值、#554 的 NTD 寻址问题分开。'
+evidence:
+- url: https://github.com/flashserve/flash-linear-attention-npu/issues/511
+  kind: github_issue
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/341
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/commit/2ed7b515c59908debae734f0dd48f895292bf3f2
+  kind: other
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/3cd89a3ff09cb4b8619ca1745a0dc54a032d4e08/fla/ops/ascendc/gdn/chunk_gdn_fwd/solve_tri/op_kernel/solve_tri_fp32.h
+  kind: other
+relations: []
+original:
+  mechanism: flashserve/flash-linear-attention-npu Ascend 910B 实测，BSND 形状 [1,64,1,64]，BF16 输入和输出，chunk_size=64。旧版 2ed7b515 在每轮 MCH/MBH 结束后经 Fixpipe 转存 BF16。新版 3cd89a3f 对 64×64 分支保留 FP32 工作区和 FP32 矩阵乘法，关闭 HF32，仅最终输出时转回 BF16。原始提案关注验收口径，精度损失由两个上游版本的实测对照支持，未据此认定旧实现违反原有精度约定。
+  source: 2026-12-23 历史补查。 https://github.com/flashserve/flash-linear-attention-npu/issues/511 https://github.com/flashserve/flash-linear-attention-npu/pull/341 https://github.com/flashserve/flash-linear-attention-npu/commit/2ed7b515c59908debae734f0dd48f895292bf3f2 https://github.com/flashserve/flash-linear-attention-npu/blob/3cd89a3ff09cb4b8619ca1745a0dc54a032d4e08/fla/ops/ascendc/gdn/chunk_gdn_fwd/solve_tri/op_kernel/solve_tri_fp32.h
+  behavior: 同一量化输入的两版输出均有限，但相对 FP64 的最大绝对误差由旧版约 236 降至新版约 0.00288，求逆最大残差由约 321.59 降至约 0.00457。上游同卡两轮结果一致。A3 共用该分支但未给出同条件实测，A5 和块长 128 不在本组结论内。
+  trigger_surface: Ascend 910B 实测，BSND 形状 [1,64,1,64]，BF16 输入和输出，chunk_size=64
+  discovery: 2026-12-23 NPU 历史补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - behavior

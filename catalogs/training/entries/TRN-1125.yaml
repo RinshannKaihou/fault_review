@@ -1,0 +1,52 @@
+id: TRN-1125
+legacy_ids: []
+slug: fla_triton_causal_conv1d_dense_dy_batch_stride
+aliases: []
+title: Triton 因果卷积反向按单头宽度跨批读取梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: triton-ascend
+    component: causal_conv1d_bwd_kernel
+  behavior: 定长分支把批次起点乘以单头宽度 K 寻址 dy，实际每步跨 H 个头、宽度为 D。第二个批次起会读到别的头或批次的上游梯度。
+effect:
+  objects:
+  - 梯度
+  detail: 定长多批多头反向中，即使每个样本的输入彼此独立，后续样本也可能得到错误的输入梯度，梯度形状仍然正常。
+  visibility: 静默错误
+mitigation:
+  detect: 令 B=2、H=2，给四个批头组合赋不同的常量 dy。比较整批反向和逐样本反向的 dx，再测单头、变长对照。
+  fix: https://github.com/flashserve/flash-linear-attention-npu/pull/31 已合入 main，按完整通道宽度计算定长批偏移。先前 https://github.com/flashserve/flash-linear-attention-npu/pull/30 被其取代，正式发布待核。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/31
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/30
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/041a793970c30406a8a8f2aba63820f1f39c04f2/fla/ops/triton/triton_core/causal_conv1d.py#L480-L524
+  kind: other
+relations: []
+original:
+  mechanism: causal_conv1d_bwd_kernel。Triton 源码 041a7939，非变长，USE_FINAL_STATE=False，B>1、H>1，dy 按 BHTK 存放。定长分支把批次起点乘以单头宽度 K 寻址 dy，实际每步跨 H 个头、宽度为 D。第二个批次起会读到别的头或批次的上游梯度。旧实现在定长模式令 bos=i_b*T，却仍使用 bos*K 跨批。以 B=2、H=2 为例，第二批第一个头会读第一批第二个头的 dy。#31 将定长批偏移改为 i_b*T*D，仅变长保留 bos*K。
+  source: 2026-12-23 NPU 全历史补查。 https://github.com/flashserve/flash-linear-attention-npu/pull/31 https://github.com/flashserve/flash-linear-attention-npu/pull/30 https://github.com/flashserve/flash-linear-attention-npu/blob/041a793970c30406a8a8f2aba63820f1f39c04f2/fla/ops/triton/triton_core/causal_conv1d.py#L480-L524
+  behavior: 定长多批多头反向中，即使每个样本的输入彼此独立，后续样本也可能得到错误的输入梯度，梯度形状仍然正常。该结论来自索引公式与已合并补丁。PR 只列出编译检查，未提供硬件运行结果或模型层面的失败数据。单批和单头不触发该偏移差异。
+  trigger_surface: Triton 源码 041a7939，非变长，USE_FINAL_STATE=False，B>1、H>1，dy 按 BHTK 存放。
+  discovery: 2026-12-23 NPU 全历史补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

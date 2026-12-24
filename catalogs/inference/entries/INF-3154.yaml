@@ -1,0 +1,50 @@
+id: INF-3154
+legacy_ids: []
+slug: fla_kda_postwu_scratch_ignores_tail_padding
+aliases: []
+title: KDA 按实际长度分配暂存区使补齐的尾块覆盖后续数据
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: ChunkKdaFwd PostWU
+  behavior: Host 按实际 token 数分配 post-Wu 暂存区，内核却按逐段补齐后的块数寻址。多个尾块写入相邻的 fwd_h 工作区和 uSeed。
+effect:
+  objects:
+  - 数值结果
+  - 隐状态
+  detail: A2 变长输入含 7 段、每段 73 或 74 个 token、HV=32 时，u、v_new、h 和 attn_out 可达 1e38 或出现 NaN。HV=8、16 及整块对照正常。
+  visibility: 数值异常
+mitigation:
+  detect: 固定总长度，改变分段和尾长，比较逐段向上取整后的总槽位与分配容量。分别检查 u、v_new、h、attn_out 和上游 w、Akk 是否仍为有限值。
+  fix: '以 hChunkCount × vHeads × chunkSize × kDim 分配暂存空间。https://github.com/flashserve/flash-linear-attention-npu/pull/920 于 2026-10-19 合入 v26.10.0，同组 #889 合入 main，#888 合入 v26.9.1。正式发布范围未核实。'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: 此条只覆盖暂存区容量不足。空序列使整个任务未运行时，后续张量可能保持全零，掩盖上游已出现的 NaN。
+evidence:
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/920
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/1b1161d2107495b563a16e298c8707db35677e38/fla/ops/ascendc/kda/chunk_kda_fwd/op_host/chunk_kda_fwd_tiling.cpp
+  kind: other
+relations: []
+original:
+  mechanism: flashserve/flash-linear-attention-npu，A2 chunk_kda_fwd 变长多序列，chunk_size=64，多个序列最后一块不足 64 个 token，HV=32。Post-WU 使用 WScratchOffset 按 flatChunk、块内行和通道访问暂存区。Host 的 tiling 原按 tokenHeads × K 个元素分配。每段分别补齐后所需的块槽位总数可大于实际 token 数，尾块写入相邻的 fwd_h 工作区及输出暂存 uSeed。#920 修改了分配公式，与内核按块寻址的上界一致。
+  source: 2026-12-23 历史补查。 https://github.com/flashserve/flash-linear-attention-npu/pull/920 https://github.com/flashserve/flash-linear-attention-npu/blob/1b1161d2107495b563a16e298c8707db35677e38/fla/ops/ascendc/kda/chunk_kda_fwd/op_host/chunk_kda_fwd_tiling.cpp
+  behavior: 修复报告记录 A2 上 7 段每段 73 或 74 个 token、HV=32 时，u、v_new、h、attn_out 可达 1e38 或出现 NaN，而 gk、Aqk、Akk、w、qg、kg 保持有限。同分段改为 HV=8 或 16，或使用整块对照时正常。另有空段调度遗漏会使后续量保持全零，检查上游 u 已能看到 NaN。
+  trigger_surface: A2 chunk_kda_fwd 变长多序列，chunk_size=64，多个序列最后一块不足 64 个 token，HV=32
+  discovery: 2026-12-23 NPU 历史补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

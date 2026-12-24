@@ -1,0 +1,58 @@
+id: TRN-1159
+legacy_ids: []
+slug: opstransformer_moe_init_routing_v2_scatter_tiling_rows
+aliases: []
+title: MoeInitRoutingV2 scatter 行循环上扩竞争
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: MoE路由
+    stack: cann
+    component: MoeInitRoutingV2 tiling
+  behavior: 950PR dropPadMode=0、scatterMode=1 且多核分摊后 perCoreRows<8 时，Host tiling 将行循环行数上钳到8，kernel 未按本核行数截断。
+effect:
+  objects:
+  - 数值结果
+  - 训练样本流
+  detail: x=[32,128] FP16/K=2 下 needCoreNum=32、perCoreRows=2 被扩为 8：racecheck 90 处跨核 GM WAW、memcheck 29 条写越界，总写入 244 行 vs 逻辑 64 行
+  visibility: 静默错误
+mitigation:
+  detect: 950PR CANN 9.3.0 构造 N=32,K=2,activeNum=0、dropPadMode=0、expertNum=8 跑 mssanitizer racecheck/memcheck，检查 expandedXGm 写行数与越界
+  fix: 待定（#10290 open；建议 Host 不再上钳行循环计数并按 coreRows 约束索引/写回，未见修复 MR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-24'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10290
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-transformer #10290（open，2026-12-23）：Ascend 950PR（Ascend950PR_9579）CANN 9.3.0（weekly 20261216），aclnnMoeInitRoutingV2 在 dropPadMode=0（Dropless）且 scatterMode=1 准入路径下，多核分摊后每核行数 perCoreRows<8（示例 x=[32,128] FP16、expertIdx=[32,2] INT32、activeNum=0、expertNum=8、expertTokensCountOrCumsumFlag=1：总激活 64 行、56 核下 needCoreNum=32、perCoreRows=2），Host tiling CalculateScatterOutBufferParams 把 actualPerCorePerLoopRows/perCoreLastLoopRows/lastCoreLastLoopRows 全部向上钳到 MIN_ALIGN_ROWS=8，且 lastCorePerLoopRows 直接等于 actualPerCorePerLoopRows；Kernel Process 把 perLoopRows=8/lastLoopRows=8 传给 CopyInDstToSrcIndices 与 ScatterOutCompute，ScatterOutOneBlock 只按 Min(outPosRowsNum, activateRows-outPosStartIdx) 截断不受 coreRows=2 约束。结果 90 处跨核 GM WAW（29×3+2+1）、memcheck 29 条 GM 写越界（moe_v2_scatter_out_batch_row.h:125），总计写入 244 行（62,464B）vs 逻辑 64 行（16,384B），放大 3.8125×；尾核还会逻辑越界读 dstToSrcIndexGm 相邻 workspace。'
+  source: https://gitcode.com/cann/ops-transformer/issues/10290
+  behavior: 在 Ascend 950PR 上训练 MoE 使用 MoeInitRoutingV2（Dropless、scatterMode=1）且单核分摊行数少于 8 时，接口正常返回，但多个核会把行循环按 8 行上扩，重叠写入 expandedXGm 并越界读索引：racecheck 稳定报 90 处跨核 GM WAW、memcheck 报 29 条写越界，实际写入 244 行而逻辑只应 64 行（3.81 倍），输出行与索引可能被覆盖或带入未初始化数据。
+  trigger_surface: Ascend 950PR (Ascend950PR_9579)，CANN 9.3.0，aclnnMoeInitRoutingV2，dropPadMode=0、scatterMode=1、perCoreRows<8（如 N=32,K=2,activeNum=0,expertNum=8）
+  discovery: 2026-12-24 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-24'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: MoE路由
+    rewritten:
+    - behavior

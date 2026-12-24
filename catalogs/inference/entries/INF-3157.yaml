@@ -1,0 +1,67 @@
+id: INF-3157
+legacy_ids: []
+slug: fla_kda_rejects_previous_accept_on_shrunk_query
+aliases: []
+title: KDA 按本轮查询长度校验上轮接受数导致状态漏写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: RecurrentKda 状态校验
+  behavior: 二维状态索引表保存上一轮的历史槽，设备侧却用本轮序列长度限制上一轮的接受数。查询缩短时，合法状态槽被拒绝，内核提前返回。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: A3、状态窗口宽 6、上轮接受 5 个 token 时，当前长度为 1 或 2 的 12 条用例未通过，长度为 6 的 6 条对照通过。受影响请求的输出与状态未写入。
+  visibility: 静默错误
+mitigation:
+  detect: 在同一状态窗口下缩短当前查询，预置可识别的输出和状态，逐请求与 CPU 递推比较。改变接受数后分别检查普通执行与图回放。
+  fix: 二维索引按 ssmStateStride_ 校验，单维 packed 索引沿用序列长度。https://github.com/flashserve/flash-linear-attention-npu/pull/1049 尚未合入，正式发布未核实。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-23'
+remarks: 与 INF-2552 的历史接受数上界误用相同。这里仅确认 KDA 提前返回造成漏写。端到端试验还修改了框架元数据，不据此推断单一修复消除了复读。
+evidence:
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/1049
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/8604cba708fe4e59fc72bdccaf39e29efa0da128/fla/ops/ascendc/kda/recurrent_kda/op_kernel/arch35/recurrent_kda.h
+  kind: other
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/8604cba708fe4e59fc72bdccaf39e29efa0da128/fla/ops/ascendc/kda/recurrent_kda/op_kernel/recurrent_kda.h
+  kind: other
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/8604cba708fe4e59fc72bdccaf39e29efa0da128/tests/atk/recurrent_kda/README.md
+  kind: other
+relations:
+- kind: var
+  target: INF-2552
+pattern: PAT-INF-0273
+original:
+  mechanism: flashserve/flash-linear-attention-npu，Ascend A3 910_9362、CANN 9.2.1，recurrent_kda 使用二维投机状态索引，上轮接受数大于本轮查询长度且不超过状态行宽。通用和 arch35 内核的旧校验都在 acceptedTokenNum > seqLen 时返回 false，导致该请求未写入输出和状态。二维状态表的列索引对应上轮历史窗口，和本轮查询长度可以不同。#1049 提议二维索引改用 ssmStateStride_ 作为上界，保留一维 packed 的原约束。设备验证仅报告了 A3。
+  source: 2026-12-23 历史补查。 https://github.com/flashserve/flash-linear-attention-npu/pull/1049 https://github.com/flashserve/flash-linear-attention-npu/blob/8604cba708fe4e59fc72bdccaf39e29efa0da128/fla/ops/ascendc/kda/recurrent_kda/op_kernel/arch35/recurrent_kda.h https://github.com/flashserve/flash-linear-attention-npu/blob/8604cba708fe4e59fc72bdccaf39e29efa0da128/fla/ops/ascendc/kda/recurrent_kda/op_kernel/recurrent_kda.h https://github.com/flashserve/flash-linear-attention-npu/blob/8604cba708fe4e59fc72bdccaf39e29efa0da128/tests/atk/recurrent_kda/README.md
+  behavior: 上一轮接受 5 个 token、窗口宽 6 时，当前长度 1 或 2 的 12 个缩窗用例都未通过，长度 6 的 6 个控制用例通过。作者报告未写的输出会被后续计算消费。修改校验后原 18 条均通过。另 24 项输出及状态检查从 12 项失败变为全部通过，2 项 NPUGraph 回放从全部失败变为全部通过。
+  trigger_surface: Ascend A3 910_9362、CANN 9.2.1，recurrent_kda 使用二维投机状态索引，上轮接受数大于本轮查询长度且不超过状态行宽
+  discovery: 2026-12-23 NPU 历史补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  updates:
+  - date: '2026-12-24'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem
+    - effect

@@ -1,0 +1,55 @@
+id: TRN-1103
+legacy_ids: []
+slug: verl_delta_sharded_retry_false_commit_stale_weights
+aliases: []
+title: verl delta_sharded 重试假成功致旧权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: RL训练回路
+    stack: verl
+    component: delta_sharded 权重同步
+  behavior: delta_sharded默认verify_every=0，apply失败后失败尝试未让所有sender/rank的delta基线失效，trainer权重未变时重试update_weights仍返回成功并推进step，缺失更新未安装。
+effect:
+  objects:
+  - 模型权重
+  - 训练信号
+  - 训练轨迹
+  detail: rollout 侧 apply 失败可见，但按其提示重试在 trainer 权重不变时返回成功；applied step 前进、generation 恢复，rollout 仍用旧权重生成，logprob/reward 随之偏离；单稠密 BF16 参数即可复现。
+  visibility: 静默错误
+mitigation:
+  detect: 用单稠密 BF16 参数注入 rollout apply 失败，按 update_weights 提示重试且 trainer 权重不变，检查 applied step 与 rollout 实际权重是否等于目标版本。
+  fix: 待定（#9420 open，2026-12-22；建议失败后跨所有 sender 失效 delta 基线并重播种；未见修复 PR）
+labels:
+  stage:
+  - rl
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://github.com/verl-project/verl/issues/9420
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'verl-project/verl #9420（open，2026-12-22，eb5e6920）：verl/checkpoint_engine/base.py L678-685 在 rollout 侧 apply 失败后提示调用方再次 update_weights；delta_sharded 且默认 verify_every=0 时，失败尝试未让所有 sender/rank 的 delta 基线失效，trainer 权重未变的重试仍返回成功并推进 _applied_global_steps，恢复 generation，但缺失更新从未安装到 rollout。单稠密 BF16 参数即可复现，不依赖 MoE 命名或 CUDA copy 竞态；首次失败有可见报错，问题在重试假成功。issue 期望成功重试意味着每个 rollout replica 已安装目标权重，失败后自动重建共享基线、drain 失败尝试、只有全员确认才清除 _weights_dirty/推进 step，并补 resume 权重与 fresh export 对比的回归测试。'
+  source: https://github.com/verl-project/verl/issues/9420
+  behavior: verl 使用 delta_sharded 增量同步权重时，rollout 一次 apply 失败后按框架提示重试 update_weights，接口返回成功、训练继续推进并恢复生成，但 rollout 侧仍停留在旧权重；新生成的 logprob、reward 与 advantage 基于陈旧策略，训练信号和轨迹静默偏离。首次失败日志可见，重试的假成功无任何提示。
+  trigger_surface: verl checkpoint_engine delta_sharded，默认 verify_every=0；rollout-side apply 失败后 trainer 权重未变时重试；单参数即可触发
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

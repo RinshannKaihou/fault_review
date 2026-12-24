@@ -1,0 +1,62 @@
+id: TRN-1121
+legacy_ids: []
+slug: mindspore_random_categorical_fp16_cdf
+aliases: []
+title: mindspore RandomCategorical FP16 CDF 截断
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 解码/采样
+    stack: mindspore
+    component: RandomCategorical
+  behavior: RandomCategorical 在 FP16 直接用 half 累加 CDF，running_total 在 2048 饱和停滞，所有 ≥2048 的类被丢弃，并可能采到越界类号 num_classes。
+effect:
+  objects:
+  - 输出分布
+  - 数值结果
+  detail: Ascend AICPU 与 CPU kernel 均复现：FP16 logits 类别数 >2048 时 CDF 在 2048 停滞，≥2048 类采样概率为 0，且可能返回越界索引 num_classes；接口不报错，分布严重偏斜。
+  visibility: 静默错误
+mitigation:
+  detect: 用 FP16 logits（num_classes>2048，如 4096）在 Ascend AICPU 与 CPU 上跑 RandomCategorical，统计 ≥2048 类的采样频率并检查是否出现 num_classes 越界索引。
+  fix: 待定（#30006 open，2026-12-22；定位 random_categorical.cc 在 T=Eigen::half 中累加 CDF，未见修复 PR）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://atomgit.com/mindspore/mindspore/issues/30006
+  kind: gitcode_issue
+relations:
+- kind: cross
+  target: INF-3111
+original:
+  mechanism: 'mindspore/mindspore #30006（open，2026-12-22）：mindspore/ops/kernel/ascend/aicpu/aicpu_ops/cpu_kernel/ms_kernel/random_categorical.cc L61-93 的 RandomCategoricalCpuKernel::RandomCategoricalCompute<T,S> 为 float16 注册（L116-122、L133），但 cdf 张量与 running_total 直接用 T=Eigen::half 分配和累加：cdf=(logits-max_logit).exp() 后 running_total += cdf(j) 在 half 精度下到 2048 饱和停滞（2048 之后再加任何值都不变），导致所有类别号 ≥2048 的采样概率为 0；后续抽样还可能返回越界类号 num_classes（CDF 末端与随机数比较/取值边界）。Ascend AICPU 与 CPU 两条路径均复现，接口不报错，输出的类别分布被静默截断。'
+  source: https://atomgit.com/mindspore/mindspore/issues/30006
+  behavior: 在 Ascend 上用 MindSpore 的 RandomCategorical 对 FP16 logits 做采样（类别数 >2048，如 4096 类词表/动作）时，累积分布用 half 计算在 2048 处饱和，所有编号 ≥2048 的类别永远不会被采到，还可能抽到 num_classes 这种越界类号；调用正常无报错，表现为采样分布严重偏斜或下游索引越界，需要对照理论分布或用大词表才看得出。
+  trigger_surface: MindSpore Ascend AICPU 与 CPU kernel；RandomCategorical，logits dtype=float16，num_classes>2048（如 4096）
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  updates:
+  - date: '2026-12-23'
+    fields:
+    - relations
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: 解码/采样

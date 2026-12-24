@@ -1,0 +1,65 @@
+id: TRN-1147
+legacy_ids: []
+slug: ops_cv_grid_sampler_grad_stale_gather
+aliases: []
+title: GridSampler 确定性反向将工作区残留值累加到输入梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: GridSampler2DGradSimtDet
+  - subsystem: 算子/内核
+    stack: cann
+    component: GridSampler3DGrad
+  behavior: 确定性内核的发射线程清零 tmpOut，但 VF 线程可能未读到新值。2D 小网格只写少量槽，汇总时扫描全部 256 个槽，索引为零的旧值会累加到 dx[0]。
+effect:
+  objects:
+  - 梯度
+  detail: Muse / NaViT 类场景中，作者报告输入梯度仅首元素出现约 512 或更大的偏差，同输入单独回放常恢复正常。3D 反向的独立报告中，BF16 在 6 次独立进程试验中均出现首次与后续 inputGrad 逐位不一致，gridGrad 不变。
+  visibility: 不可复现
+mitigation:
+  detect: 固定输入，在干净和预填已知非零值的工作区下分别跑小网格反向，另测大网格后复用工作区。逐元素对照独立参考，单独检查 dx[0]，比较同一进程首次与后续执行及多进程首轮结果。3D 另测 BF16 反射填充与 FP32 对照。
+  fix: '!2426 修复 #1543 的 3D 路径。!3085 与 !3106 于 2026-11-28 合入 2D 修复，将清槽移入 ZeroTmpOutVf，经 SyncAll 后再计算。!3085 同时移除 3D 重复的 dx 清零，输出仍由框架按 InitValue(0) 初始化。 https://gitcode.com/cann/ops-cv/merge_requests/3085 发布版本未核实。'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: 维护者确认读写路径不一致，已核对 !3085 合入的 2D 内核补丁。模型现象与真机验证均来自公开报告，未独立复现。3D 案例作为同因旁证。
+evidence:
+- url: https://gitcode.com/cann/ops-cv/issues/2176
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-cv/merge_requests/3085
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-cv/merge_requests/3106
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-cv/issues/1543
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-cv/merge_requests/2426
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-cv/blob/c332b0ef71f82e4de950634b64ec3e1c5b1ec59d/image/grid_sampler2_d_grad/op_kernel/arch35/grid_sampler2_d_grad_simt_det.h
+  kind: other
+relations: []
+original:
+  mechanism: 'Ascend950、ACL_OPT_DETERMINISTIC=1、BF16 网格采样反向。#2176 报告在 CANN 9.2.x 上使用非连续位置嵌入、双线性插值与零填充，网格很小但非空，gridSize×batch 为 4。#1543 的 3D 对照使用反射填充。Ascend950 的确定性 SIMT 内核由发射线程在 Init 中清零 tmpOut，VF 线程经裸 GM 指针读写同一组索引和值，读侧可能看不到清零结果。2D 小网格只写少数槽位，汇总时仍扫描全部 256 个槽。若旧槽的索引为零，原子加会将残值计入 dx[0]。!2426 修复 #1543 的 3D 路径。!3085 与 !3106 于 2026-11-28 合入 2D 修复，将清槽移入 ZeroTmpOutVf，经 SyncAll 后再计算。!3085 同时移除 3D 重复的 dx 清零，输出仍由框架按 InitValue(0) 初始化。'
+  source: 2026-12-23 NPU 历史补查。 https://gitcode.com/cann/ops-cv/issues/2176 https://gitcode.com/cann/ops-cv/merge_requests/3085 https://gitcode.com/cann/ops-cv/merge_requests/3106 https://gitcode.com/cann/ops-cv/issues/1543 https://gitcode.com/cann/ops-cv/merge_requests/2426 https://gitcode.com/cann/ops-cv/blob/c332b0ef71f82e4de950634b64ec3e1c5b1ec59d/image/grid_sampler2_d_grad/op_kernel/arch35/grid_sampler2_d_grad_simt_det.h
+  behavior: Muse / NaViT 类场景中，作者报告输入梯度仅首元素出现约 512 或更大的偏差，同输入单独回放常恢复正常。3D 反向的独立报告中，BF16 在 6 次独立进程试验中均出现首次与后续 inputGrad 逐位不一致，gridGrad 不变。!3085 报告在 950PR、CANN 9.3.0 上，修复前预填工作区可稳定复现，修复后 4 次预填均与干净工作区结果一致。2D 205 例和 3D 200 例 ATK 比对报告的是失败集合与内置版本一致。
+  trigger_surface: Ascend950、ACL_OPT_DETERMINISTIC=1、BF16 网格采样反向。#2176 报告在 CANN 9.2.x 上使用非连续位置嵌入、双线性插值与零填充，网格很小但非空，gridSize×batch 为 4。#1543 的 3D 对照使用反射填充。
+  discovery: 2026-12-23 NPU 历史补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      visibility:
+        from: 静默错误
+        to: 不可复现

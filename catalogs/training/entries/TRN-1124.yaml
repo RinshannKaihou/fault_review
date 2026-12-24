@@ -1,0 +1,63 @@
+id: TRN-1124
+legacy_ids: []
+slug: fla_preprocess_bwd_merged_stale_scale
+aliases: []
+title: 反向预处理连续切换 scale 后沿用前次缩放
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: PreProcessBwdKernelMerged
+  behavior: 同进程连续调用时缩放值未随参数切换。GetWorkspaceSize 接收 scale 和 chunkSize，但 DFX_IN 未列出两者，疑似复用旧执行参数。
+effect:
+  objects:
+  - 数值结果
+  - 梯度
+  detail: 同进程同线程连续调用，形状、类型、门控模式及序列配置相同但 scale 不同，调用均成功，dhm 的 E_r 偏离当前参数对应结果；23 个失败用例全部集中在 60 个同键异 scale 样本，交换调用顺序仍复现。
+  visibility: 静默错误
+mitigation:
+  detect: 固定 BF16 和 chunk_size=64，以 1.0 和 128^(-0.5) 为两种 scale。正序、倒序各启动新进程，组内同线程连续调用。逐次将 dhm 与 CPU 参考分区对照。
+  fix: 待定。维护者已在 A2 和 A5 复现，拟排查 ExecutorCache 的缓存键与参数传递。未核实修复提交。
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: 仅确认 scale 的顺序依赖。chunkSize 同样未列入 DFX_IN，其独立影响待核实。
+evidence:
+- url: https://github.com/flashserve/flash-linear-attention-npu/issues/1552
+  kind: github_issue
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/f589e5b4f8bbd2c5f2cc51d8b33128eceb22e4bf/fla/ops/ascendc/cp/pre_process_bwd_kernel_merged/op_host/op_api/aclnn_pre_process_bwd_kernel_merged.cpp#L153-L193
+  kind: other
+relations: []
+original:
+  mechanism: 'flashserve/flash-linear-attention-npu #1552（Ascend 950PR，CANN 9.2.1，torch_npu 2.12.0，源码基线 f589e5b4f8）：aclnnPreProcessBwdKernelMergedGetWorkspaceSize 接收 scale 和 chunkSize，但 L2_DFX_PHASE_1 的 DFX_IN 只列出张量等输入。报告中同形状异 scale 的后续计算表现出先前缩放的特征，倒序执行时失配样本随之改变。缓存键遗漏是与源码和对照现象相符的解释，缺少执行器命中轨迹，尚待确认。'
+  source: 2026-12-23 NPU 定向补查。https://github.com/flashserve/flash-linear-attention-npu/issues/1552 https://github.com/flashserve/flash-linear-attention-npu/blob/f589e5b4f8bbd2c5f2cc51d8b33128eceb22e4bf/fla/ops/ascendc/cp/pre_process_bwd_kernel_merged/op_host/op_api/aclnn_pre_process_bwd_kernel_merged.cpp#L153-L193
+  behavior: 在同一个进程中改变反向预处理算子的 scale，调用均成功，dhm 的 E_r 部分却偏离当前参数对应的结果。报告的 23 个失败用例全部集中在 60 个同键异 scale 的样本中。维护者在 A2 和 A5 上交换调用顺序仍能复现。
+  trigger_surface: 同进程同线程连续调用 npu_pre_process_bwd_kernel_merged，张量形状、类型、门控模式及序列配置相同，scale 不同。可用 BF16、chunk_size=64，对比 1.0 和 128^(-0.5) 两种缩放，倒序对照另起进程。
+  discovery: 2026-12-23 NPU 定向补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 运行时/执行
+        to: 算子/内核
+      effect:
+        from: 梯度
+        to: 数值结果
+    rewritten:
+    - detail

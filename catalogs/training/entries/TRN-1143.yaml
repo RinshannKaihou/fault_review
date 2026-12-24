@@ -1,0 +1,69 @@
+id: TRN-1143
+legacy_ids: []
+slug: ops_cv_grid_sampler2d_backward_empty_grid_stale_grad
+aliases: []
+title: GridSampler2D 反向在空采样网格下返回残留梯度
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: GridSampler2DBackward
+  behavior: 空 grid 使 Host 直接置 workspaceSize=0 并返回成功，未给仍非空的 inputGrad 安排清零。调用方预分配的梯度缓冲保留旧值。
+effect:
+  objects:
+  - 梯度
+  detail: SAM3 LoRA 微调中，仅使用文本提示时几何采样网格为空。作者报告本应为零的输入梯度随内存复用变为非零，出现梯度爆炸。
+  visibility: 静默错误
+mitigation:
+  detect: 按 MR 的合法形状取 FP32 input/dx=[1,1,5,8]、grid=[1,0,3,2]、gradOutput=[1,1,0,3]，预填非零哨兵后运行完整反向，逐元素断言 dx 为零。分别覆盖仅请求 dx、同时请求两个梯度、C=0 且 gridGrad 非空。另用非空网格对照。
+  fix: https://gitcode.com/cann/ops-cv/merge_requests/1913 于 2026-10-12 合入。按 outputMask 对非空 inputGrad 和 gridGrad 分别执行 Fill(0) 与 ViewCopy，返回实际工作区大小。发布版本未核实。
+labels:
+  stage:
+  - sft
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-23'
+remarks: 已核实合入补丁中的 Host 早退与清零机制。SAM3 现象及梯度数值来自作者报告，未独立复现。MR 的三个单测仅检查工作区查询成功。
+evidence:
+- url: https://gitcode.com/cann/ops-cv/issues/1156
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/ops-cv/merge_requests/1913
+  kind: gitcode_pr
+- url: https://gitcode.com/cann/ops-cv/blob/76bda72ab083a01190c008e2206e61d63a98f371/image/grid_sampler2_d_grad/op_host/op_api/aclnn_grid_sampler2d_backward.cpp
+  kind: other
+- url: https://gitcode.com/cann/ops-cv/blob/76bda72ab083a01190c008e2206e61d63a98f371/image/grid_sampler2_d_grad/tests/ut/op_host/op_api/test_aclnn_grid_sampler2d_backward.cpp
+  kind: other
+- url: https://gitcode.com/cann/ops-cv/issues/1408
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: TRN-0275
+pattern: PAT-TRN-0069
+original:
+  mechanism: 'cann/ops-cv #1156 报告昇腾 910B3、CANN 8.5.0、torch_npu 上的 SAM3 LoRA 微调。仅提供文本提示时，几何分支可传入零采样点的网格。输入特征非空时，inputGrad 仍与输入等形，数学上各点的梯度贡献之和应为零。核对 !1913 的 Host 补丁可见，aclnnGridSampler2DBackward 的空张量分支原先只置 *workspaceSize=0，释放执行器后返回 ACLNN_SUCCESS，未安排任何写出。若调用方以 new_empty_strided 预分配输出并复用内存，原有内容便会作为梯度返回。修复逐项检查 outputMask 和输出空性，对需要的非空梯度安排 Fill(0) 和 ViewCopy。MR 评审及测试文件显示，新增三例只检查 TestGetWorkspaceSize 返回成功，未断言梯度数值。'
+  source: 2026-12-23 NPU 历史补查。 https://gitcode.com/cann/ops-cv/issues/1156 https://gitcode.com/cann/ops-cv/merge_requests/1913 https://gitcode.com/cann/ops-cv/blob/76bda72ab083a01190c008e2206e61d63a98f371/image/grid_sampler2_d_grad/op_host/op_api/aclnn_grid_sampler2d_backward.cpp https://gitcode.com/cann/ops-cv/blob/76bda72ab083a01190c008e2206e61d63a98f371/image/grid_sampler2_d_grad/tests/ut/op_host/op_api/test_aclnn_grid_sampler2d_backward.cpp
+  behavior: 作者报告仅文本提示的 SAM3 微调出现梯度爆炸。其对照中，干净内存的原生反向和手写反向均得到零范数，复用预填非零内容的缓冲时，原生反向返回非零梯度，范数达 5,873,643。报告表中的 grad_output 空间尺寸与所列空 grid 不匹配，因此这些数值只作作者陈述，未据此认定原表可直接复现。MR 新增测试提供形状相容的空网格用例，未给端到端训练回归。
+  trigger_surface: FP32 网格采样反向，grid 高为零而输入特征非空，outputMask 请求 inputGrad。修复同时覆盖零通道输入且 gridGrad 非空的情形。
+  discovery: 2026-12-23 NPU 历史补查
+  notes:
+  - '2026-12-23 #1408 报告 A2 的两段调用都返回成功，但非空的被选梯度仍为预填值。作者同时指出当时所读源码中已有清零分支。 与 TRN-1143 症状一致。未证明实测运行包包含 !1913，不能据此认定修复失效或存在另一个根因。 核对运行包版本和实际算子路径，在同一形状、outputMask 和预填值下对照已合入修复的版本。'
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  updates:
+  - date: '2026-12-23'
+    fields:
+    - evidence
+    - original.notes
+  - date: '2026-12-24'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []

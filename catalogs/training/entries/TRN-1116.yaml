@@ -1,0 +1,52 @@
+id: TRN-1116
+legacy_ids: []
+slug: opsnn_rmsnorm_merge_n_broadcast_overlap
+aliases: []
+title: RmsNorm merge_n 广播重叠与缺屏障致错值
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: cann
+    component: RmsNorm merge_n 910B
+  behavior: merge_n 模板 BroadcastGamma 以 src==dst 重叠广播，平台按同址拷贝产生系统性错值；倍增 Muls 链缺 PipeBarrier；perf 路径 src2RepStride=0 多 repeat 退化单标量。
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: 910B tiling key 2/4、numColAlign≤2000：fp16 (512,256) sum 偏差 -19.8%，(100,2000) 等 bf16 错；倍增链 fp16 (4096,128) 非确定错含 NaN；perf 路径后续行退化为单标量；PR !21326 merged。
+  visibility: 静默错误
+mitigation:
+  detect: 对 RmsNorm 910B merge_n（tiling key 2/4）用 fp16/bf16 (512,256)、(100,2000)、(4096,128) 与参考对比；覆盖 isPerformance=1 路径，检查行级偏差与重复运行非确定性。
+  fix: 修复 PR https://gitcode.com/cann/ops-nn/pull/21326 （merged，2026-12-22；发布未核实）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/pull/21326
+  kind: gitcode_pr
+relations: []
+original:
+  mechanism: cann/ops-nn PR !21326（merged，2026-12-22，910B RmsNorm merge_n 模板 tiling key 2/4，numColAlign≤2000）：1) BroadcastGamma 原以 in-place 调 BroadCast(gammaLocal,gammaLocal,...)，源范围被目标完全包含，平台对该重叠的内部处理不可靠（反汇编为 dst 基址==src 基址的拷贝循环），完整流水下产生确定性错误数据：fp16 (512,256) sum 偏差 -19.8%，(100,2000)、(512,256) bf16 系统性偏差，racecheck 同步报错；约 230 组 (ncA,rowFactor) 探针证实重叠为未定义行为。2) 前序提交把 in-place 广播改倍增 Muls 链，但链内跨指令 RAW 依赖无 PipeBarrier，fp16 (4096,128) 同输入多次运行出现非确定错与 NaN。3) isPerformance=1 的 mulRepeat 使用 src2RepStride=0 多 repeat 读取退化，gamma 乘法首行正确、后续行退化为单标量（行级误差 std=0）。PR 改为逐行互斥 Muls、裁剪不读行、perf 分支整块连续乘，构造性消除；310P 同步获益。
+  source: https://gitcode.com/cann/ops-nn/pull/21326
+  behavior: 在 Ascend 910B 上训练用 RmsNorm 的 merge_n 模板（910B、tiling key 2/4、numColAlign≤2000）时，gamma 广播存在 src/dst 重叠与缺屏障，部分形状（fp16 512×256、100×2000、bf16 512×256）输出系统性偏错（sum 可差 19.8%），(4096,128) 甚至同输入多次运行结果不稳定并出现 NaN；isPerformance=1 路径下 gamma 乘法从第二行起退化为单标量。接口无报错，loss 可能只是缓慢异常，必须逐元素对拍才能发现。
+  trigger_surface: Ascend 910B（arch22）+ RmsNorm merge_n 模板 tiling key 2/4、numColAlign≤2000；fp16/bf16 (512,256)、(100,2000)、(4096,128)；isPerformance=1
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

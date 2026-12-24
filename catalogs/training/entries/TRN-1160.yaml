@@ -1,0 +1,54 @@
+id: TRN-1160
+legacy_ids: []
+slug: hccl_950_aiv_alltoall_allgather_sync_missing
+aliases: []
+title: 950 AIV AllToAll/AllGather 缺同步致覆写
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 集合通信
+    stack: cann
+    component: AIV Mesh 集合通信核
+  behavior: 950 AIV 对称内存路径：AlltoAll 小档 tag>=2 跳过入口同步即远端写 recvBuf；AllGatherV2 512KB 边界因 >=/<= 重叠关闭消费握手与 BarrierAll
+effect:
+  objects:
+  - 数值结果
+  - 训练轨迹
+  detail: 较快的 rank 可在对端读取 recvBuf 时写入下一轮数据，或 3 次以上异步 AllGather 复用 ping/pong 槽覆写；#1229 双卡 plog 已实证命中路径，#1228 为静态审计+形式化
+  visibility: 静默错误
+mitigation:
+  detect: 950PR AIV 模式启用对称内存，按 issue 尺寸（AlltoAll rank2 dataSize 512KB；AllGather len*4=524288B、同流连续异步 3 次）跑 racecheck/plog 并核对 recvBuf 内容
+  fix: 待定（#1228/#1229 open；#1229 建议 L143 改 > 或 L373 改 <；未见修复 MR）
+labels:
+  stage:
+  - pretrain
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-24'
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/hccl/issues/1228
+  kind: gitcode_issue
+- url: https://gitcode.com/cann/hccl/issues/1229
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/hccl #1228/#1229（均 open，2026-12-22/23，Ascend 950PR&950DT，CANN 9.3.0 weekly.20261216，源码三版本构建基线 a71637a9/9.3.0 c2183073/master 6783eb5b 字节一致）：1）#1228 AivAllToAllMesh1D::ProcessSymSmall（aiv_all_to_all_mesh_1D.h:217-242,429-448）在 op.tag_>=2 时 IsFirstOP 为 false，跳过 BarrierForFirstOP 直接 PushSlice(r) 远端写对端用户 recvBuf（GetGmSymOut(r)），既无 BarrierAll 也无 per-peer ready 握手，与同文件 SymLargePull 和 AllGather 小档的两段式握手对比属遗漏；在迭代训练 Compute(recvBuf)->AlltoAll(recvBuf) 中快 rank 可覆写慢 rank 仍在读取的 recvBuf，属跨 rank WAR 竞争（三版本源码静态审计+双求解器形式化，未在对称内存集群异步压测）。2）#1229 AivAllGatherV2Mesh1DWrite 在 512KB 精确边界：L373 len*sizeof(T)<=DATA_LIMIT 判 pingpong=true 跳过 BarrierAll，同时 L143 count*sizeof(T)>=DATA_LIMIT 跳过 RunCtrlCore（无 PublishCtrlCoreReady/WaitCtrlCoreConsumed）；仅 2 个 ping/pong 槽，同流连续异步提交 3 次 512KB HcclAllGather 时快卡可向慢卡仍在消费的槽写下一轮数据（双卡 950PR plog 已实证 512KB 命中写语义路径与 core num[24]；异步错值未实机复现，3~7 卡为源码理论范围）。'
+  source: https://gitcode.com/cann/hccl/issues/1228 https://gitcode.com/cann/hccl/issues/1229
+  behavior: 在 Ascend 950PR/950DT 上训练使用 HCCL AllToAll/AllGather（AIV 模式，尤其对称内存或 512KB 精确尺寸、连续异步发起 3 次以上）时，接口正常返回，但跨 rank 同步缺失会导致快卡把下一轮数据写进慢卡仍在读取的 recvBuf 或 ping/pong 槽，静默覆盖数据，表现为训练 loss/梯度偶发损坏；#1228 为静态审计与形式化证明，#1229 已用双卡 plog 实证命中路径但未观测异步错值。
+  trigger_surface: Ascend 950PR&950DT（910_95），CANN 9.3.0 weekly 20261216，HCCL_OP_EXPANSION_MODE=AIV；AlltoAll 对称内存小档 dataSize<=512KB 且总输入>512KB（rank>=2、tag>=2）；AllGather 写语义 len*sizeof(T)=512KB 边界、同流连续异步≥3 次
+  discovery: 2026-12-24 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-24'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

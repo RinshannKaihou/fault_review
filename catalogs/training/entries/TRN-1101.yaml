@@ -1,0 +1,52 @@
+id: TRN-1101
+legacy_ids: []
+slug: deepspeed_zenflow_wrong_param_update_frozen
+aliases: []
+title: ZenFlow 冻结/未用参数致更新写错权重
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 优化器
+    stack: deepspeed
+    component: ZenFlow selective update
+  behavior: ZenFlow 选择性更新只遍历有 selected_grad 的参数计算，但按整组 params 下标回写；冻结/未用参数占位使后续参数整体错位，更新写入别的参数或越界。
+effect:
+  objects:
+  - 模型权重
+  - 训练轨迹
+  detail: ZeRO-3 + ZenFlow；冻结层在前或参数未参与前向、传 model_parameters=model.parameters()：部分权重行被替换成 bias 拷贝，其他形状报 IndexError/shape mismatch；不报错时权重已错。
+  visibility: 静默错误
+mitigation:
+  detect: 冻结前层或含 unused 参数时跑 ZenFlow 若干步，比较 step 前后权重是否被其他参数值覆盖；与仅传 trainable 参数的对照组比对权重。
+  fix: '待定（#9371 open，2026-12-22；issue 指出 #8506 修 ZeRO-1/2，ZeRO-3 未修；未见修复 PR）'
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://github.com/deepspeedai/DeepSpeed/issues/9371
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'deepspeedai/DeepSpeed #9371（open，2026-12-22，master 729971eb5）：deepspeed/ops/adam/zenflow_torch_adam.py 的选择性更新只处理 group[''params''] 中带 selected_grad 的参数，却按整组 params 的真实位置回写 param_2d[param.selected_indices, :] = params_with_grad[i]；冻结参数、未参与前向的参数或仅部分步用到的参数占着列表位置却没有 selected_grad，导致后续参数整体错位一位，权重被写成另一参数的更新值；ZeRO-3 的 _step_without_offload 与 group_step（L397、L629）均有此缺陷，ZeRO-1/2 对 unused 参数同问题且 #8506 已修。复现：ZeRO-3、zenflow topk_ratio=0.5/select_strategy=step/select_interval=100/update_interval=2/offload=False，冻结 model[0].weight 后以 model_parameters=model.parameters() 启动，4 步后一半权重行变成 bias 的拷贝；其他形状报 IndexError 或 shape mismatch。参数元素少于 rank 数也会让空分片 fail。训练不报错时权重已静默损坏。'
+  source: https://github.com/deepspeedai/DeepSpeed/issues/9371
+  behavior: 使用 DeepSpeed ZenFlow 稀疏更新（尤其 ZeRO-3）且模型含冻结层、未参与前向的参数或只在部分步使用的参数时，训练照常进行、loss 也可能正常，但部分权重行被替换成另一个参数（如 bias）的数值；换形状则变成 step 中 IndexError 或 shape mismatch。不逐参数检查权重很难发现，坏更新会写入 checkpoint 并污染后续训练。
+  trigger_surface: DeepSpeed ZeRO-3/ZeRO-1/2 + ZenFlow；group 内含 frozen/unused/部分步使用参数；model_parameters=model.parameters()；topk_ratio/select_interval/update_interval 配置
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-23
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

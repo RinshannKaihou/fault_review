@@ -1,0 +1,59 @@
+id: TRN-1168
+legacy_ids: []
+slug: trl_tree_gdn_fp16_reduce_overflow
+aliases: []
+title: TRL tree GDN 反向 FP16 归约溢出/漂移
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: trl
+    component: chunk_bwd_dqkwg
+  behavior: tree_gated_delta_rule 与 tree_mamba2 的门控梯度把 b_h*b_dh 的乘法与 tl.sum 归约放在 FP16/BF16 域，之后才累加到 FP32 b_dg_last
+effect:
+  objects:
+  - 梯度
+  - 数值结果
+  detail: FP16 h=dh=4.0 时 64x64 tile 和 65536>65504 溢出为 +inf，dg 变 inf；BF16 1.015625 每 tile 丢 32；相同输入升 FP32 参考有限
+  visibility: 数值异常
+mitigation:
+  detect: 在 GPU 上调 chunk_bwd_dqkwg/grouped_bwd_dqkg 用 FP16 h=dh=4 与 BF16 1.015625 对比 FP32 h/dh 参考的 dg
+  fix: 待定（#9193 open，2026-12-23；建议先转 FP32 再乘与归约）
+labels:
+  stage:
+  - shared
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-24'
+remarks: ''
+evidence:
+- url: https://github.com/huggingface/trl/issues/9193
+  kind: github_issue
+relations:
+- kind: var
+  target: TRN-0621
+pattern: PAT-TRN-0068
+original:
+  mechanism: 'huggingface/trl #9193（open，2026-12-23）：trl/kernels/tree_gated_delta_rule.py 的 chunk_bwd_kernel_dqkwg（L1598-1600，h/dh 在 L287/L322 按 k.dtype 分配为 torch.float16/bfloat16）与 trl/kernels/tree_mamba2.py 的 grouped_bwd_dqkg_kernel（L355-357）中，门控梯度累加器 b_dg_last 虽初始化为 tl.float32，但执行 b_dg_last += tl.sum(b_h * b_dh) 时 b_h、b_dh 未提升到 tl.float32，乘法与整个 [BV,BK] 归约都在 fp16/bf16 完成后再转 fp32。结果 FP16 下有限 64x64 tile h=dh=4.0 的乘积和 4096*16=65536>65504 溢出为 +inf，使 FP32 输出 dg 变 inf（精确和远在 FP32 范围）；BF16 下 h=1.015625、dh=1.0 每 tile 丢 32.0 梯度，系统漂移。issue 提供调用未修改上游 kernel 的最小 GPU 复现脚本（B=1,T=64,H=HV=1,K=V=64），与 FP32 h/dh 参考对比。'
+  source: https://github.com/huggingface/trl/issues/9193
+  behavior: 在 GPU 上训练使用 TRL 的 tree gated delta rule / tree Mamba2 模型时，反向 kernel 中门控梯度归约先在 FP16/BF16 里做乘积和求和：FP16 下 h、dh 为 4.0 的 64x64 tile 乘法结果和 65536 超过 65504 直接溢出为 +inf，使本来有限的 FP32 dg 变成 inf；BF16 下同一归约只保留 7 位尾数，示例每 tile 少算 32，梯度系统性漂移。训练不报错，需对比 FP32 h/dh 参考才能发现。
+  trigger_surface: GPU（CUDA Triton）TRL chunk_bwd_kernel_dqkwg / grouped_bwd_dqkg_kernel，FP16 或 BF16 输入，h/dh 为相应 dtype，chunk 64x64
+  discovery: 2026-12-24 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-24'
+  updates:
+  - date: '2026-12-24'
+    fields:
+    - pattern
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max

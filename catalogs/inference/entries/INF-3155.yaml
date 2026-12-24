@@ -1,0 +1,59 @@
+id: INF-3155
+legacy_ids: []
+slug: fla_conv1d_explicit_none_filters_slot_zero
+aliases: []
+title: CausalConv1d 把显式关闭过滤误解为跳过缓存行零
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: KV缓存
+    stack: cann
+    component: CausalConv1d Stable
+  behavior: Stable 包装层把显式 null_block_id=None 与省略该参数都转为 0，丢失了调用方关闭空槽过滤的要求。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: 提供 [0,1] 缓存索引并显式关闭过滤时，FN 和 UPDATE 仍将有效行 0 对应的序列视为空槽。报告仅验证了 CPU 参数转发。
+  visibility: 静默错误
+mitigation:
+  detect: 对 FN 和 UPDATE 分别覆盖省略参数、显式 None、0 和正整数，检查传给底层的值。用两个可区分的初态验证行 0 的输出与状态更新。
+  fix: 显式 None 下传 -1，省略时保留默认 0。https://github.com/flashserve/flash-linear-attention-npu/pull/1031 于 2026-11-04 合入 main。正式发布范围未核实。
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: '证据来自接口实测与代码变更，未量化 NPU 输出误差。后续 #1666 涉及直接传入 -1 的另一行为，需独立核实。'
+evidence:
+- url: https://github.com/flashserve/flash-linear-attention-npu/issues/1036
+  kind: github_issue
+- url: https://github.com/flashserve/flash-linear-attention-npu/pull/1031
+  kind: github_pr
+- url: https://github.com/flashserve/flash-linear-attention-npu/blob/d0773cad5b62534baadfd0c2010e9b5b504aef3e/torch_custom/fla_npu/fla_npu/ops/ascendc/_stable.py
+  kind: other
+relations: []
+original:
+  mechanism: flashserve/flash-linear-attention-npu，5beac1e0 的 CausalConv1d Stable FN 或 UPDATE，调用方提供缓存索引 [0,1] 且显式传入 null_block_id=None。Python 包装层的旧表达式对 None 使用 _NULL_BLOCK_ID，即 0。底层把匹配该值的缓存索引当作空槽跳过。省略参数本应启用默认过滤，显式 None 则应关闭过滤。#1031 在两处改用 _DISABLED_NULL_BLOCK_ID=-1，并将底层省略属性时的默认值同步为 0。
+  source: 2026-12-23 历史补查。 https://github.com/flashserve/flash-linear-attention-npu/issues/1036 https://github.com/flashserve/flash-linear-attention-npu/pull/1031 https://github.com/flashserve/flash-linear-attention-npu/blob/d0773cad5b62534baadfd0c2010e9b5b504aef3e/torch_custom/fla_npu/fla_npu/ops/ascendc/_stable.py
+  behavior: 缓存行零有效时，调用方虽然显式关闭过滤，FN 和 UPDATE 仍向下传递 0，行零的序列会按空槽跳过。报告用 [0,1] 在 CPU 检查到实参为 0，预期为 -1。修复后 8 项 Python 和 24 项 C++ CPU 检查通过，未报告该例的 NPU 输出对照。
+  trigger_surface: 5beac1e0 的 CausalConv1d Stable FN 或 UPDATE，调用方提供缓存索引 [0,1] 且显式传入 null_block_id=None
+  discovery: 2026-12-23 NPU 历史补查
+migration:
+  method: scan
+  scanned: '2026-12-23'
+  audit:
+    round: daily-audit-2026-12-24
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 算子/内核
+        to: KV缓存
