@@ -321,6 +321,18 @@ def mark_consumed(scope, until, output, force=False):
         state = load_state(root)
         cursors = dict(state.get('scope_cursors') or {})
         prev = cursors.get(scope)
+        guarded = (root == DEFAULT_OUTPUT or (root / f'.progress-{scope}').exists()
+                   or (root / 'progress' / scope).exists())
+        if guarded and valid_until != prev:
+            from scan_progress import directory
+            path = directory(root, scope, prev) / 'progress.json'
+            if not path.is_file():
+                raise FetchError('BLOCKED: missing active scan checkpoint')
+            progress = json.loads(path.read_text())
+            if (progress['scope'], progress['cursor'], progress['until']) != (scope, prev, until):
+                raise FetchError('BLOCKED: wrong scope, cursor or until')
+            if progress['rows'].keys() != progress['reviews'].keys():
+                raise FetchError('BLOCKED: missing scan decisions')
         if prev and not force and moment(valid_until) < moment(prev):
             new_cursor = prev
         else:
@@ -355,7 +367,8 @@ def run(scope, only, output, force=False, registry=HERE / 'sources.json', now=No
             seed = _seed_legacy_cursor(old)
             seeded = False
             for sc in SCOPES:
-                if sc not in scope_cursors:
+                # A fresh interrupted scan owns a checkpoint keyed by the null cursor.
+                if sc not in scope_cursors and not (root / f'.progress-{sc}').exists():
                     scope_cursors[sc] = seed
                     seeded = True
             if seeded:
@@ -538,6 +551,7 @@ def main(argv=None):
     parser.add_argument('--until', help='mark-consumed 确认已评估完成的截止时间（ISO8601 UTC）')
     parser.add_argument('--only', help='隔离采集单仓，不修改正式全仓缓存/水位')
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--progress', action='store_true', help='为日扫注入可恢复的评估进度')
     parser.add_argument('--allow-restricted-403', action='store_true',
                         help='仅供全仓前置任务在指定仓 403 时交付部分批次，保留完整失败记录')
     parser.add_argument('--registry', type=Path, default=HERE / 'sources.json')
@@ -565,6 +579,14 @@ def main(argv=None):
             and isinstance(failures, list) and len(failures) == 1 and failures[0].get('access_restricted')
             and any(c['complete'] for c in result.get('coverage', []))):
         result['partial'] = True
+    if args.progress and not args.command and not args.only and (result['complete'] or result.get('partial')):
+        from scan_progress import prepare_progress
+        try:
+            progress = prepare_progress(args.output_dir.resolve(), result)
+        except (KeyError, OSError, ValueError, TypeError) as exc:
+            print(json.dumps(dict(complete=False, error=f'BLOCKED: checkpoint: {exc}')))
+            return 2
+        result = dict(progress=progress, **result)
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
     return 0 if result['complete'] or result.get('partial') else 2
 

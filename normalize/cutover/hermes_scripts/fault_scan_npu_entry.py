@@ -66,7 +66,7 @@ def check_registry(repo, scope):
 def collector_command(scope):
     return ["/usr/bin/python3", str(SHARED / "collect.py"), "--scope", scope,
             "--registry", str(SHARED / "sources.json"), "--output-dir", str(CACHE),
-            "--allow-restricted-403"]
+            "--allow-restricted-403", "--progress"]
 
 
 def main():
