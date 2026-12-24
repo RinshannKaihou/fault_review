@@ -60,7 +60,7 @@ if m:
     short = f"（其中票数不足 {d['uncertain_short_fields']}）" if "uncertain_short_fields" in d else ""
     void = f"；空票 {d['void_replies']}" if "void_replies" in d else ""
     print(f"审计 {d.get('audited', 0)} 条（评审团 {d.get('panel', 0)}）；纠正 {d.get('corrected_fields', 0)}、改写 {d.get('rewritten_fields', 0)}、"
-          f"未修复 {d.get('unfixed_fields', 0)}、不确定 {d.get('uncertain_fields', 0)} 个字段{short}{void}")
+          f"未修复 {d.get('unfixed_fields', 0)}、不确定 {d.get('uncertain_fields', 0)} 个字段{short}{void}；来源核验暂缓 {d.get('source_held', 0)} 条")
 EOF
 )
   last=$(grep -E "Z (OK|FAILED|BLOCKED|nothing pending|no changes)" "$log" | tail -n 1 | sed -E 's/^[0-9T:-]+Z //')
