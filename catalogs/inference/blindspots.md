@@ -2101,3 +2101,11 @@ A5 变长 case90 连续三次出现非有限 O。FP64 递推绝对值最大约 3
 按发布分支的支持矩阵分别统计保留、移出和历史失败，先复测明确支持的低精度 128。
 
 [flash-linear-attention-npu PR #1651](https://github.com/flashserve/flash-linear-attention-npu/pull/1651) · [代码 gen_solve_tri.py](https://github.com/flashserve/flash-linear-attention-npu/blob/5419654776f36e26faef3b6665d37beabd2e649a/tests/atk/smoke/cases/solve_tri/gen_solve_tri.py) · [代码 README_A2.md](https://github.com/flashserve/flash-linear-attention-npu/blob/5419654776f36e26faef3b6665d37beabd2e649a/tests/atk/solve_tri/README_A2.md)
+
+## 测试盲区 · MegaMhc Golden 的 FP32 乘加与 RMSNorm 舍入和内核不一致（2026-12-23）
+
+[cann/ops-transformer #10296](https://gitcode.com/cann/ops-transformer/issues/10296)：摘要指出 MegaMhc 的 CPU/参考 Golden 在 FP32 乘加与 RMSNorm 舍入上与内核累加顺序不同，BF16 Streaming Post 及投影结果受影响。应固定 FP32 累加顺序并用独立高精参考复核，不能直接用旧 Golden 判定内核错算或通过。
+
+## 测试盲区 · QuantBatchMatmulV3 CPU Golden 与 Ascend950/960 板上结果不一致（2026-12-23）
+
+[cann/ops-nn #13718](https://gitcode.com/cann/ops-nn/issues/13718)：摘要指出 QuantBatchMatmulV3 的 CPU Golden 与板上结果在 Ascend950 HiFloat8、Ascend960 HiFloat4 场景不一致。应核对参考精度、舍入方式与测试 triad 配置，暂不把差异直接归为算子错算。

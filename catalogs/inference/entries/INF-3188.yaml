@@ -1,0 +1,64 @@
+id: INF-3188
+legacy_ids: []
+slug: vllm_ascend_kda_unmasked_pgk_and_int32_offsets
+aliases: []
+title: KDA p_gk 未掩码读与指针偏移溢出
+kind: 故障
+status: active
+cause:
+  objects:
+  - subsystem: 算子/内核
+    stack: vllm-ascend
+    component: KDA Triton kernels
+  behavior: KDA Triton 内核 p_gk 载入未加 mask_k；chunk_delta_h/kda 多处指针偏移先在 int32 相乘或计算，≥2^31 时溢出。
+effect:
+  objects:
+  - KV状态
+  - 数值结果
+  detail: Ascend 910C、K=96/BK=128 等非 2 次幂 K 时 p_gk 越界读把 NaN 传入 b_h/o/ht；boh*H*V*K≥2^31（如 4096×32×128×128≈4.3GB fp16）偏移回绕丢/坏 h；无报错。
+  visibility: 静默错误
+mitigation:
+  detect: 待定
+  fix: '修复 PR #27821（open）：p_gk 加 mask_k，偏移乘法前提升 int64；已加 NPU 回归测试，合入/发布未核实。https://github.com/vllm-project/vllm-ascend/pull/27821'
+labels:
+  stage: N/A
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-23'
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/pull/27821
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend PR #27821（open，2026-12-22，窗口内更新）：在真实 Ascend 910C（Ascend910_9382）上复现并修复 vllm_ascend/ops/triton/kda 三个正确性缺陷。1）fused_recurrent_kda.py:127 的 b_gk = tl.load(p_gk).to(tl.float32) 缺少 mask_k（b_q/b_k 均有 mask），当 K<BK（如 K=96、BK=128）时越界读 32 个元素，把 NaN 传播到 b_h、o、ht。2）chunk_delta_h.py:87-100 的 chunk_gated_delta_rule_fwd_kernel_h_blockdim64 中 h += ((boh*H+i_h)*V*K).to(tl.int64) 及 v/k/w/v_new 偏移先在 int32 相乘后才转 int64，h0 = h0 + i_nh*V*K 与 ht 偏移完全按 int32 算；当 boh*H*V*K>=2^31（例如 boh=4096,H=32,K=128,V=128，fp16 约 4.3GB）时偏移回绕为负，静默丢失/写坏 h。3）kda.py:1203-1255 的 chunk_gla_fwd_kernel_o 中 h+(i_tg*H+i_h)*K*V 及 q/g/v/o/A 偏移存在同类 int32 乘法溢出。修复将相关操作数在相乘前提升为 int64。'
+  source: 2026-12-23 每日扫描（NPU 共享批次）。https://github.com/vllm-project/vllm-ascend/pull/27821 （open）
+  behavior: 在 Ascend 910C 上运行 vllm-ascend 的 KDA Triton 算子时：K 不是 2 的幂（如 K=96、BK=128）会因 p_gk 越界读把 NaN 带进递归状态和输出；大 batch/大状态（如 boh=4096,H=32,K=V=128）时 32 位指针偏移回绕，h 状态被静默丢失或写坏，接口不报错。
+  trigger_surface: Ascend 910C（Ascend910_9382）；vllm-ascend vllm_ascend/ops/triton/kda；K<BK 且非 2 次幂（K=96、BK=128）；或 boh*H*V*K≥2^31（boh=4096,H=32,K=V=128，fp16 约 4.3GB）。
+  discovery: 2026-12-23 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-24'
+  audit:
+    source_check:
+      sha256: 2aa15c06ea7698f1b19c7a2614cec6df16035a665bf964f99134f1766b7df941
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2026-12-25
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      effect:
+        from: 数值结果
+        to: KV状态
+    rewritten:
+    - behavior
+    uncertain:
+    - visibility

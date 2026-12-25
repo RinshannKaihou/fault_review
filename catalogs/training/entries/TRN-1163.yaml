@@ -10,16 +10,16 @@ cause:
   - subsystem: 算子/内核
     stack: torch_npu
     component: RecurrentGatedDeltaRule
-  behavior: arch35 use_gate_in_kernel=True 时用 Exp(x)->Adds(1)->Ln 朴素算 softplus 未复用 arch22 稳健实现：x>88.72 溢出使 alpha=0 清空状态，x<-16.6 尾数吞没
+  behavior: arch35 RAW_GATE 以 Exp→加 1→Ln 计算 softplus；按报告者分析，正尾溢出或负尾精度丢失可使状态衰减系数失真。
 effect:
   objects:
   - KV状态
   - 隐状态
   - 数值结果
-  detail: 950PR FP32 1000 例中 12 FAIL（raw_softplus_large/small 各 6/6），复判 max_abs 达 8.392e-3 实测（BF16 同错被宽阈遮蔽）；out 全 PASS
+  detail: 950PR RAW_GATE 正式轮共 1000 例，12 个失败均为 FP32 state（正负尾各 6），out 全通过。实机 max_abs 峰值为 FP32 用例 684 的 1.667e-2；BF16 用例 679 实测 8.392e-3，宽阈下通过。
   visibility: 静默错误
 mitigation:
-  detect: 950PR arch35 RAW_GATE 用 g∈[88,94] 或 g<-15、A_log∈[-4.5,-4] 的 FP32/BF16 对跑，比较 state 与 CPU 参考
+  detect: 950PR RAW_GATE 分别测试正尾 g∈[88,94]、A_log∈[-4.5,-4] 和负尾 g∈[-19,-15]、A_log∈[13,14]；固定种子，分 dtype 对比高精度参考的 state 与 out。
   fix: 待定（#1553 open；建议复用 arch22 数值稳定 softplus）
 labels:
   stage:
@@ -35,27 +35,52 @@ relations:
 - kind: cross
   target: INF-3131
 original:
-  mechanism: 'flash-linear-attention-npu #1553（open，2026-12-09 创建，2026-12-23 更新）：Ascend 950PR_9579（arch35/DAV_3510），CANN 9.2.1，PyTorch 2.12.0，torch_npu 2.12.0，ATK 26.11.11。公开接口 aclnnRecurrentGatedDeltaRule 在 950 arch35 开启 use_gate_in_kernel=True（RAW_GATE）时，op_kernel/arch35/recurrent_gated_delta_rule.h:162-175 未采用 arch22 的数值稳定 softplus，而是顺序 Exp(x)->Adds(1.0f)->Ln(x)，x=g+dt_bias：正尾 x>ln(FLT_MAX)≈88.722839 时 Exp 溢出 +Inf→Ln=+Inf→alpha=exp(-exp(A_log)*softplus)=0 清空历史状态；负尾 x<-16.6355 或 [-16.6355,-15] 配大 A_log 时 Adds(1.0f) 对微小 exp(x) 尾数吞没，Ln=0→alpha=1，再被 exp(A_log)∈[4.42e5,1.20e6] 放大致 output_1 state 偏离。正式轮 1000 例 988 PASS/12 FAIL（output_0 out bf16 全 PASS；state FP32 12 FAIL，raw_softplus_large/small 各 6/6），同 seed BF16 孪生被宽阈遮蔽但 FP32 复判同样 FAIL（max_abs 达 8.392e-3 实测）。'
+  mechanism: 'flash-linear-attention-npu #1553：950PR_9579、CANN 9.2.1、torch_npu 2.12.0。aclnnRecurrentGatedDeltaRule 的 arch35 RAW_GATE 用 Exp→加 1→Ln 算 softplus(x)，x=g+dt_bias。报告者分析正尾可能使 Exp 溢出，衰减系数变为零；负尾微小量在加 1 时损失，较大 exp(A_log) 放大偏差。正尾 g∈[88,94]、A_log∈[-4.5,-4]；负尾 g∈[-19,-15]、A_log∈[13,14]。协作者在 A5 复现两端异常，A2 同组正常。实机归档 state 的 max_abs（以 FP32 相减）：679 BF16 为 8.392e-3，680 FP32 为 8.364e-3，684 FP32 为 1.667e-2（实机峰值）。683 BF16 的 1.660e-2 来自离线仿真、BF16 相减，不是实机归档误差。'
   source: https://github.com/flashserve/flash-linear-attention-npu/issues/1553
-  behavior: 在 Ascend 950PR 上训练/推理使用 RecurrentGatedDeltaRule 并开启 use_gate_in_kernel=True（RAW_GATE）时，当门控输入 g+dt_bias 落在大正尾（>88.72）或小负尾（<-16.6），算子正常返回、无 NaN，但状态会被清零或出现尾数吞没偏差，FP32 state 多处与参考不符（1000 例中 12 例失败，最大绝对误差约 8.4e-3），BF16 因阈值宽松看似通过。
-  trigger_surface: Ascend 950PR (arch35)，CANN 9.2.1，torch_npu 2.12.0，aclnnRecurrentGatedDeltaRule，use_gate_in_kernel=True（RAW_GATE），g+dt_bias>88.72 或 <-15（A_log∈[-4.5,-4] 放大）
+  behavior: Ascend 950PR 的 RAW_GATE 正式轮共 1000 例，988 例通过，12 例失败均为 FP32 state，正负尾各 6 例。当前步 out 全部通过，但历史状态可能被清零或偏离参考。BF16 孪生用例在宽松阈值下可通过，如 679 实测最大绝对误差 8.392e-3，按更严格判据复判失败。
+  trigger_surface: Ascend 950PR arch35，use_gate_in_kernel=True；正尾 g∈[88,94]、A_log∈[-4.5,-4]；负尾 g∈[-19,-15]、A_log∈[13,14]。
   discovery: 2026-12-24 每日扫描
+  notes:
+  - '2026-12-24 按 #1553 区分用例、状态 dtype、差值计算精度、实机与仿真，分别列出正负尾参数。'
 migration:
   method: scan
   scanned: '2026-12-24'
   audit:
+    source_check:
+      sha256: a99892257d17263561d9dfad9f933cfe1a6a2c33bb726edd49fb88f1c3ed55b0
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
     round: daily-audit-2026-12-24
     base:
     - glm-5.3-flash
     - deepseek-v4.1-flash
     - qwen3.8-flash
-    panel:
-    - kimi-k3.1-pro
-    - glm-5.3
-    - qwen3.8-max
-    corrected:
-      effect:
-        from: 隐状态
-        to: KV状态
-    rewritten:
-    - detail
+    panel: []
+    previous:
+      round: daily-audit-2026-12-24
+      base:
+      - glm-5.3-flash
+      - deepseek-v4.1-flash
+      - qwen3.8-flash
+      panel:
+      - kimi-k3.1-pro
+      - glm-5.3
+      - qwen3.8-max
+      corrected:
+        effect:
+          from: 隐状态
+          to: KV状态
+      rewritten:
+      - detail
+  updates:
+  - date: '2026-12-24'
+    fields:
+    - cause.behavior
+    - effect.detail
+    - mitigation.detect
+    - original.behavior
+    - original.mechanism
+    - original.notes
+    - original.trigger_surface
+    - status

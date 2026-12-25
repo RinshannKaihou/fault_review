@@ -2,7 +2,7 @@ id: TRN-1162
 legacy_ids: []
 slug: fla_gdn_fwd_h_v256_tail_barrier
 aliases: []
-title: A5 GDN FwdH V=256 尾块缺屏障错状态
+title: A5 GDN FwdH V=256 尾块状态异常及非确定性
 kind: 故障
 status: active
 cause:
@@ -10,16 +10,17 @@ cause:
   - subsystem: 算子/内核
     stack: torch_npu
     component: ChunkGatedDeltaRuleFwdH
-  behavior: arch35 V=256 宽尾块路径 BlockMmadWHTail/KVTail 用 PIPE_MTE2 清零 L1 后未插 PipeBarrier<PIPE_MTE2> 即搬入，高列 zN 分形块竞争致状态畸变/清零
+  behavior: arch35 的 ChunkGatedDeltaRuleFwdH 在 V=256 尾块路径产生异常高列状态增量；L1 清零与搬运间缺少同步屏障是候选解释，根因待验证。
 effect:
   objects:
+  - KV状态
   - 数值结果
   - 隐状态
-  detail: 950PR 正式 1000 例 849 PASS/151 FAIL；V=256 tail 失效率 60.8%（76/125），V=256 non-tail 0/59；同规格重放可翻转 PASS/FAIL，受影响 final_state 与 v_new
+  detail: 950PR 上相同输入重跑可在通过、失败间翻转，影响 final_state 和部分 v_new。输出最终状态的 V=256 尾块组失败 76/125，非尾块组 0/59。
   visibility: 不可复现
 mitigation:
   detect: 950PR arch35 V=256 尾块/变长用例跑 npu_chunk_gated_delta_rule_fwd_h，查 final_state/v_new 并同种子重放；V=128 对照
-  fix: 待定（#1555 open；建议在 clearL1Padding 后补 PipeBarrier<PIPE_MTE2>，未见修复 PR）
+  fix: 尚未确认。建议分别对 L1 清零与搬运顺序、PIPE_MTE2 屏障和输出同步做板端单变量验证。
 labels:
   stage:
   - shared
@@ -32,15 +33,22 @@ evidence:
   kind: github_issue
 relations: []
 original:
-  mechanism: 'flash-linear-attention-npu #1555（open，2026-12-09 创建，2026-12-23 更新）：Ascend 950PR_9579（arch35/DAV_3510），CANN 9.2.1 / PyTorch 2.12.0 / torch_npu 2.12.0 / ATK 26.11.11，公开 API aclnnChunkGatedDeltaRuleFwdH。vHeadDim=256（TILING_KEY_IS(2)）且非满尾块/变长路径（useBoundedMmad = isVariedLen || (seqlen % chunkSize != 0) 且 blockTokens < chunkSize）时，Cube 侧 BlockMmadWHTail/BlockMmadKVTail 调公共模板 block_mmad_pingpong_tla_multi.hpp（clearL1Padding=true，L1B_TILE_SIZE=64KB），PIPE_MTE2 下发 InitConstValue 清零 L1 后紧接 copyGmToL1A/B 缺 PipeBarrier<PIPE_MTE2>，高列 16 列 zN 分形块（V>=144）随机畸变/清零并跨复跑确定性翻转，污染 slot 2 final_state 与 blockTokens>=16 时 slot 1 v_new。正式轮 1000 例 849 PASS/151 FAIL；V=256 tail 76/125（60.8%）失败、V=256 non-tail 0/59；同规格同种子重放可 PASS/FAIL 翻转，V=256->128 单变量对照全 PASS。issue 关联 #1568 另追踪 V=128/混精问题，本条严格只覆盖 V=256 尾块。'
+  mechanism: 'flash-linear-attention-npu #1555：Ascend 950PR_9579（arch35），CANN 9.2.1、torch_npu 2.12.0，aclnnChunkGatedDeltaRuleFwdH。V=256 且 blockTokens<chunkSize 时，报告者从 BlockMmadWHTail/KVTail 和 clearL1Padding 路径推测 L1 清零与 GM→L1 搬运间可能缺少 PipeBarrier<PIPE_MTE2>。这是假设，未做板端单变量验证，不能排除其他同步问题。仓库协作者已在 A5 复现高列状态增量异常及非确定性，未确认根因。正式轮 1000 例中 151 例失败，不全归此机制；V=256 尾块且 output_final_state=True 的 125 例中失败 76 例（74 例确认宽尾块异常，2 例待辨识），非尾块组 0/59。'
   source: https://github.com/flashserve/flash-linear-attention-npu/issues/1555
-  behavior: 在 Ascend 950PR 上训练使用 GDN 前向 ChunkGatedDeltaRuleFwdH 且 vHeadDim=256、序列命中非满尾块或变长路径时，算子不报错、无 NaN，但导出的 final_state 与部分 v_new 高列会随机畸变或被清零（V=256 尾块失败率约 60.8%），同规格同种子重跑结果可能在 PASS/FAIL 间翻转；V=128 或非尾块正常。下游反向使用这些状态会得不到确定梯度。
+  behavior: Ascend 950PR 上，GDN 前向 V=256 的非满尾块可出现 final_state 部分高列状态增量异常或归零，部分用例 v_new 也超差。相同输入重跑可在通过、失败间翻转。依赖这些状态的反向计算可能受影响，但未验证梯度变化。
   trigger_surface: Ascend 950PR (arch35)，CANN 9.2.1，torch_npu 2.12.0，aclnnChunkGatedDeltaRuleFwdH，vHeadDim=256，非满尾块/变长（blockTokens<chunkSize）
   discovery: 2026-12-24 每日扫描
+  notes:
+  - '2026-12-24 按 #1555 协作者回复区分已复现的状态异常与待验证的同步假设，限定统计分母和反向影响。'
 migration:
   method: scan
   scanned: '2026-12-24'
   audit:
+    source_check:
+      sha256: 26abf4f77c84b33d84b802387a385c009c552eb6df1688f7f4179db635bfea59
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
     round: daily-audit-2026-12-24
     base:
     - glm-5.3-flash
@@ -52,5 +60,30 @@ migration:
     - qwen3.8-max
     corrected:
       effect:
-        from: 隐状态
-        to: 数值结果
+        from: 数值结果
+        to: KV状态
+    previous:
+      round: daily-audit-2026-12-24
+      base:
+      - glm-5.3-flash
+      - deepseek-v4.1-flash
+      - qwen3.8-flash
+      panel:
+      - kimi-k3.1-pro
+      - glm-5.3
+      - qwen3.8-max
+      corrected:
+        effect:
+          from: 隐状态
+          to: 数值结果
+  updates:
+  - date: '2026-12-24'
+    fields:
+    - cause.behavior
+    - effect.detail
+    - mitigation.fix
+    - original.behavior
+    - original.mechanism
+    - original.notes
+    - status
+    - title
