@@ -882,3 +882,63 @@ error-scenario 非法 dtype 组合契约校验缺口，已 closed，无合法输
 音频信号算子，未证实 LLM 训练路径与任务影响，范围外。
 
 [cann/ops-math #6543](https://gitcode.com/cann/ops-math/issues/6543)
+
+## 不收录 · cdist_grad p=NaN 校验缺口（2026-12-26）
+
+p=NaN 属契约外非法入参，正常训练不会传入，按 GIGO 口径拒收。
+
+[cann/ops-math #6561](https://gitcode.com/cann/ops-math/issues/6561)
+
+## 不收录 · InplaceNormal std=NaN 绕过参数校验（2026-12-26）
+
+仅用 std<0 校验导致 std=NaN 绕过，属非法入参 GIGO，拒收。
+
+[cann/ops-math #6592](https://gitcode.com/cann/ops-math/issues/6592)
+
+## 不收录 · EluBackward alpha=NaN 未拦截（2026-12-26）
+
+alpha=NaN 为非法超参，图路径 tiling 未拦截属契约校验缺口，拒收。
+
+[cann/ops-nn #13851](https://gitcode.com/cann/ops-nn/issues/13851)
+
+## 不收录 · AddRmsNorm epsilon NaN/溢出未拦截（2026-12-26）
+
+epsilon=NaN 或 float32 溢出为 +Inf 属契约外非法入参，正常训练不触发，拒收。
+
+[cann/ops-nn #13856](https://gitcode.com/cann/ops-nn/issues/13856)
+
+## 不收录 · SoftmaxBackward format 校验缺失（2026-12-26）
+
+FRACTAL_NZ 未返回 161002 属格式契约校验缺口，无合法输入静默错值证据，拒收。
+
+[cann/ops-nn #13776](https://gitcode.com/cann/ops-nn/issues/13776)
+
+## 不收录 · SparseBincount 负数 size 未拒绝（2026-12-26）
+
+负数常量 size 属非法入参 GIGO，拒收。
+
+[cann/ops-math #6589](https://gitcode.com/cann/ops-math/issues/6589)
+
+## 不收录 · experimental FAG keepProb=NaN 校验缺口（2026-12-26）
+
+keepProb=NaN/+Inf/>1 属契约外非法入参，合法 dropout 路径不受影响，按 GIGO 拒收。
+
+[cann/ops-transformer #10316](https://gitcode.com/cann/ops-transformer/issues/10316)
+
+## 不收录 · ops-cv 反向 uint32 偏移溢出族（2026-12-26）
+
+Im2colBackward 与 GridSampler2D/3DBackward 的 uint32 偏移溢出均属传统 CV 算子，未证实 LLM 训练路径与任务影响，范围外拒收。
+
+[cann/ops-cv #2964](https://gitcode.com/cann/ops-cv/issues/2964) · [cann/ops-cv #2965](https://gitcode.com/cann/ops-cv/issues/2965) · [cann/ops-cv #2966](https://gitcode.com/cann/ops-cv/issues/2966)
+
+## 不收录 · PadV3 edge 末尾漏写（2026-12-26）
+
+复现于 TTS BigVGAN 声码器（音频模型），未证实 LLM 训练路径，范围外拒收。
+
+[cann/ops-math #6575](https://gitcode.com/cann/ops-math/issues/6575)
+
+## 不收录 · CTCLossV3 CopyOut 同步错（2026-12-26）
+
+CTC 损失主要用于语音/序列识别，未证实 LLM 训练主路径，范围外拒收。
+
+[cann/ops-nn #13853](https://gitcode.com/cann/ops-nn/issues/13853)

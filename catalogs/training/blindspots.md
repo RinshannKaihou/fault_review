@@ -393,3 +393,67 @@ kda_recoverssm_commit_compact_fused 切自动生成 aclnn_inner 后，ATK 仍保
 按自动生成接口的契约清理负向用例并重冻结 ATK 清单，保留全部正向精度覆盖。
 
 [flash-linear-attention-npu #1747](https://github.com/flashserve/flash-linear-attention-npu/issues/1747)
+
+## 观测盲区 · msprobe compare 多卡非法 dump 静默跳过且 Err_message 清空误报 pass（2026-12-26）
+
+多卡比对某 rank dump 数据非法时退出码 0 仍打印 compare ends successfully；dump.json 缺失时 Pool(0) 崩溃/部分 rank 静默跳过；Err_message 被 ApiData 初始化清空，未比对成功行显示 pass 且无原因。
+
+以缺失/非法 dump 与 0 维 tensor 构造多卡 compare，断言非零退出并保留失败原因；核对 pass 行确实执行了比对。
+
+[Ascend/msprobe #792](https://gitcode.com/Ascend/msprobe/issues/792) · [Ascend/msprobe #793](https://gitcode.com/Ascend/msprobe/issues/793) · [Ascend/msprobe #800](https://gitcode.com/Ascend/msprobe/issues/800)
+
+## 测试盲区 · ops-cv 精度状态缺列/表头用例被判 PASS（2026-12-26）
+
+ops_test_util 缺 precision_status 列时把结果记为 PASS；ST 精度检查将只有表头或用例行缺少状态的结果判为通过。
+
+构造缺列/空结果表跑检查，要求缺失状态判 FAIL 并打印列名。
+
+[cann/ops-cv #2954](https://gitcode.com/cann/ops-cv/issues/2954) · [cann/ops-cv #2961](https://gitcode.com/cann/ops-cv/issues/2961)
+
+## 测试盲区 · ops-math ut_runner 吞加载异常与 golden 资产缺陷（2026-12-26）
+
+torch_extension_ut_runner 吞掉测试文件加载异常致 CI 假绿；equal/not_equal golden 缺 TestSpec 致整表无 golden、标量弱类型比较不一致；select customize_inputs 返回 None 致整表 INPUT_GEN_FAILURE。
+
+注入测试加载异常应非零退出；补齐 golden 并逐表核对输入生成状态。
+
+[cann/ops-math #6576](https://gitcode.com/cann/ops-math/issues/6576) · [cann/ops-math #6554](https://gitcode.com/cann/ops-math/issues/6554) · [cann/ops-math #6555](https://gitcode.com/cann/ops-math/issues/6555)
+
+## 测试盲区 · ops-nn 样例 NaN 误报 PASS 与缺 TTK golden（2026-12-26）
+
+多个算子样例的精度校验把 NaN 输出误报为 PASS；RmsNormHiF4Quant/AddRmsNormHiF4Quant 缺 TTK golden 且精度脚本有多处缺陷；SwigluGroupGrad 样例在 960DT 跳过仍以成功退出。
+
+对 NaN 输出样例断言 FAIL；补齐 golden 并检查跳过分支退出码。
+
+[cann/ops-nn #13774](https://gitcode.com/cann/ops-nn/issues/13774) · [cann/ops-nn #13770](https://gitcode.com/cann/ops-nn/issues/13770) · [cann/ops-nn #13771](https://gitcode.com/cann/ops-nn/issues/13771)
+
+## 测试盲区 · ops-test-kit ACLNN XPU 采集 dtype/溢出归一化与 complex32 视图（2026-12-26）
+
+远端 XPU 采集缺失输出 dtype 传递及 aclnn/golden.py 溢出归一化致跨 dtype/溢出边界误报；complex32 视图 XPU 派发越过切片（含转置静默漏检）、非连续转储及空 complex32/0D complex64 输入缺陷。
+
+用跨 dtype/溢出边界与 complex32 转置视图用例核对采集 dtype、转储与 golden 判定。
+
+[cann/ops-test-kit #717](https://gitcode.com/cann/ops-test-kit/issues/717) · [cann/ops-test-kit #720](https://gitcode.com/cann/ops-test-kit/issues/720)
+
+## 构建盲区 · parser_ini 校验失败仍写 json 并退出 0（2026-12-26）
+
+cmake/scripts/parser_ini.py 校验失败仍写 json 且 exit 0，坏 ini 构建假绿并安装坏算子配置。
+
+用非法 ini 跑构建脚本，断言非零退出且不产出 json/不安装配置。
+
+[cann/hcomm #1758](https://gitcode.com/cann/hcomm/issues/1758)
+
+## 标杆盲区 · MegaMhc Golden 与内核舍入顺序不一致（2026-12-26）
+
+MegaMhc Golden 的 FP32 乘加和 RMSNorm 舍入与内核不一致，BF16 Streaming Post 及投影结果受累加顺序影响；属参考实现/舍入口径差异而非已证实内核错值。
+
+固定输入对比 FP32/FP64 高精参考并统一 Golden 累加顺序后再判定。
+
+[cann/ops-transformer #10296](https://gitcode.com/cann/ops-transformer/issues/10296)
+
+## 评测/测试盲区 · BoolQ 尾批覆盖与 LPT 分片枚举顺序（2026-12-26）
+
+BoolQ 批量评测重复使用第一条回答、尾批覆盖前一题结果；LPT 分片耗时并列时依赖文件枚举顺序，多机可能重复测/漏测。
+
+用尾批与并列耗时用例断言逐题独立答案与分片无重复/遗漏。
+
+[Ascend/MindSpeed-LLM #2043](https://gitcode.com/Ascend/MindSpeed-LLM/issues/2043) · [Ascend/pytorch #7162](https://gitcode.com/Ascend/pytorch/issues/7162)

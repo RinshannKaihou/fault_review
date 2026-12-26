@@ -1,0 +1,60 @@
+id: TRN-1172
+legacy_ids: []
+slug: triton_ascend_stale_fp32_atomic_add_store_accumulates
+aliases: []
+title: triton-ascend 残留原子加状态致普通写变累加
+kind: 故障
+status: active
+cause:
+  behavior: A3 上前序 ATB pp_matmul_accum_atomic 退出后未关闭原子加，Cube 核残留 FP32 原子加模式，后续独立 Triton kernel 普通 tl.store 结果静默累加到输出缓冲旧值上。
+  objects:
+  - component: Cube 原子模式状态
+    stack: triton-ascend
+    subsystem: 算子/内核
+effect:
+  detail: A3 4卡各100轮：ATB 预热后 400/400 有核残留原子加，后续全1矩阵 tl.dot(K=16) 普通 tl.store 输出随初值变 6/17/33/57 而非16；加 SetAtomicNone 对照组 0/400 错；预填0掩盖。
+  objects:
+  - 数值结果
+  - 隐状态
+  visibility: 静默错误
+mitigation:
+  detect: A3 上先跑 ATB pp_matmul_accum_atomic（如 vLLM-Ascend 预热/LoRA BGMV），再用只读探针读24核 CTRL[8:6]，或对非零初值做全1矩阵 tl.dot+普通 tl.store，检查输出是否=旧值+16；预填0会掩盖。
+  fix: '待定（triton-ascend #4052 open，2026-12-24；关联 ATB #746 退出未 SetAtomicNone；同工具链重编加 SetAtomicNone 后 0/400 错，归属 ATB/编译器/运行时未定，未见发布修复）'
+labels:
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-26'
+  stage:
+  - shared
+remarks: ''
+evidence:
+- url: https://github.com/triton-lang/triton-ascend/issues/4052
+  kind: github_issue
+relations: []
+original:
+  mechanism: 'triton-ascend #4052（open，2026-12-24；Ascend A3、ATB 9.3.0.P253、24 Cube 核）：前序算子退出后若某 Cube 核仍处于 FP32 原子加模式，后续独立 Triton kernel 在该核执行 tl.dot 与普通 tl.store 时，输出静默变成“旧值+点积结果”。4 张逻辑卡各 100 轮：ATB 预热后 400/400 有核残留原子加，后续全 1 矩阵 K=16 点积 400/400 出错；初值 -10/0/1/17/41 实测 6/16/17/33/57（预期均 16），预填 0 会掩盖；用独立诊断内核清状态后异常块从 6 恢复 16。反汇编未见清 CTRL[8:6]；同工具链重编并在 ATB 退出前加 AscendC::SetAtomicNone() 后 0/400 错、4000 次连续预热正常。关联 ATB #746（pp_matmul_accum_atomic 退出未关闭原子加）；LoRA BGMV Expand 全1输入 rank16 预期17实测33；vLLM-Ascend ATB 预热会触发。'
+  source: https://github.com/triton-lang/triton-ascend/issues/4052
+  behavior: 在 Ascend A3 上训练/微调（如 LoRA 投影）或运行使用 Triton tl.dot 的 kernel 时，如果之前同一 Cube 核跑过 ATB 的原子加矩阵乘（如 pp_matmul_accum_atomic / vLLM-Ascend 预热），之后的普通 tl.store 会静默把结果累加到输出缓冲旧值上：全 1 输入 K=16 本应得 16，预填 17 就得到 33，预填 -10 得 6；kernel 自身没用 tl.atomic_add、各 program 独占输出，也无报错，设备同步后仍复现，预填 0 时会被掩盖。
+  trigger_surface: Ascend A3（dav-c220-cube）、ATB 9.3.0.P253、24 Cube 核；前序 pp_matmul_accum_atomic 或 ATB 预热后，独立 Triton kernel 执行 FP32 tl.dot + 普通 tl.store。
+  discovery: 2026-12-26 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-26'
+  audit:
+    source_check:
+      sha256: 21270d89fe70f6974c6bad4167ef866ded5511f0b0750430b8756cfd4b5182d3
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2026-12-26
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    corrected:
+      subsystem:
+        from: 运行时/执行
+        to: 算子/内核
+    rewritten:
+    - behavior
