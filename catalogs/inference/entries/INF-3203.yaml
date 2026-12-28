@@ -1,0 +1,67 @@
+id: INF-3203
+legacy_ids: []
+slug: vllm_ascend_dyntra_pause_resume_mamba_state_slot
+aliases: []
+title: DyntraLB 暂停恢复丢混合模型循环状态
+kind: 故障
+status: active
+cause:
+  behavior: DyntraLB 暂停后请求重加时 MambaHybridModelState.add_request 把 num_accepted_tokens 重置为 1，恢复读取槽 0，丢失上一 verify 步已接受 draft 的循环状态。
+  objects:
+  - component: DyntraLB 暂停恢复槽位
+    stack: vllm-ascend
+    subsystem: KV缓存
+effect:
+  detail: Qwen3.5/GDN hybrid + MTP、DyntraLB 暂停恢复：CPU 复现恢复后首输出与连续执行差 2.797e-1，且与删掉已接受 draft 再算的结果一致；无报错，NPU 未实跑。
+  objects:
+  - KV状态
+  - 输出内容
+  visibility: 静默错误
+mitigation:
+  detect: 在 hybrid Mamba/GDN + MTP 下构造 prefill→verify（接受 1 draft）→LB pause→resume，比较恢复后首输出与连续执行及删掉已接受 draft 的参考，并核对 num_accepted_tokens 是否由 2 被重置为 1。
+  fix: 修复 PR https://github.com/vllm-project/vllm-ascend/pull/28864 （open，2026-12-27；在 commit 未前禁止 DyntraLB 暂停运行中的 hybrid+spec 请求并补回归；CI 门禁失败，未合入/未发布）
+labels:
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-27'
+  stage: N/A
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/28863
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/28864
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-1098
+pattern: PAT-INF-0280
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #28863（open；vllm-ascend main 86f638ed、vLLM a2bf3a18，CPU 复现）：DyntraLB 开启时服务 hybrid 模型（如 Qwen3.5 的 GDN 层）并使用 MTP 推测解码，被 DyntraLB 暂停后恢复的请求会从错误的 GDN 循环状态继续。原因链：1）DyntraLBPolicyMixin._lb_pause_request 保留请求的 KV 块（含 Mamba 状态块）；自 #23675 起 _update_after_schedule 还会把请求加入 preempted_req_ids，使 Model Runner V2 丢弃 worker 侧请求状态。2）恢复时请求以 num_computed_tokens=F 被当作新请求重加，MambaHybridModelState.add_request 把 num_accepted_tokens 重置为 1。3）推测解码 verify 步把每个已验证位置后的状态写入该请求的 speculative state 槽，已提交状态在槽 num_accepted_tokens-1，下一步从这里读（postprocess_state 与 gdn.py 的 spec 路径）。4）重置后恢复请求从槽 0 读，该槽只含第一个验证位置后的状态，丢掉上一 verify 步所有已接受 draft 的状态。preempt-offload 恢复已有 accept_token_idx 把接受槽搬到重加请求读取的位置，DyntraLB 无等价处理。CPU 复现（真实 DyntraLBScheduler + AscendMambaHybridModelState + GDN PyTorch 递推，MTP k=2）：未中断请求与顺序执行误差 0，暂停恢复请求误差 2.797e-1，且与删掉已接受 draft 1001 的顺序参考误差 0；worker num_accepted_tokens 暂停前 2、恢复 add_request 后 1。影响 DyntraLBScheduler/AsyncDyntraLBScheduler 及 DyntraLB recompute 调度器；启动检查未拒绝该组合。报告由 AI 协助准备，仅在 CPU 上运行，未做 NPU 端到端验证。修复 PR #28864 改为在可搬移状态槽前不接受该组合的暂停。'
+  source: 2026-12-27 每日扫描（NPU 共享批次）。https://github.com/vllm-project/vllm-ascend/issues/28863 （open）｜https://github.com/vllm-project/vllm-ascend/pull/28864 （open）
+  behavior: 在 Ascend 上服务 Qwen3.5 这类带 Mamba/GDN 层的 hybrid 模型并开启 MTP 推测解码时，DyntraLB 暂停过再恢复的请求会丢掉已接受草稿对应的循环状态：恢复后的第一个输出与不中断运行相比偏差约 0.28，且与把最后一个已接受 draft 删掉再算的结果完全一致。从外部看只是续写内容悄悄变化，没有报错、没有 NaN，NPU 端到端尚未实测。
+  trigger_surface: vllm-ascend DyntraLB（含 Async/Recompute 调度器）+ hybrid Mamba/GDN 模型（如 Qwen3.5）+ 推测解码 MTP；负载均衡暂停后恢复同一请求；mamba_cache_mode=none 已复现，prefix caching align 模式推断受影响未单独复现。
+  discovery: 2026-12-27 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-27'
+  updates:
+  - date: '2026-12-28'
+    fields:
+    - pattern
+  audit:
+    source_check:
+      sha256: 65c34fa4d2a30859da1d3ff88cec860bad04cd7d86c9812ee4c0fda80fec6654
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2026-12-28
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - subsystem

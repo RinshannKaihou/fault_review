@@ -1,0 +1,61 @@
+id: INF-3213
+legacy_ids: []
+slug: vllm_ascend_grouped_topk_fallback_wrong_experts
+aliases: []
+title: grouped top-k 回退按组最大值选错组与专家
+kind: 故障
+status: active
+cause:
+  behavior: grouped top-k 的 Python 回退带 e_score_correction_bias 时按组内最大修正分而非两个最高修正分之和选组；把被屏蔽专家分数填0，使被屏蔽专家越过修正分为负的eligible专家。
+  objects:
+  - component: AscendGroupedTopK 回退
+    stack: vllm-ascend
+    subsystem: MoE路由
+effect:
+  detail: CPU 回退复现：两组 top2 和 0.94/0.98 但最大值 0.91/0.65，选 [0,1] 应 [2,3]；负修正分时被屏蔽 0 越过 -0.10，输出 [0,2] 应 [0,1]；NPU 端到端未验证。
+  objects:
+  - 数值结果
+  - 隐状态
+  - 输出内容
+  visibility: 静默错误
+mitigation:
+  detect: 构造「组内最大排序与 top2 之和排序相反」及「eligible 专家修正分为负」两类输入，在 CPU 回退路径对比选中的 expert IDs 与重归一化权重，并以 vLLM grouped_topk 为参考。
+  fix: 修复 PR https://github.com/vllm-project/vllm-ascend/pull/28671 （open，2026-12-26；按组内 top2 之和排序并只在 eligible ID 中做最终 top-k；CI 门禁仍有失败，未合入/未发布）
+labels:
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-27'
+  stage: N/A
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/28666
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/28671
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #28666（open；以 vLLM cd32c411 的 grouped_topk_router.py L134-174 为参考，vllm-ascend 基线 78338356）：AscendGroupedTopKRouter 的 Python 回退（vllm_ascend/ops/fused_moe/router/grouped_topk_router.py L58-115）在只保留部分专家组时有两处独立选错专家。1）带 e_score_correction_bias 时按组内最大修正分选组，而 vLLM 按组内两个最高修正分之和；例 logits 由概率 [.90,.03,.55,.33] + bias [.01,0,.10,0] 得到，两组 top2 和 0.94 与 0.98，但最大值 0.91 与 0.65，回退选中组 0 并输出 IDs [0,1] 与权重 [0.9677,0.0323]，正确应为 [2,3] 与 [0.6250,0.3750]。2）回退把被屏蔽专家的分数填 0，使被屏蔽专家越过修正分为负的 eligible 专家；例概率 [.80,.10,.08,.06]、bias 全 -0.20 时，eligible expert 1 修正分 -0.10 小于被屏蔽的 0，输出 [0,2]/[0.9091,0.0909] 而非 [0,1]/[0.8889,0.1111]，且 router 取原 sigmoid 分给错 ID 导致非零权重。上游 vllm#13474 已修复两类问题；#23139 改变了进入该回退的布局，标准 256 专家 DeepSeek-V3 融合检查路径通过。issue 明确结果只证明 CPU 回退存在差异，NPU 端到端精度未验证。修复 PR #28671 对齐 vLLM 组评分与掩码逻辑。'
+  source: 2026-12-27 每日扫描（NPU 共享批次）。https://github.com/vllm-project/vllm-ascend/issues/28666 （open）｜https://github.com/vllm-project/vllm-ascend/pull/28671 （open）
+  behavior: 在 vllm-ascend 上启用 grouped top-k 且走 Python 回退路径时，带 correction bias 的 MoE 路由会把专家分派到错误的组或错误的专家：即使两个组的前二名分数之和是 0.98 对比 0.94，回退只比较组内最大值 0.65/0.91 就选了差的那组，输出的专家 ID 与权重完全偏掉；当某些专家修正分为负时，被屏蔽的专家还会因为填 0 而胜出。整个过程不报错，路由输出的权重仍被重归一化，服务端只是静默地让 token 走错专家。
+  trigger_surface: vllm-ascend grouped top-k Python 回退路径（AscendFusedTopKRouter，融合条件不满足的布局/形状）；use_grouped_topk=True、scoring_func=sigmoid、e_score_correction_bias 非零或为负；CPU 合成输入复现，NPU 端到端未验证。
+  discovery: 2026-12-27 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-27'
+  audit:
+    source_check:
+      sha256: 24b20ecaa6ebf396a44010f6eaa05593749504cd0be18ed2b738bb71a5414128
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2026-12-28
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    rewritten:
+    - behavior

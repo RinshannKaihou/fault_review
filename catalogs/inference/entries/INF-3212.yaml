@@ -1,0 +1,63 @@
+id: INF-3212
+legacy_ids: []
+slug: vllm_ascend_310p_async_chunked_prefill_wrong_first_token
+aliases: []
+title: 310P 异步调度分块 prefill 首 token 错
+kind: 故障
+status: active
+cause:
+  behavior: 310P MRV2 用单个持久 CpuGpuBuffer 暂存每步 num_sampled；async 调度下主机提前跑下一步 sample 覆写该缓冲，非最终 prefill chunk 的抑制门从 0 变 1。
+  objects:
+  - component: 310P MRV2 sample 缓冲
+    stack: vllm-ascend
+    subsystem: 运行时/执行
+effect:
+  detail: 310P3、v0.34.0rc1，默认异步调度且prompt超过--max-num-batched-tokens触发chunked prefill：流式首token提前为'orge'，来自首个prefill chunk部分上下文，正确应' '；关异步调度或整块prefill正常，无报错。
+  objects:
+  - 输出内容
+  visibility: 静默错误
+mitigation:
+  detect: 固定长 prompt、temperature=0、stream=true，比较流式首 token 与完整 prompt 非流式结果；在 async 开/关与 chunked/非 chunked 四组对照，检查 310P MRV2 下 num_sampled 门值。
+  fix: 修复 PR https://github.com/vllm-project/vllm-ascend/pull/28246 （open，2026-12-24；改为可轮转 CpuGpuBuffer 池，作者称 310P 实机复现 8/8 正确；CI 门禁仍失败，未合入/未发布）
+labels:
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-27'
+  stage: N/A
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/28241
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/28246
+  kind: github_pr
+relations:
+- kind: var
+  target: INF-0635
+pattern: PAT-INF-0279
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #28241（open；vllm-ascend v0.34.0rc1、310P3、CANN 9.3.0、vLLM 0.34.0）：在 310P model runner v2 上，async scheduling 默认开启且 prompt 超过 --max-num-batched-tokens 触发 chunked prefill 时，流式输出的第一个 token 来自第一个 prefill chunk 的部分上下文。根因在 vllm_ascend/_310p/worker/v2/model_runner.py 的 sample：host 计算 can_sample_np = seq_lens_np >= prefill_len_np（非最终 chunk 为 0），写入 self._num_sampled_staging 这一单个持久 CpuGpuBuffer 并异步 H2D，AsyncOutput 在 get_output 时按 num_sampled 截断 token。async 调度让 host 跑在 device 前面：当 N 步前向尚未执行时，host 已进入 N+1 步 sample()，同时覆写该缓冲的 pinned CPU 源与 GPU 目标，使 N 步的 num_sampled=0 被读成下一步的 1，于是第一 chunk 的 partial-context argmax 被当作真实首 token 发出。受控实验：chunked+async 得 ''orge''（TTFT~4.2s），--no-async-scheduling 得 '' ''（~19.2s），bt=32768 非 chunked+async 得 '' ''；TASK_QUEUE_ENABLE 0/1 无差异。上游 GPU runner 每步生成全新 device tensor，不存在该复用。修复 PR #28246 改为按 max(2,max_concurrent_batches) 深度预分配可轮转缓冲池，兼顾 decode 热路径零分配。'
+  source: 2026-12-27 每日扫描（NPU 共享批次）。https://github.com/vllm-project/vllm-ascend/issues/28241 （open）｜https://github.com/vllm-project/vllm-ascend/pull/28246 （open）
+  behavior: 在 Ascend 310P 上以默认 async scheduling 配合 chunked prefill 服务长 prompt 请求时，流式响应的第一个 token 是从第一个 prefill 分块的部分上下文采样出来的，而不是完整 prompt 的结果；例如 32752 token 输入会被提前发出 'orge'，而完整上下文的正确首 token 是空格 ' '。这个错 token 在第一个分块完成后就到达客户端，之后正确的 token 才作为第二块出现；关闭 async scheduling 或关闭 chunking 后结果恢复正常，接口没有报错。
+  trigger_surface: Ascend 310P3、vllm-ascend v0.34.0rc1（vLLM 0.34.0）、CANN 9.3.0；model runner v2；async scheduling 开启（默认）+ chunked prefill（prompt 长度 > --max-num-batched-tokens）；temperature=0 贪心解码、stream=true 时可直接观察到。
+  discovery: 2026-12-27 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-27'
+  updates:
+  - date: '2026-12-28'
+    fields:
+    - pattern
+  audit:
+    source_check:
+      sha256: 97d99e871838fecbd9d79dc65fa6cadceaabceeb7ec8ea76dc470d9a7830e0d0
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2026-12-28
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    rewritten:
+    - detail

@@ -2109,3 +2109,11 @@ A5 变长 case90 连续三次出现非有限 O。FP64 递推绝对值最大约 3
 ## 测试盲区 · QuantBatchMatmulV3 CPU Golden 与 Ascend950/960 板上结果不一致（2026-12-23）
 
 [cann/ops-nn #13718](https://gitcode.com/cann/ops-nn/issues/13718)：摘要指出 QuantBatchMatmulV3 的 CPU Golden 与板上结果在 Ascend950 HiFloat8、Ascend960 HiFloat4 场景不一致。应核对参考精度、舍入方式与测试 triad 配置，暂不把差异直接归为算子错算。
+
+
+## 2026-12-27 每日扫描新增盲区候选
+
+- **msprobe compare 多卡比对静默跳过非法 rank 数据（2026-12-27）：** [Ascend/msprobe #792](https://gitcode.com/Ascend/msprobe/issues/792)：某 rank dump 非法时退出码 0 仍打印 compare ends successfully；[#793](https://gitcode.com/Ascend/msprobe/issues/793) 无 dump.json 时 Pool(0) 崩溃或部分 rank 静默跳过。监测工具误报漏报，不代表模型计算损坏。
+- **msprobe 0 维 tensor 跳过 nan/inf 与 dtype 校验（2026-12-27）：** [Ascend/msprobe #797](https://gitcode.com/Ascend/msprobe/issues/797)：指标显示 NaN 而非 N/A，也不提示 inf/nan 位置不匹配。
+- **ops-test-kit 采集与比对盲区（2026-12-27）：** [#716](https://gitcode.com/cann/ops-test-kit/issues/716) GEIR 图模式非 ND 输入 infershape 失败/首例融合统计丢失；[#717](https://gitcode.com/cann/ops-test-kit/issues/717) ACLNN 远端 XPU 采集缺输出 dtype 与 golden 溢出归一化；[#720](https://gitcode.com/cann/ops-test-kit/issues/720) complex32 视图 XPU 派发越界切片与非连续转储。
+- **ops-cv ST 精度检查空结果表明通过（2026-12-27）：** [cann/ops-cv #2961](https://gitcode.com/cann/ops-cv/issues/2961)：只有表头或用例行缺少状态的结果被判通过，属测试判定假绿。

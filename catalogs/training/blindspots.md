@@ -457,3 +457,40 @@ BoolQ 批量评测重复使用第一条回答、尾批覆盖前一题结果；LP
 用尾批与并列耗时用例断言逐题独立答案与分片无重复/遗漏。
 
 [Ascend/MindSpeed-LLM #2043](https://gitcode.com/Ascend/MindSpeed-LLM/issues/2043) · [Ascend/pytorch #7162](https://gitcode.com/Ascend/pytorch/issues/7162)
+
+## 测试盲区 · cross_check 第三方非有限时误报有限值（2026-12-27）
+
+TTK cross_check 在 GPU 参考 Inf/NaN 而 NPU/CPU 有限时走特殊值严格相等，NPU 与按输出 dtype 舍入的 CPU 仅差 1–2 ULP 也被报 NaN/Inf mismatch；#487（BNInference，4,325,724 元素中 1,152,498 个特殊位失败，最大 2 ULP）、#553（GNTrainingUpdate 第三方全 NaN）、#586（ApplyAdamWQuant 1 ULP）为同族。属比较器把无效第三方参考当严格基准，不代表 NPU 计算错误。
+
+[cann/ops-test-kit #487](https://gitcode.com/cann/ops-test-kit/issues/487) · [cann/ops-test-kit #553](https://gitcode.com/cann/ops-test-kit/issues/553) · [cann/ops-test-kit #586](https://gitcode.com/cann/ops-test-kit/issues/586)
+
+## 测试盲区 · ops-math golden/compare 资产缺陷（2026-12-27）
+
+Slice golden 对 size=-1 返回形状 (0,3) 而非 (7,3)；real_div compare_data 把 int32 误读为 np.float32，0x7fc00001/0x7fc00000 均被判 NaN 漏报；Abs golden 对 complex32 平方下溢/上溢且 bool 输入 torch.abs 抛错。均属测试标杆/比较器缺陷，不转述为模型计算故障。
+
+[cann/ops-math #5664](https://gitcode.com/cann/ops-math/issues/5664) · [cann/ops-math #5686](https://gitcode.com/cann/ops-math/issues/5686) · [cann/ops-math #6416](https://gitcode.com/cann/ops-math/issues/6416)
+
+## 标杆盲区 · MegaMhc HF32 中点舍入不一致（2026-12-27）
+
+MegaMhc 开启 HF32 投影时 Streaming 取偶而通用 Cube/Golden 远离零舍入（1+2^-11 → 1.0 vs 1+2^-10），致 BF16 Streaming 与 Golden 比对超差（MegaMhc_L1_normal_distribution_045 1/16 元素、匹配率 93.75%<99%）；属参考/舍入口径差异，接续 2026-12-26 #10296，不认定为内核错值。PR !20714/#20770 在改 golden/舍入口径。
+
+[cann/ops-transformer #10415](https://gitcode.com/cann/ops-transformer/issues/10415)
+
+## 观测盲区 · msprobe custom_api 漏采与 vllm_kv_guard 不兼容（2026-12-27）
+
+msprobe PyTorch eager 配置 custom_api=['torch.ops.msprobe_demo'] 后 torch.ops 自定义算子执行成功但 dump.json 无记录（#804）；vllm_kv_guard 仍调用新版 vllm 已删除/搬迁的 worker.use_v2_model_runner、block_tables.kernel_block_sizes、CachedRequestData.resumed_req_ids，新镜像下兼容性失效且关闭 kv_trace 才正常（#805）。均属观测工具覆盖/兼容问题。
+
+[Ascend/msprobe #804](https://gitcode.com/Ascend/msprobe/issues/804) · [Ascend/msprobe #805](https://gitcode.com/Ascend/msprobe/issues/805)
+
+## 编排盲区 · verl 训练器在 rollout worker 死亡后无限等待（2026-12-27）
+
+verl V1 trainer 在 AgentLoopWorkerTQ 进程被 OOM killer 等杀死后，StreamingDataloader.sample() 一直等待该 worker 未完成的 prompts，sync 模式默认无异常、进度停在 running:2/finished:14 且 GPU 0%，colocate_async 同样卡住；属编排假活/无训练步可分析的盲区。
+
+[verl-project/verl #9547](https://github.com/verl-project/verl/issues/9547)
+
+
+## 测试盲区 · flash_attn 分阶段 golden 缓存未区分输入生成设备（2026-12-28）
+
+`flash_attn` 的 pytest 在分阶段执行时可先后以 CPU gen,golden、NPU gen、CPU golden 写入同一输出目录；`inputs_digest` 只记录 seed、键名、形状与类型，生成输入却按参考设备选择 RNG，缓存检查无法区分输入已变，第三步复用旧 `golden.pt` 返回成功。实测第二步同输入在空目录重算 out 有 639/640 个值不同、lse 5/5 不同；自动 ID 在 run,compare 路径还会跳过输入指纹。属测试标杆/输入缓存与比较器盲区，不代表 NPU 计算错误。修复 PR !20823（open）按输入生成设备区分 golden 缓存并校验保存指纹。
+
+[cann/ops-transformer #10472](https://gitcode.com/cann/ops-transformer/issues/10472) · [cann/ops-transformer !20823](https://gitcode.com/cann/ops-transformer/merge_requests/20823)
