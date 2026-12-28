@@ -204,7 +204,8 @@ class RagAutoSyncTests(unittest.TestCase):
                 seen.append((baseline_catalogs / entry).read_text())
                 return {}
 
-            def retry(stats, gate, wt, trial):
+            def retry(stats, gate, wt, trial, *, negatives):
+                self.assertEqual(negatives, {})
                 trial(('training', 'TRN-9000'))
                 raise StopIteration
 
@@ -292,7 +293,8 @@ class RagAutoSyncTests(unittest.TestCase):
                             attempts.append(wt)
                             return {'passed': False}
 
-                        def quarantine(stats, failed, wt, trial):
+                        def quarantine(stats, failed, wt, trial, *, negatives):
+                            self.assertEqual(negatives, {})
                             trial(('inference', 'INF-001'))
                             trial(('inference', 'INF-002'))
 
@@ -452,6 +454,167 @@ class RagAutoSyncTests(unittest.TestCase):
         }
         culprits = RAS.find_candidate_culprits(gate_res, added)
         self.assertEqual(culprits, [(("inference", "INF-2599"), "indy-025")])
+
+    def test_negative_evidence_follows_content_not_shifted_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, staged = Path(tmp) / 'base', Path(tmp) / 'staged'
+            for folder in (base, staged):
+                (folder / 'training').mkdir(parents=True)
+                (folder / 'inference').mkdir()
+            old = '# policy\n## Original\nsame\n'
+            for repo, name in [('training', 'rejected.md'), ('inference', 'blindspots.md')]:
+                (base / repo / name).write_text(old)
+                (staged / repo / name).write_text(old + '## New\nextra\n')
+            changes = RAS.negative_changes(base, staged)
+            self.assertEqual(set(changes), {('training', 'NEG-REJECTED-3'),
+                                            ('inference', 'NEG-INF-BLINDSPOTS-3')})
+            key = ('training', 'NEG-REJECTED-3')
+            self.assertEqual(changes[key]['section'], 'New')
+            self.assertTrue(changes[key]['append_only'])
+            # A prepended section shifts every subsequent ID. Do not blame old text.
+            (staged / 'training/rejected.md').write_text('# policy\n## New\nextra\n## Original\nsame\n')
+            changes = RAS.negative_changes(base, staged)
+            self.assertNotIn(key, changes)
+            self.assertFalse(changes['training', 'NEG-REJECTED-2']['append_only'])
+
+    def test_negative_append_detects_only_the_extra_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, staged = Path(tmp) / 'base', Path(tmp) / 'staged'
+            for folder, count in ((base, 2), (staged, 3)):
+                (folder / 'training').mkdir(parents=True)
+                (folder / 'training/rejected.md').write_text('## Original\nsame\n' * count)
+            changes = RAS.negative_changes(base, staged)
+            key = ('training', 'NEG-REJECTED-3')
+            self.assertEqual(set(changes), {key})
+            self.assertTrue(changes[key]['append_only'])
+
+    @staticmethod
+    def _complete_web_fixture(*rows):
+        metrics = dict(recall_at_5=1, recall_at_10=1, mrr_at_10=.5, ndcg_at_10=.63)
+        return {label: {'cases': [dict(row, metrics={**metrics, **row['metrics']}) for row in rows]}
+                for label in ('bench_bm25', 'indy_bm25', 'bench_hybrid', 'indy_hybrid')}
+
+    def test_web_reports_require_valid_metrics_on_every_row(self):
+        web = self._complete_web_fixture(dict(case_id='first', metrics={'recall_at_5': 0}))
+        self.assertTrue(RAS._complete_web_reports(web))
+        first = web['indy_bm25']['cases'][0]
+        metrics = first['metrics']
+        bad_rows = [None, {}, dict(first, case_id=' \t'), dict(first, case_id=1),
+                    dict(case_id='second'), dict(case_id='second', metrics=[])]
+        for name in metrics:
+            missing = metrics.copy()
+            del missing[name]
+            bad_rows.append(dict(case_id='second', metrics=missing))
+            for value in (True, False, float('nan'), -.01, 1.01, '0.5', None):
+                bad_rows.append(dict(case_id='second', metrics={**metrics, name: value}))
+        for bad in bad_rows:
+            with self.subTest(row=bad):
+                web['indy_bm25']['cases'] = [first, bad]
+                self.assertFalse(RAS._complete_web_reports(web))
+
+    def test_negative_append_can_only_be_deferred_with_full_gate_recovery(self):
+        key = ('training', 'NEG-REJECTED-3')
+        change = dict(file='rejected.md', section='New', line=4, append_only=True)
+        original = dict(added_ids={'training': [], 'inference': []})
+        row = dict(case_id='indy-001', relevant=[['training', 'NEG-REJECTED-1']],
+                   metrics={'recall_at_5': 0.}, top_10=[list(key)])
+        failed = {'passed': False, 'failures': ['web: WEB QUALITY GATE: indy/hybrid: indy-001 dropped out of recall_at_5'],
+                  'web': {'indy_hybrid': {'cases': [row]}}}
+        good = dict(row, metrics={'recall_at_5': 1.})
+        web = self._complete_web_fixture(good)
+        recovered = dict(passed=True, web=web)
+        trial = Mock(return_value=(original, recovered))
+        _, _, item = RAS.try_single_quarantine(original, failed, ROOT, trial, negatives={key: change})
+        trial.assert_called_once_with(key)
+        self.assertEqual(item['negative'], change)
+        for result in (failed, dict(recovered, web={'indy_hybrid': web['indy_hybrid']}),
+                       dict(recovered, web=self._complete_web_fixture(row))):
+            self.assertEqual(RAS.try_single_quarantine(original, failed, ROOT, lambda k: ({}, result),
+                                                       negatives={key: change}), (original, failed, None))
+        for bad in (None, {}, {'cases': []}, {'cases': 'invalid'}, {'cases': [None]}):
+            with self.subTest(bench_bm25=bad):
+                result = dict(recovered, web=dict(web, bench_bm25=bad))
+                self.assertEqual(RAS.try_single_quarantine(original, failed, ROOT, lambda k: ({}, result),
+                                                           negatives={key: change}), (original, failed, None))
+        for label in web:
+            for metrics in ({}, dict(recall_at_10=1., mrr_at_10=.5, ndcg_at_10=.63)):
+                with self.subTest(label=label, metrics=metrics):
+                    bad = {'cases': [dict(good, metrics=metrics)]}
+                    result = dict(recovered, web={**web, label: bad})
+                    self.assertEqual(RAS.try_single_quarantine(original, failed, ROOT, lambda k: ({}, result),
+                                                               negatives={key: change}), (original, failed, None))
+        change['append_only'] = False
+        trial.reset_mock()
+        RAS.try_single_quarantine(original, failed, ROOT, trial, negatives={key: change})
+        trial.assert_not_called()
+
+    def test_markdown_retry_preserves_stable_ids_and_does_not_suppress_yaml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'catalog/entries').mkdir(parents=True)
+            old = '# policy\n## Old\nsame\n'
+            new = old + '## New\nextra\n## Later\nother\n'
+            original = dict(added_ids={'training': ['TRN-9000'], 'inference': []},
+                            modified_ids={'training': [], 'inference': []})
+            row = dict(case_id='indy-001', relevant=[['training', 'NEG-REJECTED-1']],
+                       metrics={'recall_at_5': 0.}, top_10=[['training', 'NEG-REJECTED-3']])
+            failed = {'passed': False, 'failures': ['web: WEB QUALITY GATE: indy/hybrid: indy-001 dropped out of recall_at_5'],
+                      'web': {'indy_hybrid': {'cases': [row]}}}
+            def prepare(_, wt):
+                (wt / 'catalogs/training').mkdir(parents=True)
+                (wt / 'catalogs/training/rejected.md').write_text(old)
+            def stage(dst_catalogs, quarantined, **kw):
+                self.assertFalse(any(quarantined.values()))
+                (dst_catalogs / 'training/rejected.md').write_text(new)
+                (dst_catalogs / 'SOURCES.txt').write_text('# sources\n')
+                return original
+            def gates(wt, **kw):
+                if (wt / 'catalogs/training/rejected.md').read_text() == new:
+                    return failed
+                self.assertEqual((wt / 'catalogs/training/rejected.md').read_text(), old)
+                self.assertIn('training/rejected.md', (wt / 'catalogs/SOURCES.txt').read_text())
+                good = dict(row, metrics={'recall_at_5': 1.})
+                return dict(passed=True, web=self._complete_web_fixture(good))
+            changes = iter([' M catalogs/training/rejected.md', ''])
+            def git(cwd, cmd, *args, **kw):
+                output = next(changes) if cmd == 'status' and cwd != root else 'main'
+                return subprocess.CompletedProcess(args, 0, stdout=output)
+            output = io.StringIO()
+            args = RAS.build_parser().parse_args(['sync', '--dry-run'])
+            with (patch.object(RAS, 'git', git), patch.object(RAS, 'prepare_worktree_links', prepare),
+                  patch.object(RAS, 'stage_catalogs', stage), patch.object(RAS, 'run_worktree_gates', gates),
+                  redirect_stdout(output)):
+                self.assertEqual(RAS._run_sync_locked(args, root, root, root, root), 0)
+            self.assertIn('training/rejected.md', output.getvalue())
+            self.assertIn('indy-001', output.getvalue())
+            self.assertFalse((root / 'data/pending_human.json').exists())
+
+    def test_single_file_retry_reports_only_the_recovered_competitor(self):
+        keys = [('training', f'NEG-REJECTED-{n}') for n in (3, 4)]
+        docs = {key: dict(file='rejected.md', section=key[1], append_only=True) for key in keys}
+        original = dict(added_ids={'training': [], 'inference': []})
+        rows = [dict(case_id=f'indy-{i}', relevant=[['training', 'NEG-REJECTED-1']],
+                     metrics={'recall_at_5': 0.}, top_10=[list(key)]) for i, key in enumerate(keys)]
+        failed = dict(passed=False, failures=[f"cli/indy: {r['case_id']} dropped out of recall_at_5" for r in rows],
+                      cli_indy={'cases': rows})
+        web = self._complete_web_fixture(*rows)
+        trial = Mock(return_value=(original, dict(passed=True, web=web, cli_indy={'cases': [
+            rows[0], dict(rows[1], metrics={'recall_at_5': 1.})]})))
+        _, _, item = RAS.try_single_quarantine(original, failed, ROOT, trial, negatives=docs)
+        trial.assert_called_once()
+        self.assertEqual(item['entry_id'], keys[1][1])
+        self.assertEqual(item['negative'], docs[keys[1]])
+
+    def test_missing_or_invalid_cli_score_cannot_confirm_recovery(self):
+        original = dict(added_ids={'training': ['TRN-9000'], 'inference': []})
+        row = dict(case_id='indy-001', metrics={'recall_at_5': 0.}, top_10=[['training', 'TRN-9000']])
+        failed = dict(passed=False, failures=['cli/indy: indy-001 dropped out of recall_at_5'],
+                      cli_indy={'cases': [row]})
+        for metrics in ({}, None, {'recall_at_5': True}, {'recall_at_5': '1'}, {'recall_at_5': 2}):
+            with self.subTest(metrics=metrics):
+                result = dict(passed=True, cli_indy={'cases': [dict(row, metrics=metrics)]})
+                self.assertEqual(RAS.try_single_quarantine(original, failed, ROOT, lambda k: ({}, result)),
+                                 (original, failed, None))
 
     def test_aggregate_loss_uses_failed_tier_and_only_new_entries_above_gold(self):
         gold = ['inference', 'INF-0888']

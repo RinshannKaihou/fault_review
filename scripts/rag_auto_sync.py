@@ -28,6 +28,7 @@ for _mod in ("yaml", "numpy", "jieba"):
 import argparse
 import datetime as dt
 import fcntl
+from collections import Counter
 from contextlib import ExitStack
 import hashlib
 import json
@@ -723,6 +724,39 @@ def run_worktree_gates(wt_dir: Path, lexical_only: bool = False) -> dict[str, An
     }
 
 
+def negative_changes(baseline: Path, staged: Path) -> dict:
+    """NEG IDs are ordinal: compare parsed text, not the number or the heading alone."""
+    if str(DEFAULT_RAG_ROOT) not in sys.path:
+        sys.path.insert(0, str(DEFAULT_RAG_ROOT))
+    from fault_rag.parse import parse_negative_doc
+
+    changes = {}
+    for repo in REPOS:
+        for name, kind in (("rejected.md", "rejected"), ("blindspots.md", "blindspot")):
+            old, new = baseline / repo / name, staged / repo / name
+            if not new.is_file():
+                continue
+            before = old.read_bytes() if old.is_file() else b""
+            after = new.read_bytes()
+            if before == after:
+                continue
+            rows = parse_negative_doc(str(new), repo, kind)
+            previous = parse_negative_doc(str(old), repo, kind) if before else []
+            texts = [r["raw"] for r in previous]
+            append_only = bool(previous) and after.startswith(before) and (
+                [r["raw"] for r in rows[:len(previous)]] == texts)
+            remaining = Counter(texts)
+            digest = hashlib.sha256(after).hexdigest()
+            for row in rows:
+                if remaining[row["raw"]]:
+                    remaining[row["raw"]] -= 1
+                    continue
+                changes[repo, row["id"]] = dict(
+                    file=name, section=row["section"], line=row["line"], append_only=append_only,
+                    sha256=digest)
+    return changes
+
+
 def find_candidate_culprits(
     gate_res: dict[str, Any],
     added_keys: set[tuple[str, str]],
@@ -784,22 +818,65 @@ def find_candidate_culprits(
     return list(suspects.items())
 
 
-def try_single_quarantine(stage_stats, gate_res, root, trial):
+def _case_metric(row, name):
+    metrics = row.get("metrics") if isinstance(row, dict) else None
+    value = metrics.get(name) if isinstance(metrics, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if 0 <= value <= 1 else None
+
+
+def _complete_web_reports(web):
+    if not isinstance(web, dict):
+        return False
+    required = ("recall_at_5", "recall_at_10", "mrr_at_10", "ndcg_at_10")
+    for tier in ("bench_bm25", "indy_bm25", "bench_hybrid", "indy_hybrid"):
+        report = web.get(tier)
+        cases = report.get("cases") if isinstance(report, dict) else None
+        if not isinstance(cases, list) or not cases:
+            return False
+        for row in cases:
+            cid = row.get("case_id") if isinstance(row, dict) else None
+            if not isinstance(cid, str) or not cid.strip():
+                return False
+            if any(_case_metric(row, name) is None for name in required):
+                return False
+    return True
+
+
+def try_single_quarantine(stage_stats, gate_res, root, trial, *, negatives=None):
     """Test at most three independent omissions. Never publish a failed trial."""
     added = {(r, eid) for r in REPOS for eid in stage_stats["added_ids"][r]}
     evidence = {}
-    suspects = find_candidate_culprits(gate_res, added, root, evidence=evidence)
-    for key, _ in suspects[:3]:
+    negatives = negatives or {}
+    suspects = find_candidate_culprits(gate_res, added | negatives.keys(), root, evidence=evidence)
+    probes = {}
+    for key, _ in suspects:
+        doc = negatives.get(key)
+        if doc and not doc["append_only"]:
+            continue
+        # A Markdown trial restores one file, never renumber individual sections.
+        probes.setdefault((key[0], doc["file"]) if doc else key, []).append(key)
+    for keys in list(probes.values())[:3]:
+        key = keys[0]
         stats, result = trial(key)
         if not result["passed"]:
             continue
+        if key in negatives and not _complete_web_reports(result.get("web")):
+            continue
         confirmed = []
-        for clue in evidence[key]:
+        for candidate, clue in ((k, c) for k in keys for c in evidence[k]):
             reports = result.get("web") if clue["surface"] == "web" else result
-            report = (reports or {}).get(clue["report"]) or {}
-            row = next((r for r in report.get("cases", []) if r["case_id"] == clue["case_id"]), None)
-            if row and row["metrics"][clue["metric"]] > clue["before"]:
-                confirmed.append({**clue, "after": row["metrics"][clue["metric"]]})
+            report = reports.get(clue["report"]) if isinstance(reports, dict) else None
+            cases = report.get("cases") if isinstance(report, dict) else None
+            if not isinstance(cases, list):
+                continue
+            row = next((r for r in cases if isinstance(r, dict) and r.get("case_id") == clue["case_id"]), None)
+            after = _case_metric(row, clue["metric"])
+            if after is not None and after > clue["before"]:
+                if not confirmed:
+                    key = candidate
+                confirmed.append({**clue, "after": after})
         if confirmed:
             cid, suite = confirmed[0]["case_id"], confirmed[0]["suite"]
             # Exemptions apply only to the primary case, not every improved case.
@@ -808,6 +885,7 @@ def try_single_quarantine(stage_stats, gate_res, root, trial):
                 "repo": key[0], "entry_id": key[1], "case_id": cid,
                 "gate_surfaces": sorted(surfaces), "suite": suite, "evidence": confirmed,
                 "gate_failure_snapshot": gate_res["failures"],
+                **({"negative": negatives[key]} if key in negatives else {}),
             }
     return stage_stats, gate_res, None
 
@@ -1535,22 +1613,45 @@ def _run_sync_locked(
         gate_res = run_gates()
         newly_quarantined: list[dict[str, Any]] = []
 
+        negative_clues = []
+        deferred = None
         if not gate_res["passed"] and not args.lexical_only:
+            negatives = negative_changes(baseline_catalogs, wt_dir / "catalogs")
+            for key, cid in find_candidate_culprits(gate_res, set(negatives), wt_dir):
+                negative_clues.append(dict(repo=key[0], entry_id=key[1], case_id=cid, **negatives[key]))
+
             def trial(key):
                 # Always start from HEAD plus the existing approved exclusions.
                 # A failed probe must not influence later probes, tickets or publication.
                 excluded = {r: set(quarantined[r]) for r in REPOS}
-                excluded[key[0]].add(key[1])
+                if key not in negatives:
+                    excluded[key[0]].add(key[1])
                 git(wt_dir, "checkout", "--quiet", "HEAD", "--", "catalogs")
                 git(wt_dir, "clean", "-fdq", "--", "catalogs")
                 stats = stage_catalogs(
                     src_inf=src_inf, src_tr=src_tr, baseline_catalogs=baseline_catalogs,
                     dst_catalogs=wt_dir / "catalogs", quarantined=excluded,
                 )
+                if key in negatives:
+                    doc = negatives[key]
+                    rel = Path(key[0]) / doc["file"]
+                    target = wt_dir / "catalogs" / rel
+                    if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != doc["sha256"]:
+                        return stats, {"passed": False}
+                    shutil.copyfile(baseline_catalogs / rel, target)
+                    with (wt_dir / "catalogs/SOURCES.txt").open("a", encoding="utf-8") as sources:
+                        sources.write(f"# deferred append: {rel} retained from {worktree_sha}\n")
                 return stats, run_gates()
 
-            stage_stats, gate_res, item = try_single_quarantine(stage_stats, gate_res, wt_dir, trial)
-            if item:
+            stage_stats, gate_res, item = try_single_quarantine(
+                stage_stats, gate_res, wt_dir, trial, negatives=negatives)
+            if item and "negative" in item:
+                # Do not persist an ordinal NEG ID as a YAML quarantine. Retry next sync.
+                deferred = f"{item['repo']}/{item['negative']['file']}"
+                print(f"⚠️ {deferred}:{item['negative']['line']}（候选 {item['entry_id']}）"
+                      f"暂缓该文件本次追加，保留原版后 {item['case_id']} 指标改善，"
+                      "全部门禁通过；下次同步重新评测。")
+            elif item:
                 newly_quarantined.append(item)
                 cid = item["case_id"]
                 eid = item["entry_id"]
@@ -1585,6 +1686,7 @@ def _run_sync_locked(
                 "tier": 3,
                 "kind": "gate_circuit_break",
                 "failures": gate_res["failures"],
+                "negative_candidates": negative_clues,
                 "added_ids": stage_stats["added_ids"],
                 "modified_ids": stage_stats["modified_ids"],
                 "summary": f"RAG 同步门禁未通过（{'; '.join(gate_res['failures'][:3])}），已无损熔断保留上一版健康索引",
@@ -1601,7 +1703,10 @@ def _run_sync_locked(
 
         # Re-check whether anything remains to sync after any culprit quarantine
         diff_after = git(wt_dir, "status", "--porcelain", "-uall", "--", "catalogs/inference", "catalogs/training")
-        if not diff_after.stdout.strip() and not args.force:
+        if not diff_after.stdout.strip() and (not args.force or deferred):
+            if deferred:
+                print("其余无编目变更，未发布。")
+                return 0
             if args.dry_run:
                 print(f"🧪 [DRY-RUN] RAG 同步预演（{day}）：拟单条隔离 {len(newly_quarantined)} 条新条目，"
                       "其余无新增变更；未写入工单。")
@@ -1704,7 +1809,7 @@ def _run_sync_locked(
             atomic_write_json(stamp_path, index_stamp(wt_dir, rag_root))
 
         auto_closed = 0
-        if (not args.no_push and not args.lexical_only and gate_res['passed'] and
+        if (not deferred and not args.no_push and not args.lexical_only and gate_res['passed'] and
                 {'bench_bm25', 'indy_bm25', 'bench_hybrid', 'indy_hybrid'} <= (gate_res.get('web') or {}).keys()):
             auto_closed = reconcile_published(rag_root, human_store, {'inference': src_inf, 'training': src_tr},
                                               stage_stats, pub_info)

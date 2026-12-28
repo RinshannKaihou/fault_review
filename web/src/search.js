@@ -132,6 +132,33 @@ export class Index {
         out[i] += weight * f * (k1 + 1) / denom;
       }
     }
+    // A Chinese question often names its subject with a single Latin term.
+    // Keep generic negative sections searchable, but discount boilerplate
+    // matches that miss that term. Only use an existing, unsplit posting.
+    const latin = [...new Set(query.toLowerCase().match(LATIN_RE) || [])]
+      .filter(t => postings.has(t) && tokens.includes(t));
+    // Short subjects (e.g. KL) still disambiguate a longer context word (batch).
+    if (latin.length === 1 && /^[a-z]{3,}$/.test(latin[0]) && /[一-鿿]/.test(query)) {
+      const rows = postings.get(latin[0]);
+      const hits = new Set();
+      for (let j = 0; j < rows.length; j += 2) hits.add(rows[j]);
+      for (let i = 0; i < n; i++) {
+        if (out[i] && this.docs[i].neg && !hits.has(i)) out[i] *= 0.5;
+      }
+    }
+    // For Latin-only queries the acronym may be the only subject term
+    // shared with a Chinese title. Count one IDF vote per distinct acronym.
+    const acronyms = /[一-鿿]/.test(query) ? [] : query.match(/\b[A-Z]{3,}\b/g) || [];
+    for (const t of new Set(acronyms)) {
+      const key = t.toLowerCase();
+      const rows = postings.get(key);
+      if (!rows || !tokens.includes(key)) continue;
+      const weight = idf(rows.length / 2);
+      for (let j = 0; j < rows.length; j += 2) {
+        const i = rows[j];
+        if (tokenize(this.docs[i].title || "").includes(key)) out[i] += weight;
+      }
+    }
     // Count each matching title once per distinct directed conversion.
     for (const pair of conversions(query)) {
       const pairRows = [];
