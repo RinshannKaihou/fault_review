@@ -1,0 +1,72 @@
+id: TRN-1200
+legacy_ids: []
+slug: msswift_compute_acc_cu_seqlens_cross_boundary
+aliases: []
+title: ms-swift padding_free seq_acc 跨样本配对
+kind: 故障
+status: active
+cause:
+  behavior: compute_acc(seq, cu_seqlens) 先移位 labels/preds，却用未调整 cu_seqlens 切 masks，把序列 i 末 token 预测与 i+1 首 token 标签配对。
+  objects:
+  - component: compute_acc 指标
+    stack: ms-swift
+    subsystem: 观测/评测
+effect:
+  detail: padding_free+seq 模式下首 token 被监督（pretraining、--loss_scale all、completion_only_loss=False）或含 1-token 序列时，seq_acc 被跨边界配对污染；标准 SFT mask=-100 时隐藏；CPU 复现。
+  objects:
+  - 指标/日志
+  - 测试判定
+  visibility: 静默错误
+mitigation:
+  detect: 在 CPU 上构造两条各 4 token 的 packed batch，分别以 padded（[2,4]）与 padding_free（[1,8]+cu_seqlens=[0,4,8]）调用 swift.metrics.compute_acc(acc_strategy='seq')，令首 token 有监督，比较两者 seq_acc 是否一致。
+  fix: 修复 PR https://github.com/modelscope/ms-swift/pull/10935 （open，2026-12-27；调整 cu_seqlens 对应的 masks 边界以排除跨序列配对；未合入/发布未核实）
+labels:
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-28'
+  stage:
+  - sft
+  - pretrain
+remarks: ''
+evidence:
+- url: https://github.com/modelscope/ms-swift/issues/10934
+  kind: github_issue
+- url: https://github.com/modelscope/ms-swift/pull/10935
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'modelscope/ms-swift issue #10934（open，2026-12-27，main cf97376c0，Python 3.11/PyTorch 2.11 CPU）：swift/metrics/acc.py 的 compute_acc(..., acc_strategy=''seq'', cu_seqlens=...) 先做因果移位 labels = labels[..., 1:]、preds = preds[..., :-1]，随后却用未调整的 token 边界切片 masks[0, start:end]。这样索引 end-1 检查的是 (preds[end-1], labels[end])，即序列 i 最后 token 的预测对比序列 i+1 第一 token 的标签。调用链为 swift/trainers/seq2seq_trainer.py:245-251 在 padding_free 且 acc_strategy==''seq'' 时传入未移位 cu_seqlens，swift/trainers/mixin.py:1283-1288 转发给 compute_acc。标准 SFT 首 token 标为 -100 时跨边界对被 mask 隐藏；但只要首 token 被监督（pretraining、--loss_scale all、completion_only_loss=False）或 packed batch 含 1-token 序列，序列 i 的 seq_acc 就被污染。issue 给出 CPU 最小复现：batch_labels=[[1,2,3,4],[10,20,30,40]]、preds=[[2,3,4,999],[20,30,999,0]]、cu_seqlens=[0,4,8]，padded 与 packed 的 seq_acc 不一致。该指标用于训练监控/评测，影响 seq_acc 读数而非 loss 本身。'
+  source: modelscope/ms-swift issue https://github.com/modelscope/ms-swift/issues/10934 （open，2026-12-27）；修复 PR https://github.com/modelscope/ms-swift/pull/10935 （open，2026-12-27，未合入/未发布）
+  behavior: 在 ms-swift 中启用 padding_free 且 acc_strategy='seq' 训 SFT/预训练时，只要序列首 token 有监督（如 --loss_scale all、completion_only_loss=False、pretraining）或 packed batch 含 1-token 序列，seq_acc 会把上一条序列末 token 的预测与下一条首 token 标签配对，日志中的 seq_acc 虚高或偏差；训练 loss 仍正常、无报错，只有把 padded 与 packing 的指标对照或检查跨边界样本才看得出。
+  trigger_surface: ms-swift main cf97376c0 + padding_free=True + acc_strategy='seq' + cu_seqlens，首 token 被监督（pretraining/--loss_scale all/completion_only_loss=False）或含 1-token 序列
+  discovery: 2026-12-28 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-28'
+  audit:
+    source_check:
+      sha256: 9501d89b5a76d6107a08f0a0c0bd6e24cf9a772bf5bd4ca393bb912ca49a3fc6
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2026-12-30
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel: []
+    previous:
+      source_check:
+        sha256: 9501d89b5a76d6107a08f0a0c0bd6e24cf9a772bf5bd4ca393bb912ca49a3fc6
+        models:
+        - kimi-k3.1-pro
+        - glm-5.3
+        held: source_disputed
+      round: daily-audit-2026-12-29
+      base:
+      - glm-5.3-flash
+      - deepseek-v4.1-flash
+      - qwen3.8-flash
+      panel: []
+      held:
+      - source_disputed
