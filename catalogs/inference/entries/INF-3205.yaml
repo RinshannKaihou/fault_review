@@ -1,0 +1,88 @@
+id: INF-3205
+legacy_ids: []
+slug: ops_transformer_chunk_kda_bf16_band_clamp_cancel
+aliases: []
+title: chunk_kda_fwd BF16 分带 gate 截断对角缩 1/64
+kind: 故障
+status: active
+cause:
+  behavior: Arch22 BF16 prepare 把 2^{G_i-G_ref} 与 2^{G_ref-G_j} 分别 clamp 到 [-126,120]；|g|>10.92 时两因子饱和后乘积固定为 2^-6，对角线被缩到 1/64。
+  objects:
+  - component: chunk_kda_fwd arch22
+    stack: cann
+    subsystem: 算子/内核
+effect:
+  detail: Ascend 910_93/A3、CANN 9.2.1、BF16、g=-12 时 Aqk[0,0]=0.0625（应 4.0）、行 1/15=1.7578125；chunk_size 64/128 均复现，Akk/attn_out/qg/kg/状态同被污染，接口成功。
+  objects:
+  - 数值结果
+  - 隐状态
+  visibility: 静默错误
+mitigation:
+  detect: 固定 q=k=1.0、v=0.5、scale=0.25、g=-12，S=64/128、K=V=16，读取 aqkOut 对角线应恒为 4.0，并用 g=-1 控制组确认不触发；同时核对 Akk/attn_out。
+  fix: 待定（issue open，2026-12-26；未见修复 PR；建议参考同文件 FP16 分支先算 G_i-G_j 指数差再求值）
+labels:
+  confidence: documented
+  coverage: var
+  discovered: '2026-12-27'
+  stage: N/A
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-transformer/issues/10468
+  kind: gitcode_issue
+relations:
+- kind: var
+  target: INF-3143
+- kind: cross
+  target: TRN-1192
+pattern: PAT-INF-0287
+original:
+  mechanism: 'cann/ops-transformer issue #10468（open；Ascend 910_93/A3/Arch22、CANN 9.2.1，基线 66fb76aed）：chunk_kda_fwd 在 BF16 输入、use_gate_in_kernel=false 路径下，当单 token gate 衰减幅值 |g|>10.92（自然对数）时，Aqk 对角线与 Akk、attn_out、qg、kg 及状态更新均静默错值。根因在 attention/chunk_kda_fwd/op_kernel/arch22/prepare/chunk_kda_fwd_prepare_vector.h 的 ComputeClampedExp2：把 16 行 band 的 gate 取中点 ref，按 2^{G_i-G_j}=2^{G_i-G_ref}*2^{G_ref-G_j} 拆成两个因子，但对每个因子分别 Maxs/Mins 到 [-126,120] 后再 Exp 相乘。g 为自然对数，累计和乘 1/ln2 转 log2 后，|g|>126/(8*log2(e))≈10.92 时正侧被截为 2^120、负侧截为 2^-126，乘积固定为 2^-6，真实值应为 1；行 1/15 只一侧截断，被缩为 2^-1.19。实测 B=1,S=64,HV=1,K=V=16,C=64,q=k=1.0,v=0.5,g=-12,scale=0.25,beta=0.5,BF16：aqk[0,0]=0.0625、aqk[1,1]=aqk[15,15]=1.7578125、aqk[8,8]=4.0，g=-1 控制组全为 4.0；S=128 的 chunk_size=128 路径同样复现。同文件 FP16 分支已有注释并改为先求指数差，BF16 分支未规避；Arch35 同模式尚未在 A5 实测。'
+  source: 2026-12-27 每日扫描（NPU 共享批次）。https://gitcode.com/cann/ops-transformer/issues/10468 （open）
+  behavior: 在 Ascend 910_93 上用 BF16 跑 chunk_kda_fwd，只要每个 token 的门控值绝对值超过约 10.9（例如 g=-12），输出的注意力分数 Aqk 在每个 16 行分带的第 0 行对角线会从应有的 4.0 掉到 0.0625，靠近分带边缘的行也变成 1.7578，只有中点行保持 4.0；Akk、attn_out、qg、kg 和最终状态同样被错误缩放。把 g 改为 -1 或开启 safe_gate 就恢复正常，接口全程不报错。
+  trigger_surface: Ascend 910_93（Atlas A3）/Arch22，CANN 9.2.1，chunk_kda_fwd（aclnnChunkKdaFwd），BF16 q/k/v，use_gate_in_kernel=false 且 |g|>10.92，或 use_gate_in_kernel=true/safe_gate=false 时 gamma<-10.92；chunk_size 64/128，K=V=16；Arch35 同模式待 A5 验证。
+  discovery: 2026-12-27 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-27'
+  updates:
+  - date: '2026-12-28'
+    fields:
+    - relations
+  - date: '2026-12-28'
+    fields:
+    - pattern
+  audit:
+    source_check:
+      sha256: f488d658a0bd4c353853e93ac5b5c01af5a68d95fb8edc5b27643f04dff588ac
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2026-12-31
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    previous:
+      source_check:
+        sha256: f488d658a0bd4c353853e93ac5b5c01af5a68d95fb8edc5b27643f04dff588ac
+        models:
+        - kimi-k3.1-pro
+        - glm-5.3
+        held: source_disputed
+      round: daily-audit-2026-12-30
+      base:
+      - glm-5.3-flash
+      - deepseek-v4.1-flash
+      - qwen3.8-flash
+      panel:
+      - kimi-k3.1-pro
+      - glm-5.3
+      - qwen3.8-max
+      held:
+      - source_disputed
+      uncertain:
+      - behavior

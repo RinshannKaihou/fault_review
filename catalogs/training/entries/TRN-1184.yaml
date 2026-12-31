@@ -1,0 +1,74 @@
+id: TRN-1184
+legacy_ids: []
+slug: opsnn_indexcopy_scatter_mask_ub_race
+aliases: []
+title: IndexCopy MaskSIMD UB竞争越界静默错值
+kind: 故障
+status: active
+cause:
+  behavior: arch35 ScatterUpdateMaskSIMDImpl 进入 isMask_=1 后缺 MTE2→S 与 V→S 同步；多批 GetValue 漏减 start；尾批 CeilAlign 整除截断致 4KiB UB 溢出。
+  objects:
+  - component: IndexCopy MaskSIMD
+    stack: cann
+    subsystem: 算子/内核
+effect:
+  detail: 950PR/CANN9.2.0-beta.2 原生全速 9/32 目标行静默错写；ProcessSplitCol 多批 0/32、尾批 rowLoop=1025 丢 1/32；返回均 0。
+  objects:
+  - 数值结果
+  visibility: 静默错误
+mitigation:
+  detect: 在 950PR 上用 aclnnInplaceIndexCopy/aclnnIndexCopy 构造满足 CalcMask 准入的大 indicesSize 场景（4K–22K 行表、INT64/INT32、colBytes 跨 2048B、rowLoop=1025），逐行核对唯一目标行与基线，并用 racecheck 交叉验证 UB 同步。
+  fix: 待定（#13879 open，2026-12-26，已分派；建议补 MTE2→S/V→S 同步、GetValue(i-start) 并修正尾批整除；未见修复 PR）
+labels:
+  confidence: documented
+  coverage: NEW
+  discovered: '2026-12-27'
+  stage:
+  - shared
+remarks: ''
+evidence:
+- url: https://gitcode.com/cann/ops-nn/issues/13879
+  kind: gitcode_issue
+relations: []
+original:
+  mechanism: 'cann/ops-nn #13879（open，2026-12-26；Ascend 950PR DAV_3510、CANN 9.2.0-beta.2，ops-nn 9.3.0/master 同逻辑）：aclnnInplaceIndexCopy 与 aclnnIndexCopy 均分派到 arch35 ScatterUpdate 的 ScatterUpdateMaskSIMDImpl（tilingKey 10000000001333330010）。当满足 CalcMask 合取条件 !isDeterministic && !isUpdateScalar && !isPcieThrough && !isSimt && varShape[0] < 0.1*ubSize && indicesSize > max(5*varShape[0], usedCoreNum*1000) 时进入 isMask_=1 路径，存在三个缺陷：(1) Init 的 Duplicate<uint8_t>(maskTensor,0) 后缺 V_S，ProcessNotSplitUpdates/ProcessSplitColForBatchIndices 对 indicesInQueue_ 只做 MTE2→V 的 EnQue/DeQue，缺 MTE2→S 与 S→MTE2，PIPE_S 的 GetValue 与 PIPE_MTE2 DataCopyPad 产生 UB RAW/WAR 竞争，INT64 colTotalAlign*varTypeSize=1024B 时原生 9/32 目标行错写、racecheck 报 UB_RAW=2/UB_WAR=212 且改时序后全过；(2) ProcessSplitColForBatchIndices 的 indicesLocal.GetValue(i) 漏减批次基址 start，应从第二批读取 indicesLocal 之后无关 UB，INT64 rowLoop=1024 多批 0/32、INT32 rowLoop=2049 同样必现；(3) batchRowLoop = CeilAlign(rowLoop / batchIndicesNum, 1L) 先整数向下取整，rowLoop=1025 时尾批 DataCopyPad 搬入 4100B 超过 4KiB indicesInQueue_ 并覆盖 updateInQueue_，GetValue(1024) 越界并丢第 1025 个目标行（31/32）。对照组 det=1 与非 mask 路径均 PASS。接口两段均返回 ACLNN_SUCCESS(0)。'
+  source: https://gitcode.com/cann/ops-nn/issues/13879（open，2026-12-26，含原生/racecheck 实机数据与源码定位）
+  behavior: 在 Ascend 950PR 上用 PyTorch Tensor.index_copy_/aclnnIndexCopy 做高扇入多对少目标行批量覆写（4K–22K 行表、indices 数超过 max(5*行数, 核数*1000)，如 RL replay buffer、特征/记忆库、PagedAttention/KV 槽位表批量更新）时，接口返回成功无报错，却会出现大面积静默丢更新和跨行错写：实测 9/32、23/32、0/32、31/32 等唯一目标行结果错误，原生全速不同轮次错写行数还会波动；4K–22K 真实规模表在 BF16/FP16/FP32 与 uniform/Zipf 索引流均复现，普通 1 对 1 重排不受影响。
+  trigger_surface: Ascend 950PR（DAV_3510）+ CANN 9.2.0-beta.2 + aclnnInplaceIndexCopy/aclnnIndexCopy；非确定性、非标量、非 SIMT，indicesSize > max(5*varShape[0], usedCoreNum*1000) 且 varShape[0] < 0.1*ubSize；colBytes 跨 2048B、INT64/INT32 索引、rowLoop 跨批
+  discovery: 2026-12-27 每日扫描
+migration:
+  method: scan
+  scanned: '2026-12-27'
+  audit:
+    source_check:
+      sha256: ef733027cf98ef1bafdbc9cd6dca901cfa7ba83af015e94e47905f18368da605
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2026-12-31
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    previous:
+      source_check:
+        sha256: ef733027cf98ef1bafdbc9cd6dca901cfa7ba83af015e94e47905f18368da605
+        models:
+        - kimi-k3.1-pro
+        - glm-5.3
+        held: source_disputed
+      round: daily-audit-2026-12-30
+      base:
+      - glm-5.3-flash
+      - deepseek-v4.1-flash
+      - qwen3.8-flash
+      panel:
+      - kimi-k3.1-pro
+      - glm-5.3
+      - qwen3.8-max
+      held:
+      - source_disputed
