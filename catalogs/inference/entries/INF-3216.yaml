@@ -1,0 +1,74 @@
+id: INF-3216
+legacy_ids: []
+slug: vllm_ascend_mla_wrapper_drops_llama4_scaling
+aliases: []
+title: vLLM-Ascend MLA 包装吞掉 llama_4_scaling
+kind: 故障
+status: active
+cause:
+  behavior: Ascend 版 MLA 包装器 forward 第三形参是未使用的 kv_cache，上游传入的 llama_4_scaling 未转发给 mla_forward 或 AscendMLAImpl，被静默丢弃。
+  objects:
+  - component: Ascend MLA 包装器
+    stack: vllm-ascend
+    subsystem: 算子/内核
+effect:
+  detail: Atlas A2 910B3、vllm-ascend main 9ba071f5、vLLM 0.36：Mistral-Small-4-119B 的 MLA 在 pos≥8192、llama_4_scaling_beta=0.1 时不报错但 q 未按位置缩放，长上下文精度下降。
+  objects:
+  - 数值结果
+  - 输出分布
+  - 输出内容
+  visibility: 质量退化
+mitigation:
+  detect: 在 Ascend 910B3 上用 Mistral-Small-4-119B（llama_4_scaling_beta=0.1、original_max_position_embeddings=8192）跑 pos≥8192 的长上下文；对比上游传、Ascend 包装器是否把 llama_4_scaling 转发进 torch.ops.vllm.mla_forward / AscendMLAImpl，并核对 q 是否乘上 llama_4_scaling。
+  fix: 修复 PR https://github.com/vllm-project/vllm-ascend/pull/29549 （open，2026-12-31；转发并应用 llama_4_scaling）；未合入未发布。
+labels:
+  confidence: documented
+  coverage: NEW
+  discovered: '2027-01-01'
+  stage: N/A
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/29553
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/29549
+  kind: github_pr
+relations: []
+pattern: PAT-INF-0290
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #29553（open，2026-12-31；Atlas A2 910B3 64GB，vllm-ascend main 9ba071f5，vLLM 0.36.0/main）：上游 vLLM 的 DeepseekV2Model.forward 计算 llama_4_scaling 并传给 DeepseekV2MLAAttention.forward，后者调用 self.mla_attn(positions, hidden_states, llama_4_scaling)；上游 MultiHeadLatentAttentionWrapper.forward 把 llama_4_scaling 作为第 3 个位置参数接收并执行 q *= llama_4_scaling。Ascend 侧用 AscendMultiHeadLatentAttention（vllm_ascend/ops/mla.py）替换该包装器，其 forward 第 3 个形参改为未使用的 kv_cache，从未把 llama_4_scaling 传进 torch.ops.vllm.mla_forward 或 AscendMLAImpl，导致该参数被静默丢弃、无错误也无告警，使长上下文/长推理负载在序列位置达到或超过 original_max_position_embeddings（如 pos>=8192）时精度退化（模型 Mistral-Small-4-119B-2603，llama_4_scaling_beta=0.1、original_max_position_embeddings=8192）。修复 PR #29549 open。'
+  source: 2027-01-01 每日扫描（NPU 共享批次）。https://github.com/vllm-project/vllm-ascend/issues/29553 （open）｜https://github.com/vllm-project/vllm-ascend/pull/29549 （open）
+  behavior: 在 Ascend 910B3 上以 vllm-ascend 服务带 llama_4_scaling 的 MLA 模型（如 Mistral-Small-4-119B，llama_4_scaling_beta=0.1）时，当序列位置达到或超过 original_max_position_embeddings（8192）后，上游本应施加的 q 位置缩放被 Ascend 的 MLA 包装器丢掉：接口不报错、不发告警，长上下文和长推理任务的结果悄悄变差，短上下文则看不出来。
+  trigger_surface: Atlas A2（Ascend 910B3，64GB HBM）；vllm-ascend main 9ba071f5、vLLM 0.36.0/main；使用 llama_4_scaling 的 MLA 模型（Mistral-Small-4-119B-2603，llama_4_scaling_beta=0.1，original_max_position_embeddings=8192）；序列位置 pos>=8192。
+  discovery: 2027-01-01 每日扫描
+migration:
+  method: scan
+  scanned: '2027-01-01'
+  updates:
+  - date: '2027-01-02'
+    fields:
+    - pattern
+  audit:
+    source_check:
+      sha256: dd85de4de91554451306c85c64ffbffca523675a9cf2521b8a786a916e43b04d
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2027-01-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    corrected:
+      subsystem:
+        from: 模型定义
+        to: 算子/内核
+      effect:
+        from: 输出分布
+        to: 数值结果
+      visibility:
+        from: 静默错误
+        to: 质量退化

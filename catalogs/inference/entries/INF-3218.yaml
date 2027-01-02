@@ -1,0 +1,60 @@
+id: INF-3218
+legacy_ids: []
+slug: vllm_ascend_mooncake_layerwise_batch_prompt_misroute
+aliases: []
+title: Mooncake 层间 PUSH 多 prompt 串到首个 D 请求
+kind: 故障
+status: active
+cause:
+  behavior: 多 prompt 请求的各 prompt 共用顶层 kv_transfer_params（仅含首个 prompt 的 D 元数据），Mooncake push 调度直接采用它，把所有 prompt 的 KV 推到第一个 decode 请求。
+  objects:
+  - component: Mooncake layerwise push
+    stack: vllm-ascend
+    subsystem: KV缓存
+effect:
+  detail: MooncakeConnectorV2+use_layerwise=true、多 prompt 单请求：首个 D 请求解码到别 prompt 的 KV（启用前缀缓存还会缓存它），其余 D 请求收不到 KV 480s 后超时，其他 P 分块不释放；CPU 复现未上 NPU。
+  objects:
+  - KV状态
+  - 跨请求/跨样本数据
+  visibility: 静默错误
+mitigation:
+  detect: 在 load_balance_proxy_layerwise_server_example 后用 MooncakeConnectorV2+use_layerwise=true 发一个含 prompt 列表的 /v1/completions，抓各 prompt 的 kv_transfer_params 与 push 目标块，确认非首个 prompt 的 KV 是否被推到第一个 D 请求。
+  fix: 修复 PR https://github.com/vllm-project/vllm-ascend/pull/29222 （open，2026-12-29；按 batch_kv_transfer_params 为每个 prompt 选自己的 D 元数据，缺失即报错）；未合入未发布。
+labels:
+  confidence: documented
+  coverage: NEW
+  discovered: '2027-01-01'
+  stage: N/A
+remarks: ''
+evidence:
+- url: https://github.com/vllm-project/vllm-ascend/issues/29221
+  kind: github_issue
+- url: https://github.com/vllm-project/vllm-ascend/pull/29222
+  kind: github_pr
+relations: []
+original:
+  mechanism: 'vllm-project/vllm-ascend issue #29221（open，2026-12-29；CPU 复现，vllm-ascend main e7792e854ab6c6cf05d9d4f0a08934273d19796b、vLLM 15ed2a49b511，torch 2.13.0+cpu、torch_npu 被 tests/ut/conftest.py mock，无 NPU 实跑）：MooncakeConnectorV2 且 use_layerwise=true，代理 load_balance_proxy_layerwise_server_example.py 收到含多个 prompt 的 /v1/completions 时，代理只向 P 发一次 prompt 列表，kv_transfer_params 顶层只带首个 prompt 的 D 元数据，其余 prompt 放在 batch_kv_transfer_params 中、按共享外部 ID cmpl-<id>-<i> 索引（代理 1130-1139 行），而 vLLM 给每个 prompt 相同的 kv_transfer_params；SfaRemoteD2HConnector 本可按每个 prompt 的条目选取（sfa_pd_rd2h/scheduler.py:124-133），MooncakePushConnectorScheduler 却直接使用到达的参数（mooncake/push_scheduler.py:84-94、:173）。结果：复现中两个 P 子请求都指向第一个 D 请求的块；从 push_worker.py:381-389、:1364-1371、:1416-1422 可见首个 D 请求会解码到另一个 prompt 的 KV（开启前缀缓存时 D 还会把它缓存下来），其余 D 请求收不到任何 KV 并在 VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT（默认 480s）后失败，其余 P 子请求的块永不释放。单 prompt 请求不受影响。PR #29222 增加同样的按 prompt 选择（缺失条目直接报错），尚未合入。'
+  source: 2027-01-01 每日扫描（NPU 共享批次）。https://github.com/vllm-project/vllm-ascend/issues/29221 （open）｜https://github.com/vllm-project/vllm-ascend/pull/29222 （open）
+  behavior: 在 Ascend 上用 vllm-ascend 的 MooncakeConnectorV2（use_layerwise=true）做 PD 分离部署，且单个 /v1/completions 请求带多个 prompt 时，所有 prompt 的预填充 KV 都会被推到第一个 prompt 对应的 decode 请求上：第一个 D 请求拿去解码的是别的 prompt 的 KV，输出与输入错配；其余 D 请求收不到数据，要等约 480 秒超时失败；对应 prefill 侧显存块一直不释放。单 prompt 请求正常，且没有直接的报错指出错配。
+  trigger_surface: vllm-ascend main e7792e85（vLLM 15ed2a49）；MooncakeConnectorV2 + use_layerwise=true；load_balance_proxy_layerwise_server_example 代理；/v1/completions 请求携带 prompt 列表（多 prompt）；单 prompt 不受影响。
+  discovery: 2027-01-01 每日扫描
+migration:
+  method: scan
+  scanned: '2027-01-01'
+  audit:
+    source_check:
+      sha256: 36baa794af58a2073257fce37501ade3eb4049b719c8a884b897589758bfccf9
+      models:
+      - kimi-k3.1-pro
+      - glm-5.3
+    round: daily-audit-2027-01-02
+    base:
+    - glm-5.3-flash
+    - deepseek-v4.1-flash
+    - qwen3.8-flash
+    panel:
+    - kimi-k3.1-pro
+    - glm-5.3
+    - qwen3.8-max
+    uncertain:
+    - effect
